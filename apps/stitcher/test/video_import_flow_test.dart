@@ -25,17 +25,17 @@ void main() {
       addTearDown(controller.dispose);
 
       await controller.importVideo(
-        _VideoEngine(
+        const _VideoEngine(
           VideoKeyframeSelectionResult(
             inputFrameCount: 5,
             removedDuplicateCount: 0,
-            selectedFrameIds: const [
+            selectedFrameIds: [
               'frame-0',
               'frame-1',
               'frame-2',
               'frame-4',
             ],
-            segments: const [
+            segments: [
               VideoSelectionSegment(
                 direction: VideoScrollDirection.forward,
                 frameIds: ['frame-0', 'frame-1', 'frame-2'],
@@ -49,8 +49,8 @@ void main() {
                 endTimestampMs: 1000,
               ),
             ],
-            boundaries: const [],
-            pairEvidence: const [],
+            boundaries: [],
+            pairEvidence: [],
           ),
         ),
       );

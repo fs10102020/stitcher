@@ -149,13 +149,19 @@ void main() {
   ) async {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.binding.setSurfaceSize(const Size(1280, 900));
-    final directory = await Directory.systemTemp.createTemp(
-      'stitch-annotation-test-',
-    );
+    // dart:io futures never complete inside the widget-test FakeAsync zone,
+    // so every real file operation runs through tester.runAsync.
+    late final Directory directory;
+    final sourcePath = await tester.runAsync(() async {
+      directory = await Directory.systemTemp.createTemp(
+        'stitch-annotation-test-',
+      );
+      final source = File('${directory.path}/picked.png');
+      await source.writeAsBytes(const [0x89, 0x50, 0x4e, 0x47]);
+      return source.path;
+    }) as String;
     addTearDown(() => directory.delete(recursive: true));
-    final source = File('${directory.path}/picked.png');
-    await source.writeAsBytes(const [0x89, 0x50, 0x4e, 0x47]);
-    final importer = _ImageImportService(source.path);
+    final importer = _ImageImportService(sourcePath);
     final temporaryAssets = _TemporaryAssets();
     final services = PlatformServiceBundle(
       platform: StitchPlatform.android,
@@ -179,8 +185,21 @@ void main() {
       services: services,
     );
 
-    await tester.tap(find.byTooltip('Image'));
-    await tester.pumpAndSettle();
+    // The pick handler copies the image with real file I/O, so drive the
+    // interaction on the real event loop until the copy lands.
+    await tester.runAsync(() async {
+      await tester.tap(find.byTooltip('Image'));
+      for (var attempt = 0; attempt < 200; attempt++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await tester.pump();
+        if (find
+            .textContaining('Project asset: annotations/assets/')
+            .evaluate()
+            .isNotEmpty) {
+          break;
+        }
+      }
+    });
     expect(importer.pickCount, 1);
     expect(
       find.textContaining('Project asset: annotations/assets/'),
@@ -195,8 +214,12 @@ void main() {
     expect(value, startsWith('image:annotations/assets/'));
     expect(value, isNot(contains(directory.path)));
     final relativePath = value.substring('image:'.length);
-    expect(await File('${directory.path}/$relativePath').exists(), isTrue);
-    expect(temporaryAssets.released, [source.path]);
+    final copiedExists = await tester.runAsync(
+          () => File('${directory.path}/$relativePath').exists(),
+        ) ??
+        false;
+    expect(copiedExists, isTrue);
+    expect(temporaryAssets.released, [sourcePath]);
   });
 
   testWidgets('canvas is editable before the preview file is ready', (
