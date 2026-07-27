@@ -1,0 +1,54 @@
+Categories:
+  - Graphics
+License: MIT
+AuthorName: Cross-Platform Stitch contributors
+WebSite: https://github.com/stitcher/stitcher
+SourceCode: https://github.com/stitcher/stitcher
+IssueTracker: https://github.com/stitcher/stitcher/issues
+Changelog: https://github.com/stitcher/stitcher/releases
+AutoName: Cross-Platform Stitch
+Summary: Stitch overlapping screenshots completely offline
+Description: |-
+  Cross-Platform Stitch aligns overlapping screenshots and exports a single
+  readable document. Processing stays on the device: the app has no account,
+  advertising, analytics, telemetry, or network service.
+
+  Sources remain editable in portable project folders. Manual seam correction,
+  annotations, PNG/JPEG/PDF export, and sliced export are available without
+  uploading full-resolution images to another process or service.
+RepoType: git
+Repo: https://github.com/stitcher/stitcher.git
+
+Builds:
+  - versionName: 0.1.0
+    versionCode: 1
+    commit: v0.1.0
+    subdir: apps/stitcher
+    output: build/app/outputs/flutter-apk/app-release.apk
+    srclibs:
+      - flutter@3.44.7
+      - rustup@1.28.2
+    sudo:
+      - apt-get update
+      - apt-get install -y clang cmake libc6-dev ninja-build pkg-config
+    prebuild:
+      - $$flutter$$/bin/flutter config --no-analytics
+      - export PUB_CACHE=$(pwd)/.pub-cache
+      - $$flutter$$/bin/flutter pub get --enforce-lockfile
+      - $$rustup$$/rustup-init.sh -y --profile minimal --default-toolchain 1.96.0
+        --target armv7-linux-androideabi --target aarch64-linux-android
+        --target x86_64-linux-android
+    scandelete:
+      - .pub-cache
+    build:
+      - source $HOME/.cargo/env
+      - export PUB_CACHE=$(pwd)/.pub-cache
+      - export ANDROID_NDK_ROOT=$$NDK$$
+      - $$flutter$$/bin/flutter build apk --release --target-platform
+        android-arm,android-arm64,android-x64
+    ndk: 28.2.13676358
+
+AutoUpdateMode: Version
+UpdateCheckMode: Tags
+CurrentVersion: 0.1.0
+CurrentVersionCode: 1

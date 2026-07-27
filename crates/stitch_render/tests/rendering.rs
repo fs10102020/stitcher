@@ -1,0 +1,872 @@
+use std::fs;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::Path;
+
+use image::{Rgba, RgbaImage};
+use stitch_core::types::{
+    AlignmentResult, AlignmentStatus, Annotation, AnnotationGeometry, AnnotationStyle,
+    AnnotationType, CompositionMode, CropRect, ExportFormat, ExportSettings, FloatingControlMode,
+    MaskRegion, MaskType, ProjectDocument, SeamOrigin, SourceAsset, Stitch,
+};
+use stitch_render::tiled_canvas::render_to_file;
+use stitch_render::CompositeOptions;
+use tempfile::TempDir;
+use uuid::Uuid;
+
+fn write_source(directory: &Path, name: &str, image: &RgbaImage, color_label: &str) -> SourceAsset {
+    image
+        .save_with_format(directory.join(name), image::ImageFormat::Png)
+        .expect("synthetic source should be writable");
+    SourceAsset {
+        id: Uuid::new_v4(),
+        content_hash: format!("sha256:{color_label}"),
+        local_path: name.into(),
+        original_reference: None,
+        captured_at_utc: None,
+        width: image.width(),
+        height: image.height(),
+        orientation: 1,
+        mime_type: "image/png".into(),
+        source_platform: "test".into(),
+    }
+}
+
+fn accepted_stitch(above: &SourceAsset, below: &SourceAsset, x: i32, y: i32) -> Stitch {
+    Stitch {
+        id: Uuid::new_v4(),
+        above_source_id: above.id,
+        below_source_id: below.id,
+        alignment: AlignmentResult {
+            offset_y: y,
+            offset_x: x,
+            confidence: 0.99,
+            ambiguity: 0.01,
+            overlap_height: 2,
+            content_coverage: 0.9,
+            fixed_overlay_coverage: 0.0,
+            status: AlignmentStatus::Accepted,
+        },
+        seam_path: Vec::new(),
+        seam_origin: SeamOrigin::Auto,
+        floating_masks: Vec::new(),
+        manual_offset_adjustment: (0, 0),
+        manual_override: false,
+        enabled: true,
+    }
+}
+
+fn document(sources: Vec<SourceAsset>, stitches: Vec<Stitch>) -> ProjectDocument {
+    ProjectDocument {
+        version: "1".into(),
+        engine_version: "1".into(),
+        composition_mode: CompositionMode::SmartVertical,
+        floating_control_mode: FloatingControlMode::RemoveRepeated,
+        sources,
+        source_placements: Vec::new(),
+        stitches,
+        annotations: Vec::new(),
+        export_settings: ExportSettings::default(),
+        crop: None,
+        device_frame: None,
+    }
+}
+
+fn render_png(
+    directory: &TempDir,
+    document: &ProjectDocument,
+    options: &CompositeOptions,
+    name: &str,
+) -> RgbaImage {
+    let path = directory.path().join(name);
+    render_to_file(directory.path(), document, &path, options)
+        .expect("synthetic render should succeed");
+    image::open(path)
+        .expect("rendered output should decode")
+        .into_rgba8()
+}
+
+#[test]
+fn alignment_offset_places_below_origin_without_legacy_overlap_formula() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let above = write_source(
+        directory.path(),
+        "above.png",
+        &RgbaImage::from_pixel(4, 4, Rgba([255, 0, 0, 255])),
+        "above",
+    );
+    let below = write_source(
+        directory.path(),
+        "below.png",
+        &RgbaImage::from_pixel(4, 4, Rgba([0, 0, 255, 255])),
+        "below",
+    );
+    let stitch = accepted_stitch(&above, &below, 0, 2);
+    let document = document(vec![above, below], vec![stitch]);
+
+    let output = render_png(
+        &directory,
+        &document,
+        &CompositeOptions::default(),
+        "offset.png",
+    );
+
+    assert_eq!(
+        (
+            output.width(),
+            output.height(),
+            output.get_pixel(0, 1),
+            output.get_pixel(0, 2)
+        ),
+        (4, 6, &Rgba([255, 0, 0, 255]), &Rgba([0, 0, 255, 255]))
+    );
+}
+
+#[test]
+fn seam_path_selects_the_source_on_each_side_of_the_join() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let above = write_source(
+        directory.path(),
+        "seam-above.png",
+        &RgbaImage::from_pixel(4, 4, Rgba([255, 0, 0, 255])),
+        "seam-above",
+    );
+    let below = write_source(
+        directory.path(),
+        "seam-below.png",
+        &RgbaImage::from_pixel(4, 4, Rgba([0, 0, 255, 255])),
+        "seam-below",
+    );
+    let mut stitch = accepted_stitch(&above, &below, 0, 2);
+    stitch.seam_path = vec![(0.0, 3.0), (3.0, 3.0)];
+    let document = document(vec![above, below], vec![stitch]);
+
+    let output = render_png(
+        &directory,
+        &document,
+        &CompositeOptions::default(),
+        "seam.png",
+    );
+
+    assert_eq!(
+        (output.get_pixel(1, 2), output.get_pixel(1, 3)),
+        (&Rgba([255, 0, 0, 255]), &Rgba([0, 0, 255, 255]))
+    );
+}
+
+#[test]
+fn floating_control_region_is_reconstructed_from_the_clearest_frame() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let obscured = write_source(
+        directory.path(),
+        "obscured.png",
+        &RgbaImage::from_pixel(8, 8, Rgba([240, 20, 20, 255])),
+        "obscured",
+    );
+    let flat = write_source(
+        directory.path(),
+        "flat.png",
+        &RgbaImage::from_pixel(8, 8, Rgba([40, 40, 40, 255])),
+        "flat",
+    );
+    let detailed_image = RgbaImage::from_fn(8, 8, |x, y| {
+        if (x + y) % 2 == 0 {
+            Rgba([10, 20, 30, 255])
+        } else {
+            Rgba([220, 230, 240, 255])
+        }
+    });
+    let detailed = write_source(
+        directory.path(),
+        "detailed.png",
+        &detailed_image,
+        "detailed",
+    );
+    let mut first = accepted_stitch(&obscured, &flat, 0, 0);
+    first.seam_path = vec![(0.0, 20.0), (7.0, 20.0)];
+    first.floating_masks.push(MaskRegion {
+        x: 2,
+        y: 2,
+        width: 4,
+        height: 4,
+        mask_type: MaskType::FloatingControl,
+    });
+    let mut second = accepted_stitch(&flat, &detailed, 0, 0);
+    second.seam_path = vec![(0.0, 20.0), (7.0, 20.0)];
+    let document = document(vec![obscured, flat, detailed], vec![first, second]);
+
+    let output = render_png(
+        &directory,
+        &document,
+        &CompositeOptions::default(),
+        "reconstructed.png",
+    );
+
+    assert_eq!(*output.get_pixel(2, 2), *detailed_image.get_pixel(2, 2));
+    assert_eq!(*output.get_pixel(3, 2), *detailed_image.get_pixel(3, 2));
+}
+
+#[test]
+fn preserve_everything_does_not_mask_or_reconstruct_floating_controls() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let above = write_source(
+        directory.path(),
+        "preserved.png",
+        &RgbaImage::from_pixel(4, 4, Rgba([200, 10, 20, 255])),
+        "preserved",
+    );
+    let below = write_source(
+        directory.path(),
+        "underlay.png",
+        &RgbaImage::from_pixel(4, 4, Rgba([10, 20, 200, 255])),
+        "underlay",
+    );
+    let mut stitch = accepted_stitch(&above, &below, 0, 2);
+    stitch.seam_path = vec![(0.0, 3.0), (3.0, 3.0)];
+    stitch.floating_masks.push(MaskRegion {
+        x: 1,
+        y: 1,
+        width: 2,
+        height: 2,
+        mask_type: MaskType::FloatingControl,
+    });
+    let mut document = document(vec![above, below], vec![stitch]);
+    document.floating_control_mode = FloatingControlMode::PreserveEverything;
+
+    let output = render_png(
+        &directory,
+        &document,
+        &CompositeOptions::default(),
+        "preserved-output.png",
+    );
+
+    assert_eq!(*output.get_pixel(1, 1), Rgba([200, 10, 20, 255]));
+}
+
+#[test]
+fn signed_alignment_offsets_expand_and_normalize_canvas_bounds() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let above = write_source(
+        directory.path(),
+        "right.png",
+        &RgbaImage::from_pixel(3, 2, Rgba([255, 0, 0, 255])),
+        "right",
+    );
+    let below = write_source(
+        directory.path(),
+        "left.png",
+        &RgbaImage::from_pixel(2, 2, Rgba([0, 0, 255, 255])),
+        "left",
+    );
+    let stitch = accepted_stitch(&above, &below, -2, -1);
+    let document = document(vec![above, below], vec![stitch]);
+
+    let output = render_png(
+        &directory,
+        &document,
+        &CompositeOptions::default(),
+        "signed.png",
+    );
+
+    assert_eq!(
+        (
+            output.width(),
+            output.height(),
+            output.get_pixel(0, 0),
+            output.get_pixel(4, 2)
+        ),
+        (5, 3, &Rgba([0, 0, 255, 255]), &Rgba([255, 0, 0, 255]))
+    );
+}
+
+#[test]
+fn horizontal_plain_composition_places_sources_side_by_side() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let left = write_source(
+        directory.path(),
+        "left.png",
+        &RgbaImage::from_pixel(2, 3, Rgba([255, 0, 0, 255])),
+        "left",
+    );
+    let right = write_source(
+        directory.path(),
+        "right.png",
+        &RgbaImage::from_pixel(3, 2, Rgba([0, 0, 255, 255])),
+        "right",
+    );
+    let document = document(vec![left, right], Vec::new());
+    let options = CompositeOptions::default();
+    let mut document = document;
+    document.composition_mode = CompositionMode::Horizontal;
+
+    let output = render_png(&directory, &document, &options, "horizontal.png");
+
+    assert_eq!(
+        (
+            output.width(),
+            output.height(),
+            output.get_pixel(1, 1),
+            output.get_pixel(2, 1)
+        ),
+        (5, 3, &Rgba([255, 0, 0, 255]), &Rgba([0, 0, 255, 255]))
+    );
+}
+
+#[test]
+fn enabled_rejected_stitch_is_gated_before_output_changes() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let above = write_source(
+        directory.path(),
+        "above.png",
+        &RgbaImage::from_pixel(2, 2, Rgba([255, 0, 0, 255])),
+        "above",
+    );
+    let below = write_source(
+        directory.path(),
+        "below.png",
+        &RgbaImage::from_pixel(2, 2, Rgba([0, 0, 255, 255])),
+        "below",
+    );
+    let mut stitch = accepted_stitch(&above, &below, 0, 1);
+    stitch.alignment.status = AlignmentStatus::RejectedAmbiguous;
+    let document = document(vec![above, below], vec![stitch]);
+    let destination = directory.path().join("existing.png");
+    fs::write(&destination, b"previous export").expect("sentinel output");
+
+    let error = render_to_file(
+        directory.path(),
+        &document,
+        &destination,
+        &CompositeOptions::default(),
+    )
+    .expect_err("rejected stitch must stop rendering");
+
+    assert!(
+        error.contains("rejected alignment")
+            && fs::read(destination).expect("sentinel should remain") == b"previous export"
+    );
+}
+
+#[test]
+fn vector_annotation_is_applied_to_authoritative_export() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let source = write_source(
+        directory.path(),
+        "white.png",
+        &RgbaImage::from_pixel(8, 8, Rgba([255, 255, 255, 255])),
+        "white",
+    );
+    let mut document = document(vec![source], Vec::new());
+    document.annotations.push(Annotation {
+        id: Uuid::new_v4(),
+        annotation_type: AnnotationType::Rectangle,
+        geometry: AnnotationGeometry {
+            x: 2.0,
+            y: 2.0,
+            width: 4.0,
+            height: 4.0,
+            points: None,
+            rotation: 0.0,
+        },
+        style: AnnotationStyle {
+            color: "#ff0000".into(),
+            stroke_width: 1.0,
+            fill_color: Some("#ff0000".into()),
+            font_size: None,
+            opacity: 1.0,
+        },
+        text: None,
+        z_order: 0,
+        visible: true,
+    });
+
+    let output = render_png(
+        &directory,
+        &document,
+        &CompositeOptions::default(),
+        "annotation.png",
+    );
+
+    assert_eq!(*output.get_pixel(3, 3), Rgba([255, 0, 0, 255]));
+}
+
+#[test]
+fn crop_and_border_are_applied_in_document_coordinates() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let image = RgbaImage::from_fn(6, 6, |x, y| Rgba([x as u8, y as u8, 100, 255]));
+    let source = write_source(directory.path(), "grid.png", &image, "grid");
+    let mut document = document(vec![source], Vec::new());
+    document.crop = Some(CropRect {
+        x: 1,
+        y: 2,
+        width: 4,
+        height: 3,
+    });
+    document.export_settings.include_borders = true;
+
+    let output = render_png(
+        &directory,
+        &document,
+        &CompositeOptions::default(),
+        "crop.png",
+    );
+
+    assert_eq!(
+        (
+            output.width(),
+            output.height(),
+            output.get_pixel(0, 1),
+            output.get_pixel(2, 1)
+        ),
+        (4, 3, &Rgba([0, 0, 0, 255]), &Rgba([3, 3, 100, 255]))
+    );
+}
+
+#[test]
+fn decode_failure_leaves_no_partial_or_temporary_output() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let source = SourceAsset {
+        id: Uuid::new_v4(),
+        content_hash: "sha256:broken".into(),
+        local_path: "broken.png".into(),
+        original_reference: None,
+        captured_at_utc: None,
+        width: 4,
+        height: 4,
+        orientation: 1,
+        mime_type: "image/png".into(),
+        source_platform: "test".into(),
+    };
+    fs::write(directory.path().join("broken.png"), b"not a png").expect("broken fixture");
+    let document = document(vec![source], Vec::new());
+    let destination = directory.path().join("atomic.png");
+    fs::write(&destination, b"old result").expect("old result");
+
+    render_to_file(
+        directory.path(),
+        &document,
+        &destination,
+        &CompositeOptions::default(),
+    )
+    .expect_err("decode failure should be returned");
+    let temporary_count = fs::read_dir(directory.path())
+        .expect("directory listing")
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp"))
+        .count();
+
+    assert_eq!(
+        (
+            fs::read(destination).expect("old output should remain"),
+            temporary_count
+        ),
+        (b"old result".to_vec(), 0)
+    );
+}
+
+#[test]
+fn long_png_streams_below_full_canvas_memory_size() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let source = write_source(
+        directory.path(),
+        "long.png",
+        &RgbaImage::from_pixel(16, 20_000, Rgba([12, 34, 56, 255])),
+        "long",
+    );
+    let document = document(vec![source], Vec::new());
+    let options = CompositeOptions {
+        memory_budget_mb: 1,
+        ..CompositeOptions::default()
+    };
+    let destination = directory.path().join("long-output.png");
+
+    render_to_file(directory.path(), &document, &destination, &options)
+        .expect("long PNG should stream within one MiB");
+    let decoder =
+        png::Decoder::new(fs::File::open(destination).expect("streamed output should be readable"));
+    let reader = decoder.read_info().expect("streamed PNG header");
+
+    assert_eq!((reader.info().width, reader.info().height), (16, 20_000));
+}
+
+#[test]
+fn sliced_png_streams_long_output_into_atomic_directory() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let source = write_source(
+        directory.path(),
+        "sliced-long.png",
+        &RgbaImage::from_pixel(16, 20_000, Rgba([80, 90, 100, 255])),
+        "sliced-long",
+    );
+    let mut document = document(vec![source], Vec::new());
+    document.export_settings.format = ExportFormat::SlicedPng;
+    document.export_settings.slice_height = Some(5_000);
+    let options = CompositeOptions {
+        memory_budget_mb: 1,
+        ..CompositeOptions::default()
+    };
+    let destination = directory.path().join("slices");
+
+    render_to_file(directory.path(), &document, &destination, &options)
+        .expect("long sliced PNG should stream within one MiB");
+    let paths: Vec<_> = fs::read_dir(&destination)
+        .expect("slice directory")
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .collect();
+
+    assert_eq!(paths.len(), 4);
+}
+
+#[test]
+fn jpeg_export_is_rejected_when_estimate_exceeds_budget() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let source = write_source(
+        directory.path(),
+        "large.png",
+        &RgbaImage::from_pixel(800, 800, Rgba([12, 34, 56, 255])),
+        "large",
+    );
+    let mut document = document(vec![source], Vec::new());
+    document.export_settings.format = ExportFormat::Jpeg(90);
+    let options = CompositeOptions {
+        memory_budget_mb: 1,
+        ..CompositeOptions::default()
+    };
+    let destination = directory.path().join("large.jpg");
+
+    let error = render_to_file(directory.path(), &document, &destination, &options)
+        .expect_err("JPEG should be budget-gated");
+
+    assert!(error.contains("budget") && !destination.exists());
+}
+
+#[test]
+fn long_jpeg_uses_bounded_rgb_scanline_buffer() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let source = write_source(
+        directory.path(),
+        "long-jpeg.png",
+        &RgbaImage::from_pixel(16, 20_000, Rgba([12, 34, 56, 255])),
+        "long-jpeg",
+    );
+    let mut document = document(vec![source], Vec::new());
+    document.export_settings.format = ExportFormat::Jpeg(88);
+    let options = CompositeOptions {
+        memory_budget_mb: 4,
+        ..CompositeOptions::default()
+    };
+    let destination = directory.path().join("long.jpg");
+
+    render_to_file(directory.path(), &document, &destination, &options)
+        .expect("long JPEG should fit the bounded scanline budget");
+    let decoded = image::open(destination).expect("JPEG should decode");
+
+    assert_eq!((decoded.width(), decoded.height()), (16, 20_000));
+}
+
+#[test]
+fn long_pdf_is_split_into_configured_pages() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let source = write_source(
+        directory.path(),
+        "pdf-source.png",
+        &RgbaImage::from_pixel(8, 30, Rgba([20, 40, 60, 255])),
+        "pdf-source",
+    );
+    let mut document = document(vec![source], Vec::new());
+    document.export_settings.format = ExportFormat::Pdf;
+    document.export_settings.slice_height = Some(10);
+    let destination = directory.path().join("pages.pdf");
+
+    render_to_file(
+        directory.path(),
+        &document,
+        &destination,
+        &CompositeOptions::default(),
+    )
+    .expect("multipage PDF should render");
+    let pdf_bytes = fs::read(destination).expect("PDF should be readable");
+    let pdf = String::from_utf8_lossy(&pdf_bytes);
+
+    assert!(pdf.contains("/Count 3"));
+}
+
+#[test]
+fn max_dimension_resamples_export_to_exact_aspect_ratio() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let source = write_source(
+        directory.path(),
+        "scaled-source.png",
+        &RgbaImage::from_pixel(200, 100, Rgba([30, 60, 90, 255])),
+        "scaled-source",
+    );
+    let mut document = document(vec![source], Vec::new());
+    document.export_settings.max_dimension = Some(50);
+
+    let output = render_png(
+        &directory,
+        &document,
+        &CompositeOptions::default(),
+        "scaled.png",
+    );
+
+    assert_eq!((output.width(), output.height()), (50, 25));
+}
+
+#[test]
+fn text_renders_and_unsupported_device_frame_still_fails_closed() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let source = write_source(
+        directory.path(),
+        "white.png",
+        &RgbaImage::from_pixel(8, 8, Rgba([255, 255, 255, 255])),
+        "white",
+    );
+    let mut document = document(vec![source], Vec::new());
+    document.annotations.push(Annotation {
+        id: Uuid::new_v4(),
+        annotation_type: AnnotationType::Text,
+        geometry: AnnotationGeometry::default(),
+        style: AnnotationStyle {
+            color: "#000000".into(),
+            stroke_width: 1.0,
+            fill_color: None,
+            font_size: Some(12.0),
+            opacity: 1.0,
+        },
+        text: Some("hello".into()),
+        z_order: 0,
+        visible: true,
+    });
+    let text_destination = directory.path().join("text.png");
+    render_to_file(
+        directory.path(),
+        &document,
+        &text_destination,
+        &CompositeOptions::default(),
+    )
+    .expect("bundled-font text should render");
+    let text_output = image::open(&text_destination)
+        .expect("text output should decode")
+        .into_rgba8();
+    document.annotations.clear();
+    document.device_frame = Some("phone".into());
+    let frame_destination = directory.path().join("frame.png");
+    let frame_error = render_to_file(
+        directory.path(),
+        &document,
+        &frame_destination,
+        &CompositeOptions::default(),
+    )
+    .expect_err("device frame should not be silently omitted");
+
+    assert!(text_output
+        .pixels()
+        .any(|pixel| pixel.0 != [255, 255, 255, 255]));
+    assert!(frame_error.contains("asset resolver") && !frame_destination.exists());
+}
+
+#[test]
+fn image_overlay_export_uses_project_root_with_external_source_references() {
+    let project = tempfile::tempdir().expect("project directory");
+    let external = tempfile::tempdir().expect("external source directory");
+    let source_path = external.path().join("referenced.png");
+    RgbaImage::from_pixel(8, 8, Rgba([255, 255, 255, 255]))
+        .save_with_format(&source_path, image::ImageFormat::Png)
+        .expect("external source should be writable");
+    let source = SourceAsset {
+        id: Uuid::new_v4(),
+        content_hash: "sha256:external".into(),
+        local_path: source_path.to_string_lossy().into_owned(),
+        original_reference: Some(source_path.to_string_lossy().into_owned()),
+        captured_at_utc: None,
+        width: 8,
+        height: 8,
+        orientation: 1,
+        mime_type: "image/png".into(),
+        source_platform: "test".into(),
+    };
+    let asset_directory = project.path().join("annotations/assets");
+    fs::create_dir_all(&asset_directory).expect("annotation asset directory");
+    RgbaImage::from_pixel(2, 2, Rgba([20, 210, 30, 255]))
+        .save_with_format(asset_directory.join("overlay.png"), image::ImageFormat::Png)
+        .expect("overlay should be writable");
+    let mut document = document(vec![source], Vec::new());
+    document.annotations.push(Annotation {
+        id: Uuid::new_v4(),
+        annotation_type: AnnotationType::ImageOverlay,
+        geometry: AnnotationGeometry {
+            x: 2.0,
+            y: 2.0,
+            width: 4.0,
+            height: 4.0,
+            rotation: 0.0,
+            points: None,
+        },
+        style: AnnotationStyle {
+            color: "#ffffff".into(),
+            stroke_width: 0.0,
+            fill_color: None,
+            font_size: None,
+            opacity: 1.0,
+        },
+        text: Some("annotations/assets/overlay.png".into()),
+        z_order: 0,
+        visible: true,
+    });
+
+    let output = render_png(
+        &project,
+        &document,
+        &CompositeOptions::default(),
+        "overlay-export.png",
+    );
+
+    assert_eq!(output.get_pixel(3, 3).0, [20, 210, 30, 255]);
+}
+
+fn temporary_output_count(directory: &Path) -> usize {
+    fs::read_dir(directory)
+        .expect("temporary test directory should be readable")
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            name.contains(".tmp") || name.contains(".tmpdir")
+        })
+        .count()
+}
+
+#[test]
+fn low_memory_render_all_formats_is_success_or_structured_error_without_panics() {
+    for budget in 1..=4 {
+        for (format, suffix) in [
+            (ExportFormat::Png, "png"),
+            (ExportFormat::Jpeg(84), "jpg"),
+            (ExportFormat::Pdf, "pdf"),
+            (ExportFormat::SlicedPng, "slices"),
+        ] {
+            let directory = tempfile::tempdir().expect("temporary directory");
+            let source = write_source(
+                directory.path(),
+                "low-memory.png",
+                &RgbaImage::from_fn(32, 512, |x, y| {
+                    Rgba([(x % 251) as u8, (y % 251) as u8, 100, 255])
+                }),
+                "low-memory",
+            );
+            let mut document = document(vec![source], Vec::new());
+            document.export_settings.format = format;
+            if matches!(format, ExportFormat::SlicedPng) {
+                document.export_settings.slice_height = Some(128);
+            }
+            let options = CompositeOptions {
+                memory_budget_mb: budget,
+                ..CompositeOptions::default()
+            };
+            let destination = directory.path().join(format!("output-{budget}.{suffix}"));
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                render_to_file(directory.path(), &document, &destination, &options)
+            }));
+
+            match result {
+                Ok(Ok(())) => assert!(destination.exists(), "successful output must exist"),
+                Ok(Err(error)) => {
+                    assert!(
+                        !error.trim().is_empty(),
+                        "errors must be structured strings"
+                    );
+                    assert!(!destination.exists(), "failed output must not be committed");
+                    assert_eq!(temporary_output_count(directory.path()), 0);
+                }
+                Err(_) => panic!("low-memory {format:?} render panicked at {budget} MiB"),
+            }
+        }
+    }
+}
+
+fn malformed_png_matrix(valid_png: &[u8]) -> Vec<(&'static str, Vec<u8>, u32, u32)> {
+    let mut huge_header = Vec::from([137, 80, 78, 71, 13, 10, 26, 10]);
+    huge_header.extend_from_slice(&13u32.to_be_bytes());
+    huge_header.extend_from_slice(b"IHDR");
+    huge_header.extend_from_slice(&0x7fff_ffffu32.to_be_bytes());
+    huge_header.extend_from_slice(&0x7fff_ffffu32.to_be_bytes());
+    huge_header.extend_from_slice(&[8, 6, 0, 0, 0]);
+
+    vec![
+        (
+            "truncated-signature",
+            valid_png[..8.min(valid_png.len())].to_vec(),
+            4,
+            4,
+        ),
+        (
+            "truncated-ihdr",
+            valid_png[..20.min(valid_png.len())].to_vec(),
+            4,
+            4,
+        ),
+        ("zero-byte", Vec::new(), 4, 4),
+        ("huge-header-claims", huge_header, 4, 4),
+        ("wrong-dimensions", valid_png.to_vec(), 99, 101),
+    ]
+}
+
+#[test]
+fn malformed_image_matrix_never_commits_partial_or_temporary_output() {
+    let fixture_directory = tempfile::tempdir().expect("fixture directory");
+    let valid_path = fixture_directory.path().join("valid.png");
+    RgbaImage::from_pixel(4, 4, Rgba([20, 40, 60, 255]))
+        .save_with_format(&valid_path, image::ImageFormat::Png)
+        .expect("valid PNG fixture");
+    let valid_png = fs::read(&valid_path).expect("valid fixture bytes");
+
+    for (name, bytes, width, height) in malformed_png_matrix(&valid_png) {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let source_path = directory.path().join(format!("{name}.png"));
+        fs::write(&source_path, bytes).expect("malformed fixture should be writable");
+        let source = SourceAsset {
+            id: Uuid::new_v4(),
+            content_hash: "sha256:malformed".into(),
+            local_path: source_path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            original_reference: None,
+            captured_at_utc: None,
+            width,
+            height,
+            orientation: 1,
+            mime_type: "image/png".into(),
+            source_platform: "malformed-test".into(),
+        };
+        let document = document(vec![source], Vec::new());
+        let destination = directory.path().join("malformed-output.png");
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            render_to_file(
+                directory.path(),
+                &document,
+                &destination,
+                &CompositeOptions {
+                    memory_budget_mb: 1,
+                    ..CompositeOptions::default()
+                },
+            )
+        }));
+
+        match result {
+            Ok(Err(error)) => assert!(
+                !error.trim().is_empty(),
+                "{name} error should be structured"
+            ),
+            Ok(Ok(())) => panic!("malformed fixture unexpectedly rendered: {name}"),
+            Err(_) => panic!("malformed fixture panicked: {name}"),
+        }
+        assert!(!destination.exists(), "{name} must not commit output");
+        assert_eq!(
+            temporary_output_count(directory.path()),
+            0,
+            "{name} left a temporary output"
+        );
+    }
+}

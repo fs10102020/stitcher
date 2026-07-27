@@ -1,0 +1,373 @@
+{
+  "@@locale": "en",
+  "appTitle": "Stitcher",
+  "projects": "Projects",
+  "recent": "Recent",
+  "settings": "Settings",
+  "importImages": "Import images",
+  "newProject": "New project",
+  "recentScreenshotsTitle": "Recent screenshots",
+  "refreshRecentScreenshots": "Refresh recent screenshots",
+  "scanningRecentScreenshots": "Scanning recent screenshots",
+  "noRecentScreenshots": "No recent screenshots found",
+  "recentScreenshotCount": "{count, plural, =0{No recent screenshots} =1{1 recent screenshot} other{{count} recent screenshots}}",
+  "@recentScreenshotCount": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "loadingSettings": "Loading Stitcher settings",
+  "onboardingStitchTitle": "Stitch Screenshots",
+  "onboardingStitchDescription": "Automatically combine scrolling screenshots into one seamless image.",
+  "onboardingAlignmentTitle": "Smart Alignment",
+  "onboardingAlignmentDescription": "Phase correlation and local motion detection find the best overlap.",
+  "onboardingExportTitle": "Edit & Export",
+  "onboardingExportSlicedDescription": "Adjust seams, add annotations, and export to PNG, JPEG, PDF, or sliced images.",
+  "onboardingExportDescription": "Adjust seams, add annotations, and export to the formats supported by this platform.",
+  "next": "Next",
+  "getStarted": "Get Started",
+  "skip": "Skip",
+  "pageOfPages": "Page {page} of {pageCount}",
+  "@pageOfPages": {
+    "placeholders": {
+      "page": {"type": "int"},
+      "pageCount": {"type": "int"}
+    }
+  },
+  "projectBrowserSettingsTooltip": "Settings",
+  "projectBrowserCreateFirstTitle": "Create your first stitch",
+  "projectBrowserIconLabel": "Screenshot stitching",
+  "projectBrowserCreateFirstDescription": "Import screenshots, review their order, then let the shared Rust engine align them.",
+  "projectBrowserEngineUnavailableTitle": "Image engine unavailable",
+  "projectBrowserProjectRecoveryFailedTitle": "Project recovery failed",
+  "projectBrowserOpenFailedMessage": "The project could not be opened or recovered.",
+  "projectBrowserRecoveredTitle": "Recovered project",
+  "projectBrowserRecoveredMessage": "Opened from the latest recovery copy.",
+  "projectBrowserOpenProjectLabel": "Open project {name}",
+  "projectBrowserProjectMeta": "{count, plural, =1{1 source} other{{count} sources}} · {opened}",
+  "@projectBrowserProjectMeta": {
+    "placeholders": {
+      "count": {"type": "int"},
+      "opened": {"type": "String"}
+    }
+  },
+  "settingsSavedTitle": "Saved on this device",
+  "settingsSessionOnlyTitle": "Settings are session-only",
+  "settingsSavedMessage": "Drift stores app preferences, recent projects, and watched folders. Editable project data remains in project.json.",
+  "settingsSessionOnlyMessage": "Persistent storage is unavailable on this platform. Values reset when the application closes.",
+  "settingsPersistenceProblemTitle": "Settings persistence problem",
+  "settingsProblemTitle": "Settings problem",
+  "settingsStorageSection": "Storage",
+  "settingsCopySourcesTitle": "Copy sources into project",
+  "settingsCopySourcesRequired": "Required on this platform so the Rust engine receives portable local files.",
+  "settingsCopySourcesOptional": "Safer and portable. Turn off later to reference desktop files in place.",
+  "settingsWatchedFoldersSection": "Watched folders",
+  "settingsWatchingUnavailableTitle": "Folder watching is not available",
+  "settingsWatchingUnavailableMessage": "Use recent screenshot discovery or the system image picker.",
+  "settingsStopWatchingTooltip": "Stop watching {folder}",
+  "@settingsStopWatchingTooltip": {
+    "placeholders": {"folder": {"type": "String"}}
+  },
+  "settingsAddWatchedFolderTitle": "Add watched folder",
+  "settingsAddWatchedFolderMessage": "Access is requested through the system folder picker.",
+  "settingsProcessingSection": "Processing",
+  "settingsMemoryBudgetTitle": "Memory budget",
+  "settingsMemoryBudgetMessage": "{memory} MiB maximum working set target",
+  "@settingsMemoryBudgetMessage": {
+    "placeholders": {"memory": {"type": "int"}}
+  },
+  "settingsMemoryOption": "{memory} MiB",
+  "@settingsMemoryOption": {
+    "placeholders": {"memory": {"type": "int"}}
+  },
+  "settingsMemoryOptionGiB": "1 GiB",
+  "settingsAutomaticDiscoveryTitle": "Automatic screenshot discovery",
+  "settingsAutomaticDiscoveryMessage": "Check recent screenshots on launch or foreground.",
+  "settingsFloatingUiTitle": "Floating UI removal",
+  "settingsFloatingUiMessage": "Detect repeated fixed overlays during alignment.",
+  "settingsPrivacySection": "Privacy and about",
+  "settingsOfflineTitle": "Offline by design",
+  "settingsOfflineMessage": "No account, ads, telemetry, cloud upload, or added watermark. Platform: {platform}.",
+  "@settingsOfflineMessage": {
+    "placeholders": {"platform": {"type": "String"}}
+  },
+  "settingsVersion": "Version 0.1.0 foundation build",
+  "settingsRestoreFailed": "Saved watched folders could not be restored.",
+  "settingsFolderSelectionFailed": "The selected folder could not be watched.",
+  "settingsFolderListUpdateFailed": "The watched-folder list could not be updated.",
+  "settingsSaveFailed": "A settings change could not be saved.",
+  "importChooseTitle": "Choose screenshots in document order",
+  "importChooseDescription": "You can reorder the selection before asking the image engine to create a project.",
+  "importUntitledProject": "Untitled stitch",
+  "importProjectNameLabel": "Project name",
+  "importProjectNameHelper": "Stored in project.json after the Rust bridge is connected.",
+  "importProjectUnavailableTitle": "Project creation unavailable",
+  "importProblemTitle": "Import problem",
+  "importSelectImagesLabel": "Select screenshot images",
+  "importOpeningPicker": "Opening image picker…",
+  "importSelectImages": "Select images",
+  "importPickerHint": "PNG or JPEG from the system picker",
+  "importPasteImage": "Paste image",
+  "importScreenRecording": "Import screen recording",
+  "importVideoReadyTitle": "Recording ready",
+  "importAddImages": "Add images",
+  "importReviewSelection": "Review selection",
+  "importCreateProject": "Create project",
+  "importRequiresRustBridge": "Requires the Rust bridge",
+  "importWorking": "Working…",
+  "importCancel": "Cancel",
+  "importCancelFailed": "The active operation could not be cancelled.",
+  "importWaitOrCancel": "Wait for the current import to finish, or cancel it before leaving.",
+  "importUnavailableMessage": "Image import is not available on this platform.",
+  "importSelecting": "Selecting images…",
+  "importSelectionFailed": "Image selection failed",
+  "importSelectionRetry": "Images could not be selected. Try again.",
+  "importClipboardReading": "Reading clipboard image…",
+  "importClipboardMissing": "No image found on the clipboard",
+  "importClipboardHint": "Copy a PNG or JPEG image, then try again.",
+  "importClipboardFailed": "Clipboard import failed",
+  "importCreating": "Creating project…",
+  "importAnalyzing": "Analyzing project…",
+  "importAnalysisComplete": "Analysis complete",
+  "importCreationFailed": "Project creation failed",
+  "importCreationNoFilesChanged": "The project could not be created. No source files were changed.",
+  "importAnalysisFailed": "Project analysis did not complete.",
+  "importDropHint": "Drop PNG or JPEG image files to import them.",
+  "importDimensionsPending": "Dimensions read during analysis",
+  "importAssetMeta": "{dimensions} · {size} MB",
+  "@importAssetMeta": {
+    "placeholders": {
+      "dimensions": {"type": "String"},
+      "size": {"type": "String"}
+    }
+  },
+  "importRemoveTooltip": "Remove {name}",
+  "@importRemoveTooltip": {
+    "placeholders": {"name": {"type": "String"}}
+  },
+  "discoveryUnavailableTitle": "Discovery unavailable",
+  "discoveryLoadFailed": "Recent screenshots could not be loaded.",
+  "discoveryRetry": "Retry",
+  "discoveryRefresh": "Refresh",
+  "discoveryPullToRefresh": "Pull to refresh or use New project to choose images manually.",
+  "discoveryCreateProject": "Create project",
+  "discoveryReview": "Review",
+  "discoveryScreenshotLabel": "Screenshot {number}: {name}",
+  "@discoveryScreenshotLabel": {
+    "placeholders": {
+      "number": {"type": "int"},
+      "name": {"type": "String"}
+    }
+  },
+  "homePlatformActionFailed": "The platform action could not be completed.",
+  "commonCancel": "Cancel",
+  "commonRetry": "Retry",
+  "commonPercent": "{value}%",
+  "@commonPercent": {
+    "placeholders": {"value": {"type": "int"}}
+  },
+  "commonPercentSemantics": "{value} percent",
+  "@commonPercentSemantics": {
+    "placeholders": {"value": {"type": "int"}}
+  },
+  "commonPixelValue": "{value} px",
+  "@commonPixelValue": {
+    "placeholders": {"value": {"type": "int", "format": "decimalPattern"}}
+  },
+  "commonNumber": "{value}",
+  "@commonNumber": {
+    "placeholders": {"value": {"type": "int", "format": "decimalPattern"}}
+  },
+  "composerCreateBeforeCropping": "Create and analyze a project before cropping.",
+  "composerCreateBeforeReordering": "Create the project before changing source order.",
+  "composerNeedTwoSourcesToReorder": "Add at least two sources before changing their order.",
+  "composerReorderAnalysisFailed": "The source order was saved, but its joins could not be analyzed.",
+  "composerReorderCropReset": "Source order saved. The crop was reset because document geometry changed.",
+  "composerReorderSaveFailed": "The source order could not be saved. The project was left unchanged.",
+  "composerAddedImagesAnalysisFailed": "The added images could not be analyzed.",
+  "composerDropImportFailed": "The dropped images could not be imported.",
+  "composerOperationFailedWithDetail": "The image engine reported: {detail}",
+  "@composerOperationFailedWithDetail": {
+    "placeholders": {"detail": {"type": "String"}}
+  },
+  "composerPlatformActionFailedWithDetail": "The platform service reported: {detail}",
+  "@composerPlatformActionFailedWithDetail": {
+    "placeholders": {"detail": {"type": "String"}}
+  },
+  "composerFileMenu": "File",
+  "composerSaveAsMenu": "Save As…",
+  "composerExportMenu": "Export…",
+  "composerCloseProjectMenu": "Close Project",
+  "composerCompositionLayoutTooltip": "Composition layout",
+  "composerModeSmartVertical": "Smart vertical",
+  "composerModeVertical": "Plain vertical",
+  "composerModeHorizontal": "Plain horizontal",
+  "composerImportingDroppedImagesSemantics": "Importing dropped images",
+  "composerUpdatingSourceOrderSemantics": "Updating project source order",
+  "composerSourceOrderProblemTitle": "Source order problem",
+  "composerDropImportProblemTitle": "Drop import problem",
+  "composerRecoveredBackupTitle": "Recovered project backup",
+  "composerRecoveredBackupMessage": "The primary project file was damaged; this session uses the latest recovery copy.",
+  "composerCropWholeNumberError": "Enter whole-number crop bounds.",
+  "composerCropInsideCanvasError": "Crop must stay inside the project canvas.",
+  "composerCropDocumentTitle": "Crop document",
+  "composerCanvasDimensions": "Canvas: {width} × {height} px",
+  "@composerCanvasDimensions": {
+    "placeholders": {
+      "width": {"type": "int", "format": "decimalPattern"},
+      "height": {"type": "int", "format": "decimalPattern"}
+    }
+  },
+  "composerCropXLabel": "X",
+  "composerCropYLabel": "Y",
+  "composerCropWidthLabel": "Width",
+  "composerCropHeightLabel": "Height",
+  "composerUseFullCanvas": "Use full canvas",
+  "composerApplyCrop": "Apply crop",
+  "composerSourcesCount": "{count, plural, =0{No sources} =1{1 source} other{{count} sources}}",
+  "@composerSourcesCount": {
+    "placeholders": {"count": {"type": "int"}}
+  },
+  "composerNoSourcesLoaded": "No sources loaded",
+  "composerSourceNumber": "Source {number}",
+  "@composerSourceNumber": {
+    "placeholders": {"number": {"type": "int"}}
+  },
+  "composerInspectAndReorderSources": "Tap to inspect and reorder the saved project.",
+  "composerOrderEditableAfterCreation": "Source order becomes editable after project creation.",
+  "composerReorderSourcesTitle": "Reorder project sources",
+  "composerSaveOrder": "Save order",
+  "composerSourceDimensions": "{width} × {height} px",
+  "@composerSourceDimensions": {
+    "placeholders": {
+      "width": {"type": "int", "format": "decimalPattern"},
+      "height": {"type": "int", "format": "decimalPattern"}
+    }
+  },
+  "composerPreviewUnavailableSemantics": "Stitched document preview unavailable",
+  "composerPreviewSemantics": "Stitched document preview",
+  "composerCollapsePreviewTooltip": "Collapse preview",
+  "composerExpandPreviewTooltip": "Expand preview",
+  "composerZoom": "Zoom {value}%",
+  "@composerZoom": {
+    "placeholders": {"value": {"type": "int"}}
+  },
+  "composerCreateForPreview": "Create this reviewed selection to render a bounded preview.",
+  "composerPreviewUnavailableTitle": "Preview unavailable",
+  "composerRenderingPreviewSemantics": "Rendering bounded preview",
+  "composerPreviewRenderFailed": "The bounded preview could not be rendered.",
+  "composerPreviewFailedTitle": "Preview failed",
+  "composerPreviewFileOpenFailed": "The rendered preview file could not be opened.",
+  "composerRefreshPreview": "Refresh preview",
+  "composerUpdateFailedTitle": "Composer update failed",
+  "composerLayoutTitle": "Layout",
+  "composerSetCrop": "Set crop",
+  "composerEditCrop": "Edit crop",
+  "composerEngineStatusTitle": "Engine status",
+  "composerEngineReady": "Image engine ready.",
+  "composerEngineConnecting": "Connecting to the image engine…",
+  "composerEngineUnavailable": "The image engine is unavailable.",
+  "composerJoinAnalysisTitle": "Join analysis",
+  "composerAcceptedJoins": "{count, plural, =0{0 accepted} =1{1 accepted} other{{count} accepted}}",
+  "@composerAcceptedJoins": {
+    "placeholders": {"count": {"type": "int"}}
+  },
+  "composerReviewJoins": "{count, plural, =0{0 to review} =1{1 to review} other{{count} to review}}",
+  "@composerReviewJoins": {
+    "placeholders": {"count": {"type": "int"}}
+  },
+  "composerRejectedJoins": "{count, plural, =0{0 rejected} =1{1 rejected} other{{count} rejected}}",
+  "@composerRejectedJoins": {
+    "placeholders": {"count": {"type": "int"}}
+  },
+  "composerJoinNumber": "Join {number}",
+  "@composerJoinNumber": {
+    "placeholders": {"number": {"type": "int"}}
+  },
+  "composerJoinAccepted": "Accepted",
+  "composerJoinReviewRecommended": "Review recommended",
+  "composerJoinRejectedInsufficientOverlap": "Rejected: insufficient overlap",
+  "composerJoinRejectedAmbiguous": "Rejected: ambiguous alignment",
+  "composerJoinRejectedUnrelated": "Rejected: unrelated images",
+  "composerJoinRejectedUnsupportedGeometry": "Rejected: unsupported geometry",
+  "composerSeams": "Seams",
+  "composerAnnotate": "Annotate",
+  "composerCrop": "Crop",
+  "composerExport": "Export",
+  "composerCropBoundsShortcut": "Crop bounds",
+  "composerSeamsShortcut": "Ctrl+1",
+  "composerAnnotationsShortcut": "Ctrl+2",
+  "composerExportShortcut": "Ctrl+E",
+  "composerToolbarTooltip": "{label} · {shortcut}",
+  "@composerToolbarTooltip": {
+    "placeholders": {
+      "label": {"type": "String"},
+      "shortcut": {"type": "String"}
+    }
+  },
+  "exportTitle": "Export",
+  "exportPreparing": "Preparing export…",
+  "exportUnavailable": "Export unavailable",
+  "exportDestinationFailed": "Export destination failed",
+  "exportFailed": "Export failed",
+  "exportDestinationNotReplaced": "The export failed. The destination was not replaced.",
+  "exportPreviewLoadFailed": "The bounded preview could not be loaded.",
+  "exportCreateProjectBeforeExporting": "Create a project before exporting",
+  "exportReviewedSelectionNotProject": "A reviewed selection is not an editable project. Connect the Rust bridge and create the project first.",
+  "exportProblemTitle": "Export problem",
+  "exportShowInFolder": "Show in folder",
+  "exportShare": "Share",
+  "exportChooseDestinationTooltip": "Choose destination and export",
+  "exportUnavailableTooltip": "Export is unavailable",
+  "exportAction": "Export",
+  "exportPreviewFileUnavailable": "Preview file unavailable.",
+  "exportRenderingPreview": "Rendering bounded preview…",
+  "exportBoundedPreviewUnavailable": "Bounded preview unavailable",
+  "exportPreviewTitle": "Preview",
+  "exportFormatTitle": "Format",
+  "exportOutputFormatLabel": "Output format",
+  "exportFormatPng": "PNG",
+  "exportFormatJpeg": "JPEG",
+  "exportFormatPdf": "PDF",
+  "exportFormatSlicedPng": "Sliced PNG",
+  "exportJpegQuality": "JPEG quality: {quality}%",
+  "@exportJpegQuality": {
+    "placeholders": {"quality": {"type": "int"}}
+  },
+  "exportPdfDescription": "Long results are exported as a multi-page PDF.",
+  "exportSlicedPngDescription": "Long results will be split into viewer-friendly PNG slices.",
+  "exportMaximumDimensionLabel": "Maximum output dimension",
+  "exportMaximumDimensionHelper": "Leave at original size unless a bounded export is needed.",
+  "exportOriginalDimensions": "Original dimensions",
+  "exportSliceHeightLabel": "Slice height",
+  "exportSliceHeightHelper": "Used for sliced PNG output; also limits PDF page height.",
+  "exportEngineDefault": "Engine default",
+  "exportMemoryBudgetFromSettings": "{memory} MiB (from Settings)",
+  "@exportMemoryBudgetFromSettings": {
+    "placeholders": {"memory": {"type": "int"}}
+  },
+  "exportBackgroundTitle": "Background",
+  "exportWhiteBackgroundDescription": "White (engine default; no bridge override is available).",
+  "exportIncludeBorders": "Include borders",
+  "exportFlattenAnnotations": "Flatten annotations",
+  "exportFlattenAnnotationsDescription": "Render annotations into the output pixels.",
+  "exportPhaseIdle": "Idle",
+  "exportPhaseQueued": "Queued",
+  "exportPhaseRunning": "Exporting",
+  "exportPhaseSucceeded": "Export complete",
+  "exportPhaseFailed": "Export failed",
+  "exportPhaseCancelled": "Export cancelled",
+  "exportOperationQueued": "Preparing export…",
+  "exportOperationRunning": "Rendering export…",
+  "exportOperationSucceeded": "Export complete",
+  "exportOperationFailed": "Export failed",
+  "exportOperationCancelled": "Export cancelled",
+  "exportEngineErrorWithDetail": "The image engine reported: {detail}",
+  "@exportEngineErrorWithDetail": {
+    "placeholders": {"detail": {"type": "String"}}
+  },
+  "exportDestinationErrorWithDetail": "The export destination reported: {detail}",
+  "@exportDestinationErrorWithDetail": {
+    "placeholders": {"detail": {"type": "String"}}
+  }
+}

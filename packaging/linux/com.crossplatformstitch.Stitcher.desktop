@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Cross-Platform Stitch
+GenericName=Screenshot stitcher
+Comment=Align and stitch screenshots into one document
+Exec=stitcher %F
+Icon=com.crossplatformstitch.Stitcher
+Terminal=false
+StartupNotify=true
+Categories=Graphics;Utility;
+MimeType=image/png;image/jpeg;
+Keywords=screenshot;stitch;image;alignment;
+X-GNOME-UsesNotifications=true

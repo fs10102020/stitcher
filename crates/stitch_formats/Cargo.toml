@@ -1,0 +1,14 @@
+[package]
+name = "stitch_formats"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+image.workspace = true
+png.workspace = true
+stitch_core = { path = "../stitch_core" }
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

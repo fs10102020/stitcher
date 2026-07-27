@@ -1,0 +1,290 @@
+name: Windows release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+  FLUTTER_VERSION: 3.44.7
+
+jobs:
+  build:
+    name: Verify, build, and package Windows x86_64
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify annotated signed release tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: packaging/verify_signed_tag.sh
+
+      - name: Derive reproducible release metadata
+        shell: bash
+        run: |
+          echo "RELEASE_VERSION=${GITHUB_REF_NAME#v}" >> "${GITHUB_ENV}"
+          echo "SOURCE_DATE_EPOCH=$(git show --no-patch --format=%ct "${GITHUB_SHA}")" >> "${GITHUB_ENV}"
+
+      - name: Verify tag, Rust workspace, and Flutter versions agree
+        run: python packaging/verify_release_version.py "$env:RELEASE_VERSION"
+
+      - name: Validate Windows installer and distribution recipes
+        run: python packaging/validate_distribution.py "$env:RELEASE_VERSION"
+
+      - name: Validate and stage Windows package-signing prerequisites
+        shell: pwsh
+        env:
+          WINDOWS_SIGNING_PFX_BASE64: ${{ secrets.WINDOWS_SIGNING_PFX_BASE64 }}
+          WINDOWS_SIGNING_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PFX_PASSWORD }}
+          WINDOWS_PACKAGE_IDENTITY_NAME: ${{ secrets.WINDOWS_PACKAGE_IDENTITY_NAME }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_SIGNING_PFX_BASE64)) {
+            throw "WINDOWS_SIGNING_PFX_BASE64 must contain the production code-signing certificate."
+          }
+          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_SIGNING_PFX_PASSWORD)) {
+            throw "WINDOWS_SIGNING_PFX_PASSWORD is required."
+          }
+          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_PACKAGE_IDENTITY_NAME)) {
+            throw "WINDOWS_PACKAGE_IDENTITY_NAME must contain the reserved MSIX identity."
+          }
+          $certificatePath = Join-Path $env:RUNNER_TEMP "stitcher-release-signing.pfx"
+          try {
+            $bytes = [Convert]::FromBase64String($env:WINDOWS_SIGNING_PFX_BASE64)
+          }
+          catch {
+            throw "WINDOWS_SIGNING_PFX_BASE64 is not valid Base64."
+          }
+          [IO.File]::WriteAllBytes($certificatePath, $bytes)
+          if ((Get-Item -LiteralPath $certificatePath).Length -le 0) {
+            throw "The decoded Windows signing certificate is empty."
+          }
+          "WINDOWS_SIGNING_PFX_PATH=$certificatePath" |
+            Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup --yes --no-progress
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-release-${{ hashFiles('Cargo.lock') }}
+
+      - name: Run strict Rust release gates
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+          cargo test --workspace --all-features --locked --release
+          cargo build --workspace --all-targets --all-features --locked --release
+
+      - name: Resolve locked Flutter dependencies
+        working-directory: apps/stitcher
+        run: flutter pub get --enforce-lockfile
+
+      - name: Regenerate and verify Drift sources
+        working-directory: apps/stitcher
+        run: |
+          dart run build_runner build --delete-conflicting-outputs
+          git diff --exit-code -- lib/application/persistence/app_index_database.g.dart pubspec.lock
+
+      - name: Analyze and test Flutter
+        working-directory: apps/stitcher
+        run: |
+          flutter analyze --fatal-infos --fatal-warnings
+          flutter test
+
+      - name: Build Flutter Windows release with Rust native asset
+        working-directory: apps/stitcher
+        run: flutter build windows --release
+
+      - name: Package GUI and CLI deterministically
+        shell: pwsh
+        run: |
+          packaging/windows/package_bundle.ps1 `
+            -BundleDir apps/stitcher/build/windows/x64/runner/Release `
+            -CliPath target/release/stitch-cli.exe `
+            -OutputDir dist/windows `
+            -Version $env:RELEASE_VERSION `
+            -Architecture x86_64 `
+            -SourceDateEpoch ([long]$env:SOURCE_DATE_EPOCH) `
+            -GitSha $env:GITHUB_SHA `
+            -FlutterVersion $env:FLUTTER_VERSION
+
+      - name: Build signed and timestamped Windows installer with file associations
+        shell: pwsh
+        env:
+          WINDOWS_SIGNING_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PFX_PASSWORD }}
+          WINDOWS_SIGNING_TIMESTAMP_URL: ${{ secrets.WINDOWS_SIGNING_TIMESTAMP_URL }}
+        run: |
+          $timestampUrl = $env:WINDOWS_SIGNING_TIMESTAMP_URL
+          if ([string]::IsNullOrWhiteSpace($timestampUrl)) {
+            $timestampUrl = "https://timestamp.digicert.com"
+          }
+          packaging/windows/build_installer.ps1 `
+            -BundleDir apps/stitcher/build/windows/x64/runner/Release `
+            -CliPath target/release/stitch-cli.exe `
+            -OutputDir dist/windows `
+            -Version $env:RELEASE_VERSION `
+            -Architecture x86_64 `
+            -SourceDateEpoch ([long]$env:SOURCE_DATE_EPOCH) `
+            -GitSha $env:GITHUB_SHA `
+            -FlutterVersion $env:FLUTTER_VERSION `
+            -CertificatePath $env:WINDOWS_SIGNING_PFX_PATH `
+            -CertificatePassword $env:WINDOWS_SIGNING_PFX_PASSWORD `
+            -TimestampUrl $timestampUrl
+
+      - name: Build signed, versioned MSIX package
+        shell: pwsh
+        env:
+          WINDOWS_SIGNING_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PFX_PASSWORD }}
+          WINDOWS_PACKAGE_IDENTITY_NAME: ${{ secrets.WINDOWS_PACKAGE_IDENTITY_NAME }}
+          WINDOWS_PACKAGE_PUBLISHER_DISPLAY_NAME: ${{ secrets.WINDOWS_PACKAGE_PUBLISHER_DISPLAY_NAME }}
+          WINDOWS_SIGNING_TIMESTAMP_URL: ${{ secrets.WINDOWS_SIGNING_TIMESTAMP_URL }}
+        run: |
+          $timestampUrl = $env:WINDOWS_SIGNING_TIMESTAMP_URL
+          if ([string]::IsNullOrWhiteSpace($timestampUrl)) {
+            $timestampUrl = "https://timestamp.digicert.com"
+          }
+          packaging/windows/build_msix.ps1 `
+            -BundleDir apps/stitcher/build/windows/x64/runner/Release `
+            -CliPath target/release/stitch-cli.exe `
+            -OutputDir dist/windows `
+            -Version $env:RELEASE_VERSION `
+            -Architecture x86_64 `
+            -SourceDateEpoch ([long]$env:SOURCE_DATE_EPOCH) `
+            -GitSha $env:GITHUB_SHA `
+            -FlutterVersion $env:FLUTTER_VERSION `
+            -IdentityName $env:WINDOWS_PACKAGE_IDENTITY_NAME `
+            -CertificatePath $env:WINDOWS_SIGNING_PFX_PATH `
+            -CertificatePassword $env:WINDOWS_SIGNING_PFX_PASSWORD `
+            -PublisherDisplayName $env:WINDOWS_PACKAGE_PUBLISHER_DISPLAY_NAME `
+            -TimestampUrl $timestampUrl
+
+      - name: Verify packaged checksum and CLI
+        shell: pwsh
+        run: |
+          $archive = "stitcher-$env:RELEASE_VERSION-windows-x86_64.zip"
+          $expected = (Get-Content "dist/windows/$archive.sha256").Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries)[0]
+          $actual = (Get-FileHash "dist/windows/$archive" -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "SHA-256 mismatch for $archive" }
+          & 7z test "dist/windows/$archive"
+          if ($LASTEXITCODE -ne 0) { throw "7-Zip validation failed" }
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP/stitcher-windows-smoke" | Out-Null
+          & 7z extract "dist/windows/$archive" "-o$env:RUNNER_TEMP/stitcher-windows-smoke" -y
+          if ($LASTEXITCODE -ne 0) { throw "7-Zip extraction failed" }
+          & "$env:RUNNER_TEMP/stitcher-windows-smoke/CrossPlatformStitch/stitch-cli.exe" --help
+          if ($LASTEXITCODE -ne 0) { throw "Packaged CLI smoke test failed" }
+
+      - name: Independently verify signed installer checksum and timestamp
+        shell: pwsh
+        run: |
+          $installer = "stitcher-$env:RELEASE_VERSION-windows-x86_64-setup.exe"
+          $installerPath = (Resolve-Path "dist/windows/$installer").Path
+          $expected = (Get-Content "$installerPath.sha256").Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries)[0]
+          $actual = (Get-FileHash $installerPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "SHA-256 mismatch for $installer" }
+          $sdkRoot = Join-Path ${env:ProgramFiles(x86)} "Windows Kits\10\bin"
+          $signTool = Get-ChildItem -LiteralPath $sdkRoot -Filter signtool.exe -File -Recurse |
+            Where-Object { $_.DirectoryName -match '[\\/]x64$' } |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+          if ($null -eq $signTool) { throw "The x64 Windows SDK signing tool is required." }
+          & $signTool.FullName verify /pa /all /v $installerPath
+          if ($LASTEXITCODE -ne 0) { throw "Independent installer signature verification failed." }
+          $authenticode = Get-AuthenticodeSignature -LiteralPath $installerPath
+          if ($authenticode.SignatureType -ne "Authenticode") {
+            throw "The installer does not contain an embedded Authenticode signature."
+          }
+          if ($null -eq $authenticode.TimeStamperCertificate) {
+            throw "The installer Authenticode signature is not timestamped."
+          }
+
+      - name: Independently verify signed MSIX checksum, signature, and payload
+        shell: pwsh
+        env:
+          WINDOWS_PACKAGE_IDENTITY_NAME: ${{ secrets.WINDOWS_PACKAGE_IDENTITY_NAME }}
+        run: |
+          $package = "stitcher-$env:RELEASE_VERSION-windows-x86_64.msix"
+          $packagePath = (Resolve-Path "dist/windows/$package").Path
+          $expected = (Get-Content "$packagePath.sha256").Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries)[0]
+          $actual = (Get-FileHash $packagePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "SHA-256 mismatch for $package" }
+
+          $sdkRoot = Join-Path ${env:ProgramFiles(x86)} "Windows Kits\10\bin"
+          $makeAppx = Get-ChildItem -LiteralPath $sdkRoot -Filter makeappx.exe -File -Recurse |
+            Where-Object { $_.DirectoryName -match '[\\/]x64$' } |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+          $signTool = Get-ChildItem -LiteralPath $sdkRoot -Filter signtool.exe -File -Recurse |
+            Where-Object { $_.DirectoryName -match '[\\/]x64$' } |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+          if ($null -eq $makeAppx -or $null -eq $signTool) {
+            throw "The x64 Windows SDK packaging and signing tools are required."
+          }
+          & $signTool.FullName verify /pa /all /v $packagePath
+          if ($LASTEXITCODE -ne 0) { throw "Independent MSIX signature verification failed." }
+          $unpacked = Join-Path $env:RUNNER_TEMP "stitcher-msix-independent-verification"
+          New-Item -ItemType Directory -Force -Path $unpacked | Out-Null
+          & $makeAppx.FullName unpack /o /p $packagePath /d $unpacked
+          if ($LASTEXITCODE -ne 0) { throw "Independent MSIX unpack failed." }
+          [xml]$manifest = Get-Content -LiteralPath (Join-Path $unpacked "AppxManifest.xml") -Raw
+          if ($manifest.Package.Identity.Name -ne $env:WINDOWS_PACKAGE_IDENTITY_NAME) {
+            throw "MSIX identity does not match WINDOWS_PACKAGE_IDENTITY_NAME."
+          }
+          foreach ($required in @("stitcher.exe", "stitch-cli.exe", "AppxSignature.p7x")) {
+            if (-not (Test-Path -LiteralPath (Join-Path $unpacked $required) -PathType Leaf)) {
+              throw "MSIX payload is missing $required."
+            }
+          }
+
+      - name: Upload immutable Windows release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: stitcher-${{ env.RELEASE_VERSION }}-windows-x86_64
+          if-no-files-found: error
+          retention-days: 30
+          path: |
+            dist/windows/stitcher-${{ env.RELEASE_VERSION }}-windows-x86_64.zip
+            dist/windows/stitcher-${{ env.RELEASE_VERSION }}-windows-x86_64.zip.sha256
+            dist/windows/stitcher-${{ env.RELEASE_VERSION }}-windows-x86_64-setup.exe
+            dist/windows/stitcher-${{ env.RELEASE_VERSION }}-windows-x86_64-setup.exe.sha256
+            dist/windows/stitcher-${{ env.RELEASE_VERSION }}-windows-x86_64.msix
+            dist/windows/stitcher-${{ env.RELEASE_VERSION }}-windows-x86_64.msix.sha256
+
+      - name: Remove staged signing certificate
+        if: ${{ always() }}
+        shell: pwsh
+        run: |
+          $certificatePath = Join-Path $env:RUNNER_TEMP "stitcher-release-signing.pfx"
+          if (Test-Path -LiteralPath $certificatePath -PathType Leaf) {
+            Remove-Item -LiteralPath $certificatePath -Force
+          }

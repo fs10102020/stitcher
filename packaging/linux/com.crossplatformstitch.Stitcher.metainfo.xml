@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.crossplatformstitch.Stitcher</id>
+  <name>Cross-Platform Stitch</name>
+  <summary>Align and stitch screenshots into one document</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>Cross-Platform Stitch aligns overlapping screenshots and exports a single,
+    readable document while preserving the original image sources.</p>
+  </description>
+  <launchable type="desktop-id">com.crossplatformstitch.Stitcher.desktop</launchable>
+  <provides>
+    <binary>stitcher</binary>
+  </provides>
+  <url type="homepage">https://github.com/stitcher/stitcher</url>
+  <url type="bugtracker">https://github.com/stitcher/stitcher/issues</url>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-07-21"/>
+  </releases>
+</component>

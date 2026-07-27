@@ -1,0 +1,403 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:stitcher/application/providers.dart';
+import 'package:stitcher/features/annotation_editor/annotation_editor_screen.dart';
+import 'package:stitcher_domain/stitcher_domain.dart';
+import 'package:stitcher_platform_api/stitcher_platform_api.dart';
+
+void main() {
+  final project = ProjectSummary(
+    id: 'annotation-project',
+    displayName: 'Annotations',
+    projectPath: '/projects/annotations',
+    lastOpenedAtUtc: DateTime.utc(2026, 7, 21),
+    sourceCount: 1,
+  );
+
+  testWidgets('rectangle gesture maps to document pixels and saves', (
+    tester,
+  ) async {
+    final gateway = _AnnotationGateway();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [stitchEngineProvider.overrideWithValue(gateway)],
+        child: MaterialApp(home: AnnotationEditorScreen(project: project)),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    await tester.tap(find.byTooltip('Rectangle'));
+    await _drawAnnotation(tester, const Offset(80, 80), const Offset(180, 120));
+    await tester.tap(find.byTooltip('Save annotations'));
+    await tester.pump();
+
+    expect(gateway.savedJson, isNotNull);
+    final saved = jsonDecode(gateway.savedJson!) as List<dynamic>;
+    expect(saved, hasLength(1));
+    final geometry = saved.single['geometry'] as Map<String, dynamic>;
+    expect(geometry['x'], greaterThan(0));
+    expect(geometry['width'], greaterThan(100));
+    expect(saved.single['annotationType'], 'rectangle');
+  });
+
+  testWidgets('undo removes a newly created annotation before save', (
+    tester,
+  ) async {
+    final gateway = _AnnotationGateway();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [stitchEngineProvider.overrideWithValue(gateway)],
+        child: MaterialApp(home: AnnotationEditorScreen(project: project)),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    await tester.tap(find.byTooltip('Line'));
+    final canvas = find.byKey(const Key('annotation-canvas'));
+    final origin = tester.getTopLeft(canvas) + const Offset(80, 80);
+    await tester.dragFrom(origin, origin + const Offset(160, 20));
+    await tester.tap(find.byTooltip('Undo'));
+    await tester.tap(find.byTooltip('Save annotations'));
+    await tester.pump();
+
+    expect(jsonDecode(gateway.savedJson!), isEmpty);
+  });
+
+  testWidgets('text and watermark use editable content and schema styles', (
+    tester,
+  ) async {
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.binding.setSurfaceSize(const Size(1280, 900));
+    final gateway = _AnnotationGateway();
+    await _pumpEditor(tester, project: project, gateway: gateway);
+
+    await tester.tap(find.byTooltip('Text'));
+    await tester.pump();
+    await tester.enterText(
+      find.byKey(const ValueKey('annotation-text-default-text')),
+      'Release notes',
+    );
+    final fontSize = tester.widget<Slider>(
+      find.byKey(const Key('annotation-font-size')),
+    );
+    fontSize.onChanged!(36);
+    final opacity = tester.widget<Slider>(
+      find.byKey(const Key('annotation-opacity')),
+    );
+    opacity.onChanged!(0.5);
+    await tester.pump();
+    await _drawAnnotation(tester, const Offset(80, 80), const Offset(220, 90));
+
+    await tester.tap(find.byTooltip('Watermark'));
+    await tester.pump();
+    await tester.enterText(
+      find.byKey(const ValueKey('annotation-text-default-watermark')),
+      'Private draft',
+    );
+    await _drawAnnotation(
+      tester,
+      const Offset(100, 210),
+      const Offset(260, 130),
+    );
+    await _save(tester);
+
+    final saved = jsonDecode(gateway.savedJson!) as List<dynamic>;
+    expect(saved, hasLength(2));
+    expect(saved[0]['annotationType'], 'text');
+    expect(saved[0]['text'], 'Release notes');
+    expect(saved[0]['style']['fontSize'], 36);
+    expect(saved[0]['style']['opacity'], 0.5);
+    expect(saved[1]['annotationType'], 'watermark');
+    expect(saved[1]['text'], 'Private draft');
+  });
+
+  testWidgets('rectangle exposes independent fill and stroke controls', (
+    tester,
+  ) async {
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.binding.setSurfaceSize(const Size(1280, 900));
+    final gateway = _AnnotationGateway();
+    await _pumpEditor(tester, project: project, gateway: gateway);
+
+    await tester.tap(find.byTooltip('Rectangle'));
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('annotation-fill-enabled')));
+    await tester.tap(find.byTooltip('Blue fill'));
+    final stroke = tester.widget<Slider>(
+      find.byKey(const Key('annotation-stroke-width')),
+    );
+    stroke.onChanged!(12);
+    await tester.pump();
+    await _drawAnnotation(tester, const Offset(70, 70), const Offset(200, 130));
+    await _save(tester);
+
+    final saved = jsonDecode(gateway.savedJson!) as List<dynamic>;
+    expect(saved.single['style']['color'], '#f44336');
+    expect(saved.single['style']['fillColor'], '#2196f3');
+    expect(saved.single['style']['strokeWidth'], 12);
+  });
+
+  testWidgets('image overlay is copied into a project-relative asset path', (
+    tester,
+  ) async {
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.binding.setSurfaceSize(const Size(1280, 900));
+    final directory = await Directory.systemTemp.createTemp(
+      'stitch-annotation-test-',
+    );
+    addTearDown(() => directory.delete(recursive: true));
+    final source = File('${directory.path}/picked.png');
+    await source.writeAsBytes(const [0x89, 0x50, 0x4e, 0x47]);
+    final importer = _ImageImportService(source.path);
+    final temporaryAssets = _TemporaryAssets();
+    final services = PlatformServiceBundle(
+      platform: StitchPlatform.android,
+      platformLabel: 'Test Android',
+      capabilities: const {},
+      importService: importer,
+      temporaryAssetService: temporaryAssets,
+    );
+    final imageProject = ProjectSummary(
+      id: project.id,
+      displayName: project.displayName,
+      projectPath: directory.path,
+      lastOpenedAtUtc: project.lastOpenedAtUtc,
+      sourceCount: project.sourceCount,
+    );
+    final gateway = _AnnotationGateway(projectPath: directory.path);
+    await _pumpEditor(
+      tester,
+      project: imageProject,
+      gateway: gateway,
+      services: services,
+    );
+
+    await tester.tap(find.byTooltip('Image'));
+    await tester.pumpAndSettle();
+    expect(importer.pickCount, 1);
+    expect(
+      find.textContaining('Project asset: annotations/assets/'),
+      findsOneWidget,
+    );
+    await _drawAnnotation(tester, const Offset(80, 80), const Offset(180, 140));
+    await _save(tester);
+
+    final saved = jsonDecode(gateway.savedJson!) as List<dynamic>;
+    expect(saved.single['annotationType'], 'imageOverlay');
+    final value = saved.single['text'] as String;
+    expect(value, startsWith('image:annotations/assets/'));
+    expect(value, isNot(contains(directory.path)));
+    final relativePath = value.substring('image:'.length);
+    expect(await File('${directory.path}/$relativePath').exists(), isTrue);
+    expect(temporaryAssets.released, [source.path]);
+  });
+
+  testWidgets('canvas is editable before the preview file is ready', (
+    tester,
+  ) async {
+    final preview = Completer<String>();
+    final gateway = _AnnotationGateway(preview: preview);
+    await _pumpEditor(tester, project: project, gateway: gateway);
+
+    expect(find.byKey(const Key('annotation-canvas')), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    await tester.tap(find.byTooltip('Rectangle'));
+    await _drawAnnotation(tester, const Offset(70, 70), const Offset(160, 100));
+    await _save(tester);
+    expect(jsonDecode(gateway.savedJson!), hasLength(1));
+
+    preview.complete('/tmp/annotation-preview-does-not-exist.png');
+    await tester.pump();
+  });
+}
+
+Future<void> _pumpEditor(
+  WidgetTester tester, {
+  required ProjectSummary project,
+  required _AnnotationGateway gateway,
+  PlatformServiceBundle? services,
+}) async {
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [
+        stitchEngineProvider.overrideWithValue(gateway),
+        if (services != null)
+          platformServicesProvider.overrideWithValue(services),
+      ],
+      child: MaterialApp(home: AnnotationEditorScreen(project: project)),
+    ),
+  );
+  await tester.pump();
+  await tester.pump();
+}
+
+Future<void> _drawAnnotation(
+  WidgetTester tester,
+  Offset offset,
+  Offset delta,
+) async {
+  // Tool and text-property callbacks rebuild the canvas configuration. Pump
+  // before starting the next pointer gesture, just as a real frame separates
+  // two user interactions.
+  await tester.pump();
+  final canvas = find.byKey(const Key('annotation-canvas'));
+  final origin = tester.getTopLeft(canvas) + offset;
+  await tester.dragFrom(origin, delta);
+  await tester.pump();
+}
+
+Future<void> _save(WidgetTester tester) async {
+  await tester.tap(find.byTooltip('Save annotations'));
+  await tester.pump();
+}
+
+class _AnnotationGateway extends UnavailableStitchEngineGateway {
+  final String projectPath;
+  final Completer<String>? preview;
+  String? savedJson;
+
+  _AnnotationGateway({
+    this.projectPath = '/projects/annotations',
+    this.preview,
+  });
+
+  @override
+  EngineAvailability get availability => EngineAvailability.ready;
+
+  @override
+  String get availabilityMessage => 'Annotation test engine ready.';
+
+  @override
+  void registerProject(ProjectSummary project) {}
+
+  @override
+  Future<ProjectSummary> createProject(ProjectCreationRequest request) =>
+      throw UnimplementedError();
+
+  @override
+  Future<ProjectDescriptor> addProjectSources(
+    String projectId,
+    List<ProjectSourceDraft> sources, {
+    bool copySourcesIntoProject = true,
+  }) => Future<ProjectDescriptor>.error(UnimplementedError());
+
+  @override
+  Future<String> requestPreviewPath(
+    String projectId, {
+    int maxDimension = 4096,
+  }) =>
+      preview?.future ??
+      Future.value('/tmp/annotation-preview-does-not-exist.png');
+
+  @override
+  Future<ProjectDescriptor> updateCrop(String projectId, CropRect? crop) =>
+      Future<ProjectDescriptor>.error(UnimplementedError());
+
+  @override
+  Stream<OperationStatus> analyzeProject(
+    String projectId, {
+    AnalyzeOptions? options,
+  }) => const Stream.empty();
+
+  @override
+  Future<ProjectDescriptor> loadProject(String projectId) async =>
+      ProjectDescriptor(
+        projectId: 'annotation-project',
+        projectPath: projectPath,
+        sourceCount: 1,
+        stitchCount: 0,
+        annotationCount: 0,
+        canvasWidth: 1000,
+        canvasHeight: 600,
+        schemaVersion: '1',
+        engineVersion: 'test',
+        compositionMode: CompositionMode.vertical,
+        floatingControlMode: FloatingControlMode.removeRepeated,
+        joins: [],
+      );
+
+  @override
+  Future<String> updateAnnotations(
+    String projectId,
+    String annotationsJson,
+  ) async {
+    savedJson = annotationsJson;
+    return 'revision-1';
+  }
+
+  @override
+  Stream<OperationStatus> exportProject(
+    String projectId, {
+    required String destination,
+    required ExportFormat format,
+    ExportOptions? options,
+  }) => const Stream.empty();
+
+  @override
+  Future<void> cancelOperation(String operationId) async {}
+
+  @override
+  Future<void> setCompositionMode(String projectId, CompositionMode mode) =>
+      throw UnimplementedError();
+
+  @override
+  Future<void> setFloatingControlMode(
+    String projectId,
+    FloatingControlMode mode,
+  ) => throw UnimplementedError();
+
+  @override
+  Future<FolderWatchHandle> startFolderWatch(List<String> paths) =>
+      throw UnimplementedError();
+
+  @override
+  Future<List<EngineFolderChange>> pollFolderWatch(String watchId) =>
+      throw UnimplementedError();
+
+  @override
+  Future<void> stopFolderWatch(String watchId) => throw UnimplementedError();
+}
+
+class _ImageImportService implements ImportService {
+  final String path;
+  int pickCount = 0;
+
+  _ImageImportService(this.path);
+
+  @override
+  Future<List<PlatformAsset>> pickImages({bool allowMultiple = true}) async {
+    pickCount += 1;
+    expect(allowMultiple, isFalse);
+    return [
+      PlatformAsset(
+        id: 'overlay-image',
+        displayName: 'picked.png',
+        localPath: path,
+        originalReference: 'content://overlay-image',
+        sourcePlatform: StitchPlatform.android,
+        mimeType: 'image/png',
+        isTemporary: true,
+      ),
+    ];
+  }
+
+  @override
+  Future<List<PlatformAsset>> receiveSharedImages() async => const [];
+}
+
+class _TemporaryAssets implements TemporaryAssetService {
+  final List<String> released = [];
+
+  @override
+  Future<int> releaseTemporaryAssets(List<String> localPaths) async {
+    released.addAll(localPaths);
+    return localPaths.length;
+  }
+}

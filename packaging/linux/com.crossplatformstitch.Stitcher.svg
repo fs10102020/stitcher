@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Cross-Platform Stitch">
+  <rect width="128" height="128" rx="24" fill="#1f2937"/>
+  <path d="M27 36h35c11 0 20 9 20 20s-9 20-20 20H45" fill="none" stroke="#7dd3fc" stroke-width="12" stroke-linecap="round"/>
+  <path d="M101 92H66c-11 0-20-9-20-20s9-20 20-20h17" fill="none" stroke="#a7f3d0" stroke-width="12" stroke-linecap="round"/>
+</svg>

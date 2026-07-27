@@ -1,0 +1,158 @@
+name: Android release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify signed release tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: packaging/verify_signed_tag.sh
+
+      - name: Derive and verify reproducible release metadata
+        shell: bash
+        run: |
+          echo "RELEASE_VERSION=${GITHUB_REF_NAME#v}" >> "${GITHUB_ENV}"
+          python3 packaging/verify_release_version.py "${GITHUB_REF_NAME#v}"
+          python3 packaging/validate_distribution.py "${GITHUB_REF_NAME#v}"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install pinned Android SDK components
+        run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.7'
+          cache: true
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,i686-linux-android
+
+      - name: Resolve Flutter dependencies
+        working-directory: apps/stitcher
+        run: flutter pub get --enforce-lockfile
+
+      - name: Analyze Flutter and platform adapters
+        working-directory: apps/stitcher
+        run: flutter analyze
+
+      - name: Run Flutter tests
+        working-directory: apps/stitcher
+        run: flutter test
+
+      - name: Compile and test Android host
+        working-directory: apps/stitcher/android
+        run: ./gradlew :app:testDebugUnitTest
+
+      - name: Prepare release keystore
+        env:
+          ANDROID_RELEASE_KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
+          STITCHER_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
+          STITCHER_KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
+          STITCHER_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "${ANDROID_RELEASE_KEYSTORE_BASE64}"
+          test -n "${STITCHER_KEYSTORE_PASSWORD}"
+          test -n "${STITCHER_KEY_ALIAS}"
+          test -n "${STITCHER_KEY_PASSWORD}"
+          umask 077
+          printf '%s' "${ANDROID_RELEASE_KEYSTORE_BASE64}" | base64 --decode > "${RUNNER_TEMP}/stitcher-release.jks"
+          test -s "${RUNNER_TEMP}/stitcher-release.jks"
+
+      - name: Build signed APK and AppBundle
+        working-directory: apps/stitcher
+        env:
+          STITCHER_KEYSTORE_PATH: ${{ runner.temp }}/stitcher-release.jks
+          STITCHER_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
+          STITCHER_KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
+          STITCHER_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
+        run: |
+          flutter build apk --release
+          flutter build appbundle --release
+
+      - name: Verify release signatures
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk="apps/stitcher/build/app/outputs/flutter-apk/app-release.apk"
+          aab="apps/stitcher/build/app/outputs/bundle/release/app-release.aab"
+          apksigner="$(find "${ANDROID_HOME}/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          test -x "${apksigner}"
+          "${apksigner}" verify --verbose --print-certs "${apk}"
+          jarsigner -verify -strict "${aab}"
+
+      - name: Stage versioned Android release assets and checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/android
+          install -m 0644 \
+            apps/stitcher/build/app/outputs/flutter-apk/app-release.apk \
+            "dist/android/stitcher-${RELEASE_VERSION}-android-universal.apk"
+          install -m 0644 \
+            apps/stitcher/build/app/outputs/bundle/release/app-release.aab \
+            "dist/android/stitcher-${RELEASE_VERSION}-android.aab"
+          cd dist/android
+          sha256sum "stitcher-${RELEASE_VERSION}-android-universal.apk" \
+            > "stitcher-${RELEASE_VERSION}-android-universal.apk.sha256"
+          sha256sum "stitcher-${RELEASE_VERSION}-android.aab" \
+            > "stitcher-${RELEASE_VERSION}-android.aab.sha256"
+          sha256sum --check "stitcher-${RELEASE_VERSION}-android-universal.apk.sha256"
+          sha256sum --check "stitcher-${RELEASE_VERSION}-android.aab.sha256"
+
+      - name: Verify staged Android signatures
+        shell: bash
+        run: |
+          set -euo pipefail
+          apksigner="${ANDROID_HOME}/build-tools/36.0.0/apksigner"
+          test -x "${apksigner}"
+          "${apksigner}" verify --verbose --print-certs \
+            "dist/android/stitcher-${RELEASE_VERSION}-android-universal.apk"
+          jarsigner -verify -strict \
+            "dist/android/stitcher-${RELEASE_VERSION}-android.aab"
+
+      - name: Upload immutable Android release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: stitcher-${{ env.RELEASE_VERSION }}-android
+          if-no-files-found: error
+          retention-days: 30
+          path: |
+            dist/android/stitcher-${{ env.RELEASE_VERSION }}-android-universal.apk
+            dist/android/stitcher-${{ env.RELEASE_VERSION }}-android-universal.apk.sha256
+            dist/android/stitcher-${{ env.RELEASE_VERSION }}-android.aab
+            dist/android/stitcher-${{ env.RELEASE_VERSION }}-android.aab.sha256
+
+      - name: Upload Android store submission metadata
+        uses: actions/upload-artifact@v4
+        with:
+          name: stitcher-${{ env.RELEASE_VERSION }}-android-store-metadata
+          if-no-files-found: error
+          retention-days: 30
+          path: |
+            apps/stitcher/android/fastlane/metadata/android/en-US/**
+            packaging/fdroid/com.stitcher.stitcher.yml

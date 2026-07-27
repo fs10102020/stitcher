@@ -1,0 +1,233 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:stitcher/l10n/app_localizations.dart';
+import 'package:stitcher_platform_api/stitcher_platform_api.dart';
+import 'package:stitcher_widgets/stitcher_widgets.dart';
+
+import '../../application/providers.dart';
+import '../../design/widgets/app_scaffold.dart';
+
+class SettingsScreen extends ConsumerWidget {
+  final bool embedded;
+
+  const SettingsScreen({super.key, this.embedded = false});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final strings = AppLocalizations.of(context);
+    final services = ref.watch(platformServicesProvider);
+    final watchedFolders = ref.watch(watchedFoldersProvider);
+    final watchedFoldersController = ref.read(watchedFoldersProvider.notifier);
+    final appSettings = ref.watch(appSettingsProvider);
+    final appSettingsController = ref.read(appSettingsProvider.notifier);
+    final indexIsPersistent = ref
+        .watch(appIndexRepositoryProvider)
+        .isPersistent;
+    final copySourcesIntoProject = ref.watch(copySourcesIntoProjectProvider);
+    final memoryBudgetMiB = ref.watch(memoryBudgetMiBProvider);
+    final automaticDiscovery = ref.watch(automaticDiscoveryEnabledProvider);
+    final floatingUiRemoval = ref.watch(floatingUiRemovalEnabledProvider);
+    final foldersBusy =
+        !watchedFolders.loaded || watchedFolders.changingFolders;
+    final body = ConstrainedContent(
+      maxWidth: 820,
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: ListView(
+        children: [
+          const SizedBox(height: 16),
+          StatusBanner(
+            title: indexIsPersistent
+                ? strings.settingsSavedTitle
+                : strings.settingsSessionOnlyTitle,
+            message: indexIsPersistent
+                ? strings.settingsSavedMessage
+                : strings.settingsSessionOnlyMessage,
+            icon: Icons.save_outlined,
+          ),
+          if (appSettings.persistenceError case final String message) ...[
+            const SizedBox(height: 12),
+            StatusBanner(
+              title: strings.settingsPersistenceProblemTitle,
+              message: _settingsError(strings, message),
+              icon: Icons.error_outline,
+              isError: true,
+            ),
+          ],
+          if (watchedFolders.errorMessage case final String message) ...[
+            const SizedBox(height: 12),
+            StatusBanner(
+              title: strings.settingsProblemTitle,
+              message: _settingsError(strings, message),
+              icon: Icons.error_outline,
+              isError: true,
+            ),
+          ],
+          _SectionHeader(title: strings.settingsStorageSection),
+          SwitchListTile(
+            title: Text(strings.settingsCopySourcesTitle),
+            subtitle: Text(
+              !services.supports(PlatformCapability.canReferenceExternalSources)
+                  ? strings.settingsCopySourcesRequired
+                  : strings.settingsCopySourcesOptional,
+            ),
+            value: copySourcesIntoProject,
+            onChanged:
+                !services.supports(
+                  PlatformCapability.canReferenceExternalSources,
+                )
+                ? null
+                : (value) {
+                    appSettingsController.setCopySourcesIntoProject(value);
+                  },
+          ),
+          const Divider(),
+          _SectionHeader(title: strings.settingsWatchedFoldersSection),
+          if (!services.supports(PlatformCapability.canWatchFolders))
+            ListTile(
+              leading: const Icon(Icons.folder_off_outlined),
+              title: Text(strings.settingsWatchingUnavailableTitle),
+              subtitle: Text(strings.settingsWatchingUnavailableMessage),
+            )
+          else ...[
+            for (final folder in watchedFolders.watchedFolders)
+              ListTile(
+                leading: const Icon(Icons.folder_outlined),
+                title: Text(
+                  folder,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                trailing: IconButton(
+                  tooltip: strings.settingsStopWatchingTooltip(folder),
+                  icon: const Icon(Icons.close),
+                  onPressed: foldersBusy
+                      ? null
+                      : () => watchedFoldersController.removeWatchedFolder(
+                          folder,
+                        ),
+                ),
+              ),
+            ListTile(
+              leading: foldersBusy
+                  ? const SizedBox.square(
+                      dimension: 24,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.create_new_folder_outlined),
+              title: Text(strings.settingsAddWatchedFolderTitle),
+              subtitle: Text(strings.settingsAddWatchedFolderMessage),
+              enabled: !foldersBusy,
+              onTap: foldersBusy
+                  ? null
+                  : watchedFoldersController.addWatchedFolder,
+            ),
+          ],
+          const Divider(),
+          _SectionHeader(title: strings.settingsProcessingSection),
+          ListTile(
+            title: Text(strings.settingsMemoryBudgetTitle),
+            subtitle: Text(
+              strings.settingsMemoryBudgetMessage(memoryBudgetMiB),
+            ),
+            trailing: DropdownButton<int>(
+              value: memoryBudgetMiB,
+              onChanged: (value) {
+                if (value != null) {
+                  appSettingsController.setMemoryBudgetMiB(value);
+                }
+              },
+              items: [
+                DropdownMenuItem(
+                  value: 128,
+                  child: Text(strings.settingsMemoryOption(128)),
+                ),
+                DropdownMenuItem(
+                  value: 256,
+                  child: Text(strings.settingsMemoryOption(256)),
+                ),
+                DropdownMenuItem(
+                  value: 512,
+                  child: Text(strings.settingsMemoryOption(512)),
+                ),
+                DropdownMenuItem(
+                  value: 1024,
+                  child: Text(strings.settingsMemoryOptionGiB),
+                ),
+              ],
+            ),
+          ),
+          if (services.supports(PlatformCapability.canDiscoverScreenshots))
+            SwitchListTile(
+              title: Text(strings.settingsAutomaticDiscoveryTitle),
+              subtitle: Text(strings.settingsAutomaticDiscoveryMessage),
+              value: automaticDiscovery,
+              onChanged: (value) {
+                appSettingsController.setAutomaticDiscoveryEnabled(value);
+              },
+            ),
+          SwitchListTile(
+            title: Text(strings.settingsFloatingUiTitle),
+            subtitle: Text(strings.settingsFloatingUiMessage),
+            value: floatingUiRemoval,
+            onChanged: (value) {
+              appSettingsController.setFloatingUiRemovalEnabled(value);
+            },
+          ),
+          const Divider(),
+          _SectionHeader(title: strings.settingsPrivacySection),
+          ListTile(
+            leading: const Icon(Icons.offline_bolt_outlined),
+            title: Text(strings.settingsOfflineTitle),
+            subtitle: Text(
+              strings.settingsOfflineMessage(services.platformLabel),
+            ),
+          ),
+          ListTile(
+            title: Text(strings.appTitle),
+            subtitle: Text(strings.settingsVersion),
+          ),
+          const SizedBox(height: 24),
+        ],
+      ),
+    );
+
+    if (embedded) return body;
+    return AppScaffold(title: strings.settings, body: body);
+  }
+}
+
+class _SectionHeader extends StatelessWidget {
+  final String title;
+
+  const _SectionHeader({required this.title});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 24, 16, 8),
+      child: Text(
+        title,
+        style: Theme.of(context).textTheme.titleSmall?.copyWith(
+          color: Theme.of(context).colorScheme.primary,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+  }
+}
+
+String _settingsError(
+  AppLocalizations strings,
+  String message,
+) => switch (message) {
+  'Saved watched folders could not be restored.' =>
+    strings.settingsRestoreFailed,
+  'The selected folder could not be watched.' =>
+    strings.settingsFolderSelectionFailed,
+  'The watched-folder list could not be updated.' =>
+    strings.settingsFolderListUpdateFailed,
+  'The watched-folder list could not be saved and the watcher could not be restored.' =>
+    strings.settingsFolderListUpdateFailed,
+  'A settings change could not be saved.' => strings.settingsSaveFailed,
+  _ => message,
+};

@@ -1,0 +1,1166 @@
+import 'dart:io';
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:stitcher_domain/stitcher_domain.dart';
+import 'package:stitcher_widgets/stitcher_widgets.dart';
+
+import '../../application/providers.dart';
+import '../../design/widgets/app_scaffold.dart';
+
+/// Editor for the joins in an analyzed project.  The editor only sends paths,
+/// IDs, and small seam metadata through the gateway; the rendered crop remains
+/// owned by Rust and is addressed by a temporary preview path.
+class SeamEditorScreen extends ConsumerStatefulWidget {
+  final ProjectSummary? project;
+  final ProjectDescriptor? descriptor;
+
+  const SeamEditorScreen({super.key, this.project, this.descriptor});
+
+  @override
+  ConsumerState<SeamEditorScreen> createState() => _SeamEditorScreenState();
+}
+
+class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
+  ProjectDescriptor? _descriptor;
+  String? _selectedJoinId;
+  SeamPreviewDescriptor? _preview;
+  String? _error;
+  String? _notice;
+  bool _busy = false;
+  bool _painting = false;
+  bool _editingSeam = false;
+  bool _strokeActive = false;
+  final List<Offset> _stroke = [];
+  List<(double, double)> _seamPath = const [];
+  List<MaskRegion> _floatingMasks = const [];
+  int _manualOffsetX = 0;
+  int _manualOffsetY = 0;
+  bool _enabled = false;
+  bool _manualOverride = false;
+  FloatingControlMode _floatingMode = FloatingControlMode.removeRepeated;
+  MaskType _paintMaskType = MaskType.keep;
+
+  @override
+  void initState() {
+    super.initState();
+    final descriptor = widget.descriptor;
+    if (descriptor != null) {
+      _adoptDescriptor(descriptor, requestPreview: false);
+      Future.microtask(_requestPreview);
+    } else if (widget.project != null) {
+      Future.microtask(_loadDescriptor);
+    }
+  }
+
+  StitchEngineGateway get _engine => ref.read(stitchEngineProvider);
+
+  JoinDescriptor? get _selectedJoin {
+    final descriptor = _descriptor;
+    final id = _selectedJoinId;
+    if (descriptor == null || id == null) return null;
+    for (final join in descriptor.joins) {
+      if (join.joinId == id) return join;
+    }
+    return null;
+  }
+
+  Future<void> _loadDescriptor() async {
+    final project = widget.project;
+    if (project == null) return;
+    try {
+      final descriptor = await _engine.loadProject(project.id);
+      if (!mounted) return;
+      _adoptDescriptor(descriptor);
+    } on StitchEngineException catch (error) {
+      if (!mounted) return;
+      setState(() => _error = error.message);
+    } on EngineUnavailableException catch (error) {
+      if (!mounted) return;
+      setState(() => _error = error.message);
+    }
+  }
+
+  void _adoptDescriptor(
+    ProjectDescriptor descriptor, {
+    String? preferredJoinId,
+    bool requestPreview = true,
+  }) {
+    final preferred = preferredJoinId ?? _selectedJoinId;
+    final join = descriptor.joins.cast<JoinDescriptor?>().firstWhere(
+      (candidate) => candidate?.joinId == preferred,
+      orElse: () => descriptor.joins.isEmpty ? null : descriptor.joins.first,
+    );
+    setState(() {
+      _descriptor = descriptor;
+      _selectedJoinId = join?.joinId;
+      _floatingMode = descriptor.floatingControlMode;
+      _syncJoinState(join);
+      _error = null;
+    });
+    if (requestPreview && join != null) {
+      Future.microtask(_requestPreview);
+    }
+  }
+
+  void _syncJoinState(JoinDescriptor? join) {
+    _manualOffsetX = join?.manualOffsetX ?? 0;
+    _manualOffsetY = join?.manualOffsetY ?? 0;
+    _enabled = join?.enabled ?? false;
+    _manualOverride =
+        join != null && join.enabled && _isRejectedStatus(join.status);
+    _floatingMasks = List<MaskRegion>.unmodifiable(
+      join?.floatingMasks ?? const [],
+    );
+  }
+
+  void _selectJoin(String? joinId) {
+    final descriptor = _descriptor;
+    if (descriptor == null || joinId == null) return;
+    final join = descriptor.joins.firstWhere(
+      (candidate) => candidate.joinId == joinId,
+    );
+    setState(() {
+      _selectedJoinId = joinId;
+      _syncJoinState(join);
+      _preview = null;
+      _seamPath = const [];
+      _painting = false;
+      _editingSeam = false;
+      _strokeActive = false;
+      _stroke.clear();
+      _error = null;
+    });
+    _requestPreview();
+  }
+
+  Future<void> _requestPreview() async {
+    final project = widget.project;
+    final join = _selectedJoin;
+    if (project == null || join == null) return;
+    final requestedJoinId = join.joinId;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final preview = await _engine.requestSelectedSeamPreview(
+        project.id,
+        join.joinId,
+      );
+      if (!mounted || _selectedJoinId != requestedJoinId) return;
+      setState(() {
+        _preview = preview;
+        _seamPath = List<(double, double)>.unmodifiable(preview.seamPath);
+        _floatingMasks = List<MaskRegion>.unmodifiable(preview.floatingMasks);
+        _busy = false;
+        _notice = 'Selected-pair preview updated.';
+      });
+    } on StitchEngineException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _error = error.message;
+      });
+    } on EngineUnavailableException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _error = error.message;
+      });
+    }
+  }
+
+  Future<void> _saveSeam({
+    int? offsetX,
+    int? offsetY,
+    bool? enabled,
+    List<(double, double)>? seamPath,
+    List<MaskRegion>? masks,
+    bool? manualOverride,
+  }) async {
+    final project = widget.project;
+    final join = _selectedJoin;
+    if (project == null || join == null || _busy) return;
+    final nextX = offsetX ?? _manualOffsetX;
+    final nextY = offsetY ?? _manualOffsetY;
+    final nextEnabled = enabled ?? _enabled;
+    final nextOverride = manualOverride ?? _manualOverride;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final result = await _engine.updateSeam(
+        project.id,
+        join.joinId,
+        SeamAdjustment(
+          offsetX: nextX,
+          offsetY: nextY,
+          enabled: nextEnabled,
+          seamPath: seamPath,
+          floatingMasks: masks,
+          manualOverride: nextOverride,
+        ),
+      );
+      if (!mounted) return;
+      final current = _selectedJoin;
+      final descriptor = _descriptor;
+      if (current != null && descriptor != null) {
+        _adoptDescriptor(
+          _replaceJoin(
+            descriptor,
+            _copyJoin(
+              current,
+              enabled: result.enabled,
+              manualOffsetX: result.offsetX,
+              manualOffsetY: result.offsetY,
+              floatingMasks: masks ?? _floatingMasks,
+            ),
+          ),
+          preferredJoinId: current.joinId,
+          requestPreview: false,
+        );
+      }
+      setState(() {
+        _manualOffsetX = result.offsetX;
+        _manualOffsetY = result.offsetY;
+        _enabled = result.enabled;
+        _manualOverride = result.manualOverride;
+        if (seamPath != null) {
+          _seamPath = List<(double, double)>.unmodifiable(seamPath);
+        }
+        if (masks != null) {
+          _floatingMasks = List<MaskRegion>.unmodifiable(masks);
+        }
+        _busy = false;
+        _notice = result.enabled ? 'Join accepted.' : 'Join rejected.';
+      });
+      await _requestPreview();
+    } on StitchEngineException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _error = error.message;
+      });
+    } on EngineUnavailableException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _error = error.message;
+      });
+    }
+  }
+
+  Future<void> _nudge(int dx, int dy, [int amount = 1]) {
+    return _saveSeam(
+      offsetX: _manualOffsetX + dx * amount,
+      offsetY: _manualOffsetY + dy * amount,
+    );
+  }
+
+  Future<void> _setFloatingMode(FloatingControlMode? mode) async {
+    final project = widget.project;
+    if (project == null || mode == null || _busy) return;
+    setState(() {
+      _floatingMode = mode;
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await _engine.setFloatingControlMode(project.id, mode);
+      if (!mounted) return;
+      final descriptor = _descriptor;
+      if (descriptor != null) {
+        _descriptor = _copyDescriptor(descriptor, floatingControlMode: mode);
+      }
+      setState(() {
+        _busy = false;
+        _notice = 'Floating-control mode saved.';
+      });
+      await _requestPreview();
+    } on StitchEngineException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _error = error.message;
+      });
+    } on EngineUnavailableException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _error = error.message;
+      });
+    }
+  }
+
+  Future<void> _reanalyze() async {
+    final project = widget.project;
+    final join = _selectedJoin;
+    if (project == null || join == null || _busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final descriptor = await _engine.reanalyzeJoin(project.id, join.joinId);
+      if (!mounted) return;
+      _adoptDescriptor(descriptor, preferredJoinId: join.joinId);
+      setState(() {
+        _busy = false;
+        _notice = 'Alignment re-run for this join.';
+      });
+    } on StitchEngineException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _error = error.message;
+      });
+    } on EngineUnavailableException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _error = error.message;
+      });
+    }
+  }
+
+  Future<void> _acceptSelectedJoin() async {
+    final join = _selectedJoin;
+    if (join == null || _busy) return;
+    var confirmedOverride = _manualOverride;
+    if (_isRejectedStatus(join.status) && !confirmedOverride) {
+      confirmedOverride =
+          await showDialog<bool>(
+            context: context,
+            builder: (context) => AlertDialog(
+              title: const Text('Enable rejected join?'),
+              content: const Text(
+                'The engine rejected this alignment. Enabling it is a manual '
+                'override and may produce an incorrect stitch.',
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context, false),
+                  child: const Text('Cancel'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(context, true),
+                  child: const Text('Enable rejected join'),
+                ),
+              ],
+            ),
+          ) ??
+          false;
+      if (!confirmedOverride || !mounted) return;
+    }
+    await _saveSeam(enabled: true, manualOverride: confirmedOverride);
+  }
+
+  void _startStroke(Offset localPosition, Size size) {
+    if (!_painting && !_editingSeam) return;
+    setState(() {
+      _strokeActive = true;
+      _stroke
+        ..clear()
+        ..add(_sourcePoint(localPosition, size));
+    });
+  }
+
+  void _updateStroke(Offset localPosition, Size size) {
+    if ((!_painting && !_editingSeam) || !_strokeActive) return;
+    setState(() => _stroke.add(_sourcePoint(localPosition, size)));
+  }
+
+  Future<void> _finishStroke() async {
+    if (!_strokeActive || _stroke.isEmpty) return;
+    final preview = _preview;
+    if (preview == null || _selectedJoin == null) return;
+    if (_editingSeam) {
+      final path = _edgeSpanningSeamPath(preview);
+      setState(() {
+        _strokeActive = false;
+        _stroke.clear();
+      });
+      if (path == null) {
+        setState(() {
+          _error = 'This preview does not include both overlap edges.';
+        });
+        return;
+      }
+      await _saveSeam(seamPath: path);
+      return;
+    }
+    final minX = _stroke
+        .map((point) => point.dx)
+        .reduce((a, b) => a < b ? a : b)
+        .floor();
+    final minY = _stroke
+        .map((point) => point.dy)
+        .reduce((a, b) => a < b ? a : b)
+        .floor();
+    final maxX = _stroke
+        .map((point) => point.dx)
+        .reduce((a, b) => a > b ? a : b)
+        .ceil();
+    final maxY = _stroke
+        .map((point) => point.dy)
+        .reduce((a, b) => a > b ? a : b)
+        .ceil();
+    final viewport = preview.viewport;
+    final viewportRight = viewport.x + viewport.width;
+    final viewportBottom = viewport.y + viewport.height;
+    final x = minX.clamp(viewport.x, viewportRight - 1).toInt();
+    final y = minY.clamp(viewport.y, viewportBottom - 1).toInt();
+    final right = maxX.clamp(x + 1, viewportRight).toInt();
+    final bottom = maxY.clamp(y + 1, viewportBottom).toInt();
+    final region = MaskRegion(
+      x: x,
+      y: y,
+      width: math.max(1, right - x).toInt(),
+      height: math.max(1, bottom - y).toInt(),
+      maskType: _paintMaskType,
+    );
+    setState(() {
+      _strokeActive = false;
+      _stroke.clear();
+    });
+    await _saveSeam(masks: [..._floatingMasks, region]);
+  }
+
+  void _cancelStroke() {
+    if (!_strokeActive) return;
+    setState(() {
+      _strokeActive = false;
+      _stroke.clear();
+    });
+  }
+
+  Offset _sourcePoint(Offset local, Size size) {
+    final preview = _preview;
+    if (preview == null || size.width <= 0 || size.height <= 0) return local;
+    final viewport = preview.viewport;
+    final width = math.max(1, viewport.width - 1).toDouble();
+    final height = math.max(1, viewport.height - 1).toDouble();
+    return Offset(
+      viewport.x + (local.dx / size.width).clamp(0.0, 1.0).toDouble() * width,
+      viewport.y + (local.dy / size.height).clamp(0.0, 1.0).toDouble() * height,
+    );
+  }
+
+  List<(double, double)>? _edgeSpanningSeamPath(SeamPreviewDescriptor preview) {
+    final overlap = preview.overlap;
+    if (!_previewCoversSeamEdges(preview)) return null;
+    final left = overlap.x.toDouble();
+    final right = (overlap.x + overlap.width - 1).toDouble();
+    final top = overlap.y.toDouble();
+    final bottom = (overlap.y + overlap.height - 1).toDouble();
+    final points = [
+      for (final point in _stroke)
+        Offset(
+          point.dx.clamp(left, right).toDouble(),
+          point.dy.clamp(top, bottom).toDouble(),
+        ),
+    ]..sort((leftPoint, rightPoint) => leftPoint.dx.compareTo(rightPoint.dx));
+    if (points.isEmpty) return null;
+
+    final reduced = <Offset>[];
+    for (final point in points) {
+      if (point.dx <= left || point.dx >= right) continue;
+      if (reduced.isEmpty || point.dx - reduced.last.dx >= 0.5) {
+        reduced.add(point);
+      } else {
+        reduced[reduced.length - 1] = point;
+      }
+    }
+    if (reduced.length > 126) {
+      final stride = reduced.length / 126;
+      final sampled = <Offset>[];
+      for (var index = 0; index < 126; index++) {
+        sampled.add(reduced[(index * stride).floor()]);
+      }
+      reduced
+        ..clear()
+        ..addAll(sampled);
+    }
+    final firstY = points.first.dy;
+    final lastY = points.last.dy;
+    return [
+      (left, firstY),
+      for (final point in reduced) (point.dx, point.dy),
+      (right, lastY),
+    ];
+  }
+
+  bool _previewCoversSeamEdges(SeamPreviewDescriptor preview) {
+    final viewport = preview.viewport;
+    final overlap = preview.overlap;
+    if (overlap.width < 2 || overlap.height == 0) return false;
+    final viewportRight = viewport.x + viewport.width - 1;
+    final overlapRight = overlap.x + overlap.width - 1;
+    return viewport.x <= overlap.x && viewportRight >= overlapRight;
+  }
+
+  Widget _buildPreview(BuildContext context) {
+    final descriptor = _descriptor;
+    final preview = _preview;
+    final unavailable =
+        _engine.availability != EngineAvailability.ready ||
+        widget.project == null;
+    return ColoredBox(
+      color: Theme.of(context).colorScheme.surfaceContainerLowest,
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: descriptor == null || descriptor.joins.isEmpty
+            ? Center(
+                child: StatusBanner(
+                  title: unavailable
+                      ? 'Seam editor unavailable'
+                      : 'No joins found',
+                  message: _error ?? _engine.availabilityMessage,
+                  icon: Icons.content_cut_outlined,
+                  isError: unavailable,
+                ),
+              )
+            : LayoutBuilder(
+                builder: (context, constraints) {
+                  if (preview == null) {
+                    return Center(
+                      child: _error == null
+                          ? const CircularProgressIndicator()
+                          : StatusBanner(
+                              title: 'Seam operation failed',
+                              message: _error!,
+                              isError: true,
+                              icon: Icons.warning_amber_outlined,
+                            ),
+                    );
+                  }
+                  final imageWidth = math.max(1, preview.width).toDouble();
+                  final imageHeight = math.max(1, preview.height).toDouble();
+                  final maxWidth = math
+                      .min(constraints.maxWidth, 760.0)
+                      .toDouble();
+                  final maxHeight = math
+                      .max(1.0, constraints.maxHeight)
+                      .toDouble();
+                  final imageRatio = imageWidth / imageHeight;
+                  final boundedByWidth = maxWidth / maxHeight <= imageRatio;
+                  final size = boundedByWidth
+                      ? Size(maxWidth, maxWidth / imageRatio)
+                      : Size(maxHeight * imageRatio, maxHeight);
+                  final editing = _painting || _editingSeam;
+                  final colors = Theme.of(context).colorScheme;
+                  return Stack(
+                    children: [
+                      Center(
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(12),
+                          child: SizedBox(
+                            key: const Key('seam-preview-canvas'),
+                            width: size.width,
+                            height: size.height,
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onPanStart: editing
+                                  ? (details) => _startStroke(
+                                      details.localPosition,
+                                      size,
+                                    )
+                                  : null,
+                              onPanUpdate: editing
+                                  ? (details) => _updateStroke(
+                                      details.localPosition,
+                                      size,
+                                    )
+                                  : null,
+                              onPanEnd: editing ? (_) => _finishStroke() : null,
+                              onPanCancel: editing ? _cancelStroke : null,
+                              child: Stack(
+                                fit: StackFit.expand,
+                                children: [
+                                  Image.file(
+                                    File(
+                                      preview.cachePath.isEmpty
+                                          ? preview.path
+                                          : preview.cachePath,
+                                    ),
+                                    key: ValueKey(preview.cacheIdentity),
+                                    fit: BoxFit.fill,
+                                    gaplessPlayback: false,
+                                    errorBuilder: (context, error, stack) =>
+                                        const ColoredBox(
+                                          color: Colors.black12,
+                                          child: Center(
+                                            child: Text(
+                                              'Preview file unavailable.',
+                                            ),
+                                          ),
+                                        ),
+                                  ),
+                                  IgnorePointer(
+                                    child: CustomPaint(
+                                      key: const Key('seam-path-overlay'),
+                                      painter: _SeamOverlayPainter(
+                                        preview: preview,
+                                        seamPath: _seamPath,
+                                        masks: _floatingMasks,
+                                        draft: _strokeActive
+                                            ? [
+                                                for (final point in _stroke)
+                                                  (point.dx, point.dy),
+                                              ]
+                                            : const [],
+                                        seamColor: colors.tertiary,
+                                        overlapColor: colors.primary,
+                                      ),
+                                    ),
+                                  ),
+                                  if (editing)
+                                    DecoratedBox(
+                                      decoration: BoxDecoration(
+                                        border: Border.all(
+                                          color: colors.primary,
+                                          width: 2,
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (_error != null)
+                        Align(
+                          alignment: Alignment.topCenter,
+                          child: StatusBanner(
+                            title: 'Seam operation failed',
+                            message: _error!,
+                            isError: true,
+                            icon: Icons.warning_amber_outlined,
+                          ),
+                        )
+                      else if (_notice != null)
+                        Align(
+                          alignment: Alignment.topCenter,
+                          child: Material(
+                            color: colors.surfaceContainerHigh,
+                            borderRadius: BorderRadius.circular(8),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 8,
+                              ),
+                              child: Text(_notice!),
+                            ),
+                          ),
+                        ),
+                    ],
+                  );
+                },
+              ),
+      ),
+    );
+  }
+
+  Widget _buildControls(BuildContext context) {
+    final descriptor = _descriptor;
+    final join = _selectedJoin;
+    final unavailable =
+        _engine.availability != EngineAvailability.ready ||
+        widget.project == null;
+    final canEdit = !unavailable && join != null && !_busy;
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Text('Join controls', style: Theme.of(context).textTheme.titleMedium),
+        const SizedBox(height: 8),
+        if (descriptor != null && descriptor.joins.isNotEmpty)
+          DropdownButtonFormField<String>(
+            initialValue: _selectedJoinId,
+            isExpanded: true,
+            onChanged: canEdit ? _selectJoin : null,
+            decoration: const InputDecoration(labelText: 'Join'),
+            items: [
+              for (var index = 0; index < descriptor.joins.length; index++)
+                DropdownMenuItem(
+                  value: descriptor.joins[index].joinId,
+                  child: Text(
+                    'Join ${index + 1} · ${_joinStatusLabel(descriptor.joins[index].status)}',
+                  ),
+                ),
+            ],
+          )
+        else
+          Text(
+            unavailable
+                ? _engine.availabilityMessage
+                : 'Analyze a project to create joins.',
+          ),
+        const SizedBox(height: 12),
+        if (join != null)
+          Text(
+            'Confidence ${(join.confidence * 100).toStringAsFixed(1)}% · '
+            '${_enabled ? 'enabled' : 'disabled'}',
+          ),
+        if (_preview != null) ...[
+          const SizedBox(height: 4),
+          Text(
+            'Pair crop ${_preview!.width}×${_preview!.height} · source '
+            '(${_preview!.viewport.x}, ${_preview!.viewport.y})',
+            key: const Key('seam-pair-crop-label'),
+          ),
+        ],
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            Expanded(
+              child: FilledButton.icon(
+                key: const Key('accept-join'),
+                onPressed: canEdit ? _acceptSelectedJoin : null,
+                icon: const Icon(Icons.check),
+                label: const Text('Accept'),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: canEdit
+                    ? () => _saveSeam(enabled: false, manualOverride: false)
+                    : null,
+                icon: const Icon(Icons.close),
+                label: const Text('Reject'),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        OutlinedButton.icon(
+          onPressed: canEdit ? _reanalyze : null,
+          icon: const Icon(Icons.auto_fix_high),
+          label: const Text('Re-run alignment'),
+        ),
+        const Divider(height: 32),
+        Text('Seam path', style: Theme.of(context).textTheme.titleSmall),
+        const SizedBox(height: 8),
+        Text(
+          _preview == null
+              ? 'Loading source-local seam geometry…'
+              : _previewCoversSeamEdges(_preview!)
+              ? 'Draw from anywhere in the overlap. The editor extends the '
+                    'polyline exactly to both horizontal edges.'
+              : 'This overlap is wider than the bounded preview; path editing '
+                    'is disabled for this crop.',
+        ),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          key: const Key('edit-seam-path'),
+          onPressed:
+              canEdit && _preview != null && _previewCoversSeamEdges(_preview!)
+              ? () {
+                  _cancelStroke();
+                  setState(() {
+                    _editingSeam = !_editingSeam;
+                    _painting = false;
+                  });
+                }
+              : null,
+          icon: Icon(_editingSeam ? Icons.stop_circle_outlined : Icons.gesture),
+          label: Text(_editingSeam ? 'Stop editing seam' : 'Edit seam path'),
+        ),
+        const Divider(height: 32),
+        Text('Pixel nudge', style: Theme.of(context).textTheme.titleSmall),
+        const SizedBox(height: 8),
+        Text(
+          'Offset: ${_manualOffsetX >= 0 ? '+' : ''}$_manualOffsetX, '
+          '${_manualOffsetY >= 0 ? '+' : ''}$_manualOffsetY px',
+        ),
+        const SizedBox(height: 8),
+        _NudgePad(onNudge: canEdit ? _nudge : null),
+        const Divider(height: 32),
+        Text(
+          'Floating controls',
+          style: Theme.of(context).textTheme.titleSmall,
+        ),
+        const SizedBox(height: 8),
+        DropdownButtonFormField<FloatingControlMode>(
+          initialValue: _floatingMode,
+          isExpanded: true,
+          onChanged: canEdit ? _setFloatingMode : null,
+          decoration: const InputDecoration(labelText: 'Reconstruction mode'),
+          items: const [
+            DropdownMenuItem(
+              value: FloatingControlMode.removeRepeated,
+              child: Text('Remove repeated controls'),
+            ),
+            DropdownMenuItem(
+              value: FloatingControlMode.keepOneRepresentative,
+              child: Text('Keep one representative'),
+            ),
+            DropdownMenuItem(
+              value: FloatingControlMode.preserveEverything,
+              child: Text('Preserve everything'),
+            ),
+            DropdownMenuItem(
+              value: FloatingControlMode.manual,
+              child: Text('Manual masks'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        DropdownButtonFormField<MaskType>(
+          initialValue: _paintMaskType,
+          isExpanded: true,
+          onChanged: canEdit
+              ? (value) => setState(() => _paintMaskType = value!)
+              : null,
+          decoration: const InputDecoration(labelText: 'Paint mask type'),
+          items: const [
+            DropdownMenuItem(value: MaskType.keep, child: Text('Keep')),
+            DropdownMenuItem(value: MaskType.ignore, child: Text('Ignore')),
+            DropdownMenuItem(
+              value: MaskType.floatingControl,
+              child: Text('Floating control'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          onPressed: canEdit
+              ? () {
+                  _cancelStroke();
+                  setState(() {
+                    _painting = !_painting;
+                    _editingSeam = false;
+                  });
+                }
+              : null,
+          icon: Icon(
+            _painting ? Icons.stop_circle_outlined : Icons.brush_outlined,
+          ),
+          label: Text(_painting ? 'Stop painting' : 'Paint keep / ignore mask'),
+        ),
+        if (_busy)
+          const Padding(
+            padding: EdgeInsets.only(top: 16),
+            child: LinearProgressIndicator(),
+          ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Shortcuts(
+      shortcuts: const {
+        SingleActivator(LogicalKeyboardKey.arrowUp): _NudgeIntent(0, -1),
+        SingleActivator(LogicalKeyboardKey.arrowDown): _NudgeIntent(0, 1),
+        SingleActivator(LogicalKeyboardKey.arrowLeft): _NudgeIntent(-1, 0),
+        SingleActivator(LogicalKeyboardKey.arrowRight): _NudgeIntent(1, 0),
+        SingleActivator(LogicalKeyboardKey.arrowUp, shift: true): _NudgeIntent(
+          0,
+          -10,
+        ),
+        SingleActivator(LogicalKeyboardKey.arrowDown, shift: true):
+            _NudgeIntent(0, 10),
+        SingleActivator(LogicalKeyboardKey.arrowLeft, shift: true):
+            _NudgeIntent(-10, 0),
+        SingleActivator(LogicalKeyboardKey.arrowRight, shift: true):
+            _NudgeIntent(10, 0),
+      },
+      child: Actions(
+        actions: {
+          _NudgeIntent: CallbackAction<_NudgeIntent>(
+            onInvoke: (intent) {
+              _nudge(
+                intent.dx.sign,
+                intent.dy.sign,
+                math.max(intent.dx.abs(), intent.dy.abs()).toInt(),
+              );
+              return null;
+            },
+          ),
+        },
+        child: Focus(
+          autofocus: true,
+          child: AppScaffold(
+            title: 'Seam editor',
+            body: LayoutBuilder(
+              builder: (context, constraints) {
+                final expanded = constraints.maxWidth >= 900;
+                final preview = _buildPreview(context);
+                final controls = _buildControls(context);
+                if (expanded) {
+                  return Row(
+                    children: [
+                      Expanded(flex: 3, child: preview),
+                      const VerticalDivider(width: 1),
+                      SizedBox(width: 340, child: controls),
+                    ],
+                  );
+                }
+                return Column(
+                  children: [
+                    Expanded(child: preview),
+                    const Divider(height: 1),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 440),
+                      child: controls,
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SeamOverlayPainter extends CustomPainter {
+  final SeamPreviewDescriptor preview;
+  final List<(double, double)> seamPath;
+  final List<MaskRegion> masks;
+  final List<(double, double)> draft;
+  final Color seamColor;
+  final Color overlapColor;
+
+  const _SeamOverlayPainter({
+    required this.preview,
+    required this.seamPath,
+    required this.masks,
+    required this.draft,
+    required this.seamColor,
+    required this.overlapColor,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final viewport = preview.viewport;
+    if (viewport.width == 0 || viewport.height == 0) return;
+    canvas.save();
+    canvas.clipRect(Offset.zero & size);
+
+    final scaleX = size.width / viewport.width;
+    final scaleY = size.height / viewport.height;
+    final overlap = preview.overlap;
+    final overlapRect = Rect.fromLTWH(
+      (overlap.x - viewport.x) * scaleX,
+      (overlap.y - viewport.y) * scaleY,
+      overlap.width * scaleX,
+      overlap.height * scaleY,
+    );
+    canvas.drawRect(
+      overlapRect,
+      Paint()
+        ..color = overlapColor.withValues(alpha: 0.72)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.5,
+    );
+
+    for (final mask in masks) {
+      final color = switch (mask.maskType) {
+        MaskType.keep => Colors.greenAccent,
+        MaskType.ignore => Colors.redAccent,
+        MaskType.floatingControl => Colors.orangeAccent,
+      };
+      final rect = Rect.fromLTWH(
+        (mask.x - viewport.x) * scaleX,
+        (mask.y - viewport.y) * scaleY,
+        mask.width * scaleX,
+        mask.height * scaleY,
+      );
+      canvas.drawRect(rect, Paint()..color = color.withValues(alpha: 0.2));
+      canvas.drawRect(
+        rect,
+        Paint()
+          ..color = color.withValues(alpha: 0.9)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.5,
+      );
+    }
+
+    _drawPolyline(canvas, size, seamPath, seamColor, 3);
+    if (draft.isNotEmpty) {
+      _drawPolyline(canvas, size, draft, Colors.white, 2);
+    }
+    canvas.restore();
+  }
+
+  void _drawPolyline(
+    Canvas canvas,
+    Size size,
+    List<(double, double)> points,
+    Color color,
+    double strokeWidth,
+  ) {
+    if (points.isEmpty) return;
+    final viewport = preview.viewport;
+    final denominatorX = math.max(1, viewport.width - 1).toDouble();
+    final denominatorY = math.max(1, viewport.height - 1).toDouble();
+    Offset mapPoint((double, double) point) => Offset(
+      (point.$1 - viewport.x) / denominatorX * size.width,
+      (point.$2 - viewport.y) / denominatorY * size.height,
+    );
+
+    final path = Path()
+      ..moveTo(mapPoint(points.first).dx, mapPoint(points.first).dy);
+    for (final point in points.skip(1)) {
+      final mapped = mapPoint(point);
+      path.lineTo(mapped.dx, mapped.dy);
+    }
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = color
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = strokeWidth
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _SeamOverlayPainter oldDelegate) {
+    return oldDelegate.preview.cacheIdentity != preview.cacheIdentity ||
+        oldDelegate.seamPath != seamPath ||
+        oldDelegate.masks != masks ||
+        oldDelegate.draft != draft ||
+        oldDelegate.seamColor != seamColor ||
+        oldDelegate.overlapColor != overlapColor;
+  }
+}
+
+class _NudgeIntent extends Intent {
+  final int dx;
+  final int dy;
+
+  const _NudgeIntent(this.dx, this.dy);
+}
+
+class _NudgePad extends StatelessWidget {
+  final Future<void> Function(int dx, int dy, [int amount])? onNudge;
+
+  const _NudgePad({required this.onNudge});
+
+  @override
+  Widget build(BuildContext context) {
+    Widget button(IconData icon, String label, int dx, int dy, int amount) {
+      return IconButton.filledTonal(
+        tooltip: '$label by $amount',
+        onPressed: onNudge == null ? null : () => onNudge!(dx, dy, amount),
+        icon: Icon(icon),
+      );
+    }
+
+    return Column(
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            button(Icons.keyboard_arrow_up, 'Nudge up', 0, -1, 1),
+            const SizedBox(width: 8),
+            button(Icons.keyboard_double_arrow_up, 'Nudge up', 0, -1, 10),
+          ],
+        ),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            button(Icons.keyboard_arrow_left, 'Nudge left', -1, 0, 1),
+            const SizedBox(width: 48, height: 48),
+            button(Icons.keyboard_arrow_right, 'Nudge right', 1, 0, 1),
+          ],
+        ),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            button(Icons.keyboard_double_arrow_left, 'Nudge left', -1, 0, 10),
+            const SizedBox(width: 8),
+            button(Icons.keyboard_arrow_down, 'Nudge down', 0, 1, 1),
+            const SizedBox(width: 8),
+            button(Icons.keyboard_double_arrow_down, 'Nudge down', 0, 1, 10),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+JoinDescriptor _copyJoin(
+  JoinDescriptor join, {
+  bool? enabled,
+  int? manualOffsetX,
+  int? manualOffsetY,
+  List<MaskRegion>? floatingMasks,
+}) {
+  return JoinDescriptor(
+    joinId: join.joinId,
+    aboveSourceId: join.aboveSourceId,
+    belowSourceId: join.belowSourceId,
+    status: join.status,
+    enabled: enabled ?? join.enabled,
+    confidence: join.confidence,
+    offsetX: join.offsetX,
+    offsetY: join.offsetY,
+    manualOffsetX: manualOffsetX ?? join.manualOffsetX,
+    manualOffsetY: manualOffsetY ?? join.manualOffsetY,
+    floatingMasks: floatingMasks ?? join.floatingMasks,
+  );
+}
+
+ProjectDescriptor _replaceJoin(
+  ProjectDescriptor descriptor,
+  JoinDescriptor replacement,
+) {
+  return _copyDescriptor(
+    descriptor,
+    joins: [
+      for (final join in descriptor.joins)
+        join.joinId == replacement.joinId ? replacement : join,
+    ],
+  );
+}
+
+ProjectDescriptor _copyDescriptor(
+  ProjectDescriptor descriptor, {
+  FloatingControlMode? floatingControlMode,
+  List<JoinDescriptor>? joins,
+}) {
+  return ProjectDescriptor(
+    projectId: descriptor.projectId,
+    projectPath: descriptor.projectPath,
+    sourceCount: descriptor.sourceCount,
+    stitchCount: descriptor.stitchCount,
+    annotationCount: descriptor.annotationCount,
+    canvasWidth: descriptor.canvasWidth,
+    canvasHeight: descriptor.canvasHeight,
+    schemaVersion: descriptor.schemaVersion,
+    engineVersion: descriptor.engineVersion,
+    compositionMode: descriptor.compositionMode,
+    floatingControlMode: floatingControlMode ?? descriptor.floatingControlMode,
+    crop: descriptor.crop,
+    sources: descriptor.sources,
+    joins: joins ?? descriptor.joins,
+  );
+}
+
+String _joinStatusLabel(JoinStatus status) => switch (status) {
+  JoinStatus.accepted => 'Accepted',
+  JoinStatus.reviewRecommended => 'Review',
+  JoinStatus.rejectedInsufficientOverlap => 'Rejected: overlap',
+  JoinStatus.rejectedAmbiguous => 'Rejected: ambiguous',
+  JoinStatus.rejectedUnrelated => 'Rejected: unrelated',
+  JoinStatus.rejectedUnsupportedGeometry => 'Rejected: geometry',
+};
+
+bool _isRejectedStatus(JoinStatus status) => switch (status) {
+  JoinStatus.accepted || JoinStatus.reviewRecommended => false,
+  JoinStatus.rejectedInsufficientOverlap ||
+  JoinStatus.rejectedAmbiguous ||
+  JoinStatus.rejectedUnrelated ||
+  JoinStatus.rejectedUnsupportedGeometry => true,
+};

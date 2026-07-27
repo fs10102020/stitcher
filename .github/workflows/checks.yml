@@ -1,0 +1,207 @@
+name: Quality gates
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+  FLUTTER_VERSION: 3.44.7
+
+jobs:
+  rust:
+    name: Rust format, lint, build, and test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-checks-${{ hashFiles('Cargo.lock') }}
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (warnings are errors)
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+
+      - name: Build all Rust targets
+        run: cargo build --workspace --all-targets --all-features --locked
+
+      - name: Test all Rust targets
+        run: cargo test --workspace --all-features --locked
+
+      - name: Exercise the first-class CLI
+        run: |
+          cargo run --locked --bin stitch-cli -- --help
+          cargo run --locked --bin stitch-cli -- inspect --help
+          cargo run --locked --bin stitch-cli -- benchmark fixtures/
+
+  flutter-linux:
+    name: Flutter codegen, analysis, tests, and Linux build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-flutter-${{ hashFiles('Cargo.lock') }}
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            clang cmake libgtk-3-dev liblzma-dev libstdc++-12-dev ninja-build pkg-config
+
+      - name: Resolve locked Flutter dependencies
+        working-directory: apps/stitcher
+        run: flutter pub get --enforce-lockfile
+
+      - name: Regenerate Drift sources
+        working-directory: apps/stitcher
+        run: dart run build_runner build --delete-conflicting-outputs
+
+      - name: Verify generated sources are committed
+        run: |
+          git diff --exit-code -- \
+            apps/stitcher/lib/application/persistence/app_index_database.g.dart \
+            apps/stitcher/pubspec.lock
+
+      - name: Analyze Flutter and Dart packages
+        working-directory: apps/stitcher
+        run: flutter analyze --fatal-infos --fatal-warnings
+
+      - name: Run Flutter tests
+        working-directory: apps/stitcher
+        run: flutter test
+
+      - name: Run local platform-adapter package tests
+        working-directory: apps/stitcher
+        run: |
+          flutter test ../../packages/stitcher_android/test
+          flutter test ../../packages/stitcher_desktop/test
+
+      - name: Build the Linux app with the Rust native asset
+        working-directory: apps/stitcher
+        run: flutter build linux --debug
+
+  android-debug:
+    name: Android debug package and Kotlin tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Android SDK components
+        run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-android-${{ hashFiles('Cargo.lock') }}
+
+      - name: Resolve locked Flutter dependencies
+        working-directory: apps/stitcher
+        run: flutter pub get --enforce-lockfile
+
+      - name: Build the Android debug APK with Rust ABIs
+        working-directory: apps/stitcher
+        run: flutter build apk --debug
+
+      - name: Run Android adapter unit tests
+        working-directory: apps/stitcher/android
+        run: ./gradlew testDebugUnitTest --no-daemon --stacktrace
+
+  windows-debug:
+    name: Windows Rust tests, Flutter tests, and app build
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-checks-${{ hashFiles('Cargo.lock') }}
+
+      - name: Test the Rust workspace on Windows
+        run: cargo test --workspace --all-features --locked
+
+      - name: Resolve locked Flutter dependencies
+        working-directory: apps/stitcher
+        run: flutter pub get --enforce-lockfile
+
+      - name: Run Flutter tests on Windows
+        working-directory: apps/stitcher
+        run: flutter test
+
+      - name: Build the Windows app with the Rust native asset
+        working-directory: apps/stitcher
+        run: flutter build windows --debug

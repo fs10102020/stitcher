@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "category": "floating-controls",
+  "sources": [
+    {
+      "file": "01.png",
+      "order": 0,
+      "offsetY": null,
+      "offsetX": 0
+    },
+    {
+      "file": "02.png",
+      "order": 1,
+      "offsetY": 48,
+      "offsetX": 0
+    },
+    {
+      "file": "03.png",
+      "order": 2,
+      "offsetY": 48,
+      "offsetX": 0
+    }
+  ],
+  "expectedGroupCount": 1,
+  "expectedOrder": [
+    0,
+    1,
+    2
+  ],
+  "expectedStatuses": [
+    "accepted",
+    "accepted"
+  ],
+  "expectedSeamHashes": [
+    "sha256:0881396cd5f7d7c3d22ac8aa941cbb18072b6d5c4f3eeaa617e288a8b656f4fa",
+    "sha256:0881396cd5f7d7c3d22ac8aa941cbb18072b6d5c4f3eeaa617e288a8b656f4fa"
+  ],
+  "offsetTolerance": 2,
+  "expectedOutput": "expected/stitched.png",
+  "comparisonTolerance": 0.001,
+  "flags": {
+    "fixedHeader": true,
+    "fixedFooter": false,
+    "statusBarTimeChange": false,
+    "scrollbar": false,
+    "partialOverlap": true,
+    "outOfOrder": false,
+    "mixedResolution": false
+  }
+}

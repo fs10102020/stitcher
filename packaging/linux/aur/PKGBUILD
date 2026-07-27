@@ -1,0 +1,32 @@
+# Maintainer template for the unsigned Cross-Platform Stitch binary release.
+# Run render_pkgbuild.py against the immutable release archive before publishing.
+pkgname=stitcher-bin
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Align and stitch screenshots into one document'
+arch=('x86_64')
+url='https://github.com/stitcher/stitcher'
+license=('MIT')
+depends=('gtk3' 'libglvnd')
+source=("stitcher-${pkgver}-linux-x86_64.tar.xz::https://github.com/stitcher/stitcher/releases/download/v${pkgver}/stitcher-${pkgver}-linux-x86_64.tar.xz"
+        "com.crossplatformstitch.Stitcher.desktop::https://raw.githubusercontent.com/stitcher/stitcher/v${pkgver}/packaging/linux/com.crossplatformstitch.Stitcher.desktop"
+        "com.crossplatformstitch.Stitcher.metainfo.xml::https://raw.githubusercontent.com/stitcher/stitcher/v${pkgver}/packaging/linux/com.crossplatformstitch.Stitcher.metainfo.xml"
+        "com.crossplatformstitch.Stitcher.svg::https://raw.githubusercontent.com/stitcher/stitcher/v${pkgver}/packaging/linux/com.crossplatformstitch.Stitcher.svg")
+sha256sums=('ARCHIVE_SHA256_PLACEHOLDER'
+            'DESKTOP_SHA256_PLACEHOLDER'
+            'METAINFO_SHA256_PLACEHOLDER'
+            'ICON_SHA256_PLACEHOLDER')
+
+package() {
+  install -dm755 "$pkgdir/opt/cross-platform-stitch"
+  cp -a "CrossPlatformStitch/." "$pkgdir/opt/cross-platform-stitch/"
+  install -dm755 "$pkgdir/usr/bin"
+  ln -s /opt/cross-platform-stitch/stitcher "$pkgdir/usr/bin/stitcher"
+  ln -s /opt/cross-platform-stitch/stitch-cli "$pkgdir/usr/bin/stitch-cli"
+  install -Dm644 com.crossplatformstitch.Stitcher.desktop \
+    "$pkgdir/usr/share/applications/com.crossplatformstitch.Stitcher.desktop"
+  install -Dm644 com.crossplatformstitch.Stitcher.metainfo.xml \
+    "$pkgdir/usr/share/metainfo/com.crossplatformstitch.Stitcher.metainfo.xml"
+  install -Dm644 com.crossplatformstitch.Stitcher.svg \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/com.crossplatformstitch.Stitcher.svg"
+}

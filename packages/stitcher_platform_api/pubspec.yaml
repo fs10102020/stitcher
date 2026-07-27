@@ -1,0 +1,10 @@
+name: stitcher_platform_api
+description: Platform capability interface definitions
+version: 0.1.0
+publish_to: 'none'
+
+environment:
+  sdk: ">=3.10.0 <4.0.0"
+
+dependencies:
+  drift: ^2.34.2

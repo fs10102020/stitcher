@@ -1,0 +1,5 @@
+Cross-Platform Stitch aligns overlapping screenshots and exports a single,
+readable document while preserving the original image sources.
+
+Use it for long screenshots, stitched references, and image sets that need
+repeatable alignment. Processing is performed locally on your device.

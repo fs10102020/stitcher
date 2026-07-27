@@ -1,0 +1,1790 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:stitcher_domain/stitcher_domain.dart';
+import 'package:stitcher_platform_api/stitcher_platform_api.dart';
+import 'package:stitcher_widgets/stitcher_widgets.dart';
+
+import '../../application/providers.dart';
+import '../../design/widgets/app_scaffold.dart';
+
+final annotationToolProvider = StateProvider.autoDispose<AnnotationTool>((ref) {
+  return AnnotationTool.none;
+});
+
+final annotationColorProvider = StateProvider.autoDispose<Color>((ref) {
+  return Colors.red;
+});
+
+final annotationStrokeWidthProvider = StateProvider.autoDispose<double>((ref) {
+  return 4;
+});
+
+class AnnotationEditorScreen extends ConsumerStatefulWidget {
+  final ProjectSummary? project;
+
+  const AnnotationEditorScreen({super.key, this.project});
+
+  @override
+  ConsumerState<AnnotationEditorScreen> createState() =>
+      _AnnotationEditorScreenState();
+}
+
+class _AnnotationEditorScreenState
+    extends ConsumerState<AnnotationEditorScreen> {
+  final _canvasKey = GlobalKey<_AnnotationCanvasState>();
+  final Map<AnnotationTool, String> _toolText = {
+    AnnotationTool.text: '',
+    AnnotationTool.watermark: '',
+  };
+  bool _saving = false;
+  bool _pickingImage = false;
+  double _opacity = 1;
+  double _fontSize = 24;
+  bool _fillEnabled = false;
+  Color _fillColor = Colors.red;
+  String? _imageAssetPath;
+  _EditorAnnotation? _selectedAnnotation;
+  final Set<String> _newAnnotationAssets = {};
+  final Set<String> _retiredAnnotationAssets = {};
+
+  bool _isEnabled(StitchEngineGateway engine) =>
+      widget.project != null && engine.availability == EngineAvailability.ready;
+
+  Future<void> _save(StitchEngineGateway engine) async {
+    final project = widget.project;
+    final canvas = _canvasKey.currentState;
+    if (project == null || canvas == null || !_isEnabled(engine) || _saving) {
+      return;
+    }
+    setState(() => _saving = true);
+    var saved = false;
+    try {
+      await engine.updateAnnotations(project.id, canvas.annotationsJson());
+      saved = true;
+      await _finishAssetChanges(canvas.imageAssetPaths());
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Annotations saved to the project.')),
+      );
+    } on StitchEngineException catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(error.message)));
+    } on EngineUnavailableException catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(error.message)));
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Annotations could not be saved.')),
+      );
+    } finally {
+      if (!saved && !mounted) {
+        await _discardNewAssets(project.projectPath);
+      }
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _selectTool(AnnotationTool tool) async {
+    if (tool == AnnotationTool.imageOverlay) {
+      final relativePath = await _pickAndCopyAnnotationImage();
+      if (relativePath == null || !mounted) return;
+      setState(() {
+        _imageAssetPath = relativePath;
+        _selectedAnnotation = null;
+      });
+    } else {
+      setState(() => _selectedAnnotation = null);
+    }
+    _canvasKey.currentState?.clearSelection();
+    ref.read(annotationToolProvider.notifier).state = tool;
+  }
+
+  Future<void> _replaceSelectedImage() async {
+    final previousPath = _selectedAnnotation == null
+        ? null
+        : _imagePathFromAnnotationText(_selectedAnnotation!.text);
+    final relativePath = await _pickAndCopyAnnotationImage();
+    if (relativePath == null || !mounted) return;
+    if (previousPath != null && previousPath != relativePath) {
+      _retiredAnnotationAssets.add(previousPath);
+    }
+    setState(() => _imageAssetPath = relativePath);
+    _canvasKey.currentState?.updateSelectedText('image:$relativePath');
+  }
+
+  Future<String?> _pickAndCopyAnnotationImage() async {
+    final project = widget.project;
+    final services = ref.read(platformServicesProvider);
+    final importer = services.importService;
+    if (project == null || importer == null || _pickingImage) {
+      if (importer == null && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Image overlays are unavailable on this platform.'),
+          ),
+        );
+      }
+      return null;
+    }
+
+    setState(() => _pickingImage = true);
+    try {
+      final picked = await importer.pickImages(allowMultiple: false);
+      if (picked.isEmpty) return null;
+      final pickedAsset = picked.first;
+      final relativePath = await _copyAnnotationAsset(
+        project.projectPath,
+        pickedAsset,
+      );
+      _newAnnotationAssets.add(relativePath);
+      if (pickedAsset.isTemporary) {
+        try {
+          await services.temporaryAssetService?.releaseTemporaryAssets([
+            pickedAsset.localPath,
+          ]);
+        } catch (_) {
+          // The durable project copy is authoritative; stale picker-cache
+          // cleanup can be retried by the platform adapter later.
+        }
+      }
+      if (!mounted) {
+        _newAnnotationAssets.remove(relativePath);
+        await _deleteManagedAnnotationAsset(project.projectPath, relativePath);
+        return null;
+      }
+      return relativePath;
+    } on PlatformServiceException catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(error.message)));
+      }
+    } on FileSystemException catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              error.message.isEmpty
+                  ? 'The image overlay could not be copied into the project.'
+                  : error.message,
+            ),
+          ),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'The selected image could not be added to this project.',
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _pickingImage = false);
+    }
+    return null;
+  }
+
+  Future<void> _finishAssetChanges(Set<String> referencedPaths) async {
+    final projectPath = widget.project?.projectPath;
+    if (projectPath == null) return;
+    final stale = {
+      ..._newAnnotationAssets.where((path) => !referencedPaths.contains(path)),
+      ..._retiredAnnotationAssets.where(
+        (path) => !referencedPaths.contains(path),
+      ),
+    };
+    await Future.wait([
+      for (final path in stale)
+        _deleteManagedAnnotationAsset(projectPath, path),
+    ]);
+    _newAnnotationAssets.clear();
+    _retiredAnnotationAssets.clear();
+  }
+
+  Future<void> _discardNewAssets(String projectPath) async {
+    final assets = _newAnnotationAssets.toList(growable: false);
+    _newAnnotationAssets.clear();
+    await Future.wait([
+      for (final path in assets)
+        _deleteManagedAnnotationAsset(projectPath, path),
+    ]);
+  }
+
+  @override
+  void dispose() {
+    final projectPath = widget.project?.projectPath;
+    if (projectPath != null && !_saving) {
+      unawaited(_discardNewAssets(projectPath));
+    }
+    super.dispose();
+  }
+
+  void _onSelectionChanged(_EditorAnnotation? annotation) {
+    if (!mounted) return;
+    setState(() => _selectedAnnotation = annotation?.copy());
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final engine = ref.watch(stitchEngineProvider);
+    final activeTool = ref.watch(annotationToolProvider);
+    final activeColor = ref.watch(annotationColorProvider);
+    final strokeWidth = ref.watch(annotationStrokeWidthProvider);
+    final enabled = _isEnabled(engine);
+    final selected = _selectedAnnotation;
+    final propertiesTool = selected?.tool ?? activeTool;
+    final propertiesStrokeWidth = selected?.strokeWidth ?? strokeWidth;
+    final propertiesOpacity = selected?.opacity ?? _opacity;
+    final propertiesFontSize = selected?.fontSize ?? _fontSize;
+    final propertiesFillColor = selected?.fillColor ?? _fillColor;
+    final propertiesFillEnabled = selected != null
+        ? selected.fillColor != null
+        : _fillEnabled;
+    final propertiesText = selected?.text ?? _toolText[propertiesTool] ?? '';
+
+    return AppScaffold(
+      title: 'Annotation editor',
+      actions: [
+        IconButton(
+          tooltip: 'Undo',
+          onPressed: enabled ? () => _canvasKey.currentState?.undo() : null,
+          icon: const Icon(Icons.undo),
+        ),
+        IconButton(
+          tooltip: 'Redo',
+          onPressed: enabled ? () => _canvasKey.currentState?.redo() : null,
+          icon: const Icon(Icons.redo),
+        ),
+        IconButton(
+          tooltip: 'Save annotations',
+          onPressed: enabled && !_saving ? () => _save(engine) : null,
+          icon: _saving
+              ? const SizedBox.square(
+                  dimension: 20,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Icon(Icons.save_outlined),
+        ),
+      ],
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          final expanded = constraints.maxWidth >= StitcherBreakpoints.expanded;
+          final canvas = _AnnotationCanvas(
+            key: _canvasKey,
+            engine: engine,
+            project: widget.project,
+            activeTool: activeTool,
+            activeColor: activeColor,
+            strokeWidth: strokeWidth,
+            fillColor: _fillEnabled ? _fillColor : null,
+            fontSize: _fontSize,
+            opacity: _opacity,
+            annotationText: _toolText[activeTool] ?? '',
+            imageAssetPath: _imageAssetPath,
+            onSelectionChanged: _onSelectionChanged,
+          );
+          final properties = _AnnotationProperties(
+            activeTool: propertiesTool,
+            enabled: enabled,
+            isSelection: selected != null,
+            selectionId: selected?.id,
+            strokeWidth: propertiesStrokeWidth,
+            opacity: propertiesOpacity,
+            fontSize: propertiesFontSize,
+            fillEnabled: propertiesFillEnabled,
+            fillColor: propertiesFillColor,
+            text: propertiesText,
+            imageAssetPath: propertiesTool == AnnotationTool.imageOverlay
+                ? _imagePathFromAnnotationText(propertiesText) ??
+                      _imageAssetPath
+                : null,
+            pickingImage: _pickingImage,
+            onStrokeWidthChanged: (value) {
+              if (selected != null) {
+                _canvasKey.currentState?.updateSelectedStrokeWidth(value);
+              } else {
+                ref.read(annotationStrokeWidthProvider.notifier).state = value;
+              }
+            },
+            onOpacityChanged: (value) {
+              if (selected != null) {
+                _canvasKey.currentState?.updateSelectedOpacity(value);
+              } else {
+                setState(() => _opacity = value);
+              }
+            },
+            onFontSizeChanged: (value) {
+              if (selected != null) {
+                _canvasKey.currentState?.updateSelectedFontSize(value);
+              } else {
+                setState(() => _fontSize = value);
+              }
+            },
+            onFillEnabledChanged: (value) {
+              if (selected != null) {
+                _canvasKey.currentState?.updateSelectedFillColor(
+                  value ? propertiesFillColor : null,
+                );
+              } else {
+                setState(() => _fillEnabled = value);
+              }
+            },
+            onFillColorChanged: (value) {
+              if (selected != null) {
+                _canvasKey.currentState?.updateSelectedFillColor(value);
+              } else {
+                setState(() {
+                  _fillColor = value;
+                  _fillEnabled = true;
+                });
+              }
+            },
+            onTextChanged: (value) {
+              if (selected != null) {
+                _canvasKey.currentState?.updateSelectedText(value);
+              } else {
+                setState(() => _toolText[propertiesTool] = value);
+              }
+            },
+            onChooseImage: selected?.tool == AnnotationTool.imageOverlay
+                ? _replaceSelectedImage
+                : () async {
+                    final relativePath = await _pickAndCopyAnnotationImage();
+                    if (relativePath != null && mounted) {
+                      setState(() => _imageAssetPath = relativePath);
+                    }
+                  },
+          );
+          return Column(
+            children: [
+              _AnnotationToolbar(
+                activeTool: activeTool,
+                activeColor: selected?.color ?? activeColor,
+                enabled: enabled && !_pickingImage,
+                onToolSelected: _selectTool,
+                onColorSelected: (color) {
+                  ref.read(annotationColorProvider.notifier).state = color;
+                  if (selected != null) {
+                    _canvasKey.currentState?.updateSelectedColor(color);
+                  }
+                },
+              ),
+              const Divider(height: 1),
+              if (!expanded)
+                _CompactAnnotationProperties(
+                  enabled: enabled,
+                  child: properties,
+                ),
+              Expanded(
+                child: expanded
+                    ? Row(
+                        children: [
+                          Expanded(child: canvas),
+                          const VerticalDivider(width: 1),
+                          SizedBox(width: 280, child: properties),
+                        ],
+                      )
+                    : canvas,
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _AnnotationToolbar extends StatelessWidget {
+  final AnnotationTool activeTool;
+  final Color activeColor;
+  final bool enabled;
+  final ValueChanged<AnnotationTool> onToolSelected;
+  final ValueChanged<Color> onColorSelected;
+
+  const _AnnotationToolbar({
+    required this.activeTool,
+    required this.activeColor,
+    required this.enabled,
+    required this.onToolSelected,
+    required this.onColorSelected,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Theme.of(context).colorScheme.surfaceContainer,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        child: Row(
+          children: [
+            for (final tool in AnnotationTool.values)
+              _ToolButton(
+                tool: tool,
+                selected: tool == activeTool,
+                enabled: enabled,
+                onPressed: () => onToolSelected(tool),
+              ),
+            const SizedBox(width: 8),
+            const SizedBox(height: 44, child: VerticalDivider()),
+            const SizedBox(width: 8),
+            for (final option in const [
+              (Colors.red, 'Red'),
+              (Colors.blue, 'Blue'),
+              (Colors.green, 'Green'),
+              (Colors.orange, 'Orange'),
+              (Colors.black, 'Black'),
+            ])
+              _ColorButton(
+                color: option.$1,
+                label: option.$2,
+                selected: activeColor == option.$1,
+                enabled: enabled,
+                onPressed: () => onColorSelected(option.$1),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ToolButton extends StatelessWidget {
+  final AnnotationTool tool;
+  final bool selected;
+  final bool enabled;
+  final VoidCallback onPressed;
+
+  const _ToolButton({
+    required this.tool,
+    required this.selected,
+    required this.enabled,
+    required this.onPressed,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final label = _toolLabel(tool);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 2),
+      child: Tooltip(
+        message: enabled ? label : '$label requires a loaded project',
+        child: Semantics(
+          button: true,
+          selected: selected,
+          enabled: enabled,
+          label: label,
+          child: InkWell(
+            onTap: enabled ? onPressed : null,
+            borderRadius: BorderRadius.circular(8),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minWidth: 52, minHeight: 52),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: selected
+                      ? Theme.of(context).colorScheme.primaryContainer
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 4,
+                  ),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        _toolIcon(tool),
+                        size: 20,
+                        color: enabled ? null : Theme.of(context).disabledColor,
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        label,
+                        style: Theme.of(context).textTheme.labelSmall,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ColorButton extends StatelessWidget {
+  final Color color;
+  final String label;
+  final bool selected;
+  final bool enabled;
+  final VoidCallback onPressed;
+
+  const _ColorButton({
+    required this.color,
+    required this.label,
+    required this.selected,
+    required this.enabled,
+    required this.onPressed,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      selected: selected,
+      enabled: enabled,
+      label: '$label annotation color',
+      child: Tooltip(
+        message: label,
+        child: InkWell(
+          onTap: enabled ? onPressed : null,
+          customBorder: const CircleBorder(),
+          child: SizedBox.square(
+            dimension: 48,
+            child: Center(
+              child: Container(
+                width: selected ? 30 : 24,
+                height: selected ? 30 : 24,
+                decoration: BoxDecoration(
+                  color: enabled ? color : color.withAlpha(90),
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: selected
+                        ? Theme.of(context).colorScheme.onSurface
+                        : Theme.of(context).colorScheme.outlineVariant,
+                    width: selected ? 3 : 1,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AnnotationCanvas extends StatefulWidget {
+  final StitchEngineGateway engine;
+  final ProjectSummary? project;
+  final AnnotationTool activeTool;
+  final Color activeColor;
+  final double strokeWidth;
+  final Color? fillColor;
+  final double fontSize;
+  final double opacity;
+  final String annotationText;
+  final String? imageAssetPath;
+  final ValueChanged<_EditorAnnotation?> onSelectionChanged;
+
+  const _AnnotationCanvas({
+    super.key,
+    required this.engine,
+    required this.project,
+    required this.activeTool,
+    required this.activeColor,
+    required this.strokeWidth,
+    required this.fillColor,
+    required this.fontSize,
+    required this.opacity,
+    required this.annotationText,
+    required this.imageAssetPath,
+    required this.onSelectionChanged,
+  });
+
+  @override
+  State<_AnnotationCanvas> createState() => _AnnotationCanvasState();
+}
+
+enum _CanvasInteraction { none, drawing, dragging, resizing }
+
+class _AnnotationCanvasState extends State<_AnnotationCanvas> {
+  ProjectDescriptor? _descriptor;
+  String? _previewPath;
+  String? _error;
+  String? _previewError;
+  List<_EditorAnnotation> _annotations = [];
+  List<List<_EditorAnnotation>> _undoStack = [];
+  List<List<_EditorAnnotation>> _redoStack = [];
+  _CanvasInteraction _interaction = _CanvasInteraction.none;
+  _EditorAnnotation? _draft;
+  String? _selectedId;
+  Offset? _gestureStart;
+  List<_EditorAnnotation>? _gestureBefore;
+  _EditorAnnotation? _gestureOriginal;
+
+  bool get _ready =>
+      widget.project != null &&
+      widget.engine.availability == EngineAvailability.ready &&
+      _descriptor != null;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadProject();
+  }
+
+  @override
+  void didUpdateWidget(covariant _AnnotationCanvas oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.project?.id != widget.project?.id ||
+        !identical(oldWidget.engine, widget.engine)) {
+      _loadProject();
+    }
+  }
+
+  Future<void> _loadProject() async {
+    final project = widget.project;
+    if (project == null ||
+        widget.engine.availability != EngineAvailability.ready) {
+      if (mounted) {
+        setState(() {
+          _descriptor = null;
+          _previewPath = null;
+          _error = null;
+          _previewError = null;
+        });
+      }
+      return;
+    }
+    setState(() {
+      _descriptor = null;
+      _previewPath = null;
+      _error = null;
+      _previewError = null;
+      _annotations = [];
+      _undoStack = [];
+      _redoStack = [];
+      _selectedId = null;
+    });
+    try {
+      final descriptor = await widget.engine.loadProject(project.id);
+      if (!mounted) return;
+      setState(() => _descriptor = descriptor);
+
+      final annotationsFuture = _readExistingAnnotations(project.projectPath);
+      try {
+        final preview = await widget.engine.requestPreviewPath(
+          project.id,
+          maxDimension: 4096,
+        );
+        if (mounted) setState(() => _previewPath = preview);
+      } on StitchEngineException catch (error) {
+        if (mounted) setState(() => _previewError = error.message);
+      } on EngineUnavailableException catch (error) {
+        if (mounted) setState(() => _previewError = error.message);
+      } catch (_) {
+        if (mounted) {
+          setState(
+            () => _previewError =
+                'The project preview could not be loaded. Annotation geometry remains editable.',
+          );
+        }
+      }
+      final annotations = await annotationsFuture;
+      if (mounted) setState(() => _annotations = annotations);
+    } on StitchEngineException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    } on EngineUnavailableException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _error = 'The project preview could not be loaded.');
+      }
+    }
+  }
+
+  String annotationsJson() =>
+      jsonEncode([for (final annotation in _annotations) annotation.toJson()]);
+
+  Set<String> imageAssetPaths() => {
+    for (final annotation in _annotations)
+      if (_imagePathFromAnnotationText(annotation.text) case final String path)
+        path,
+  };
+
+  void clearSelection() {
+    if (_selectedId == null) return;
+    setState(() => _selectedId = null);
+    widget.onSelectionChanged(null);
+  }
+
+  void updateSelectedText(String value) =>
+      _editSelected((annotation) => annotation.text = value);
+
+  void updateSelectedColor(Color value) =>
+      _editSelected((annotation) => annotation.color = value);
+
+  void updateSelectedStrokeWidth(double value) =>
+      _editSelected((annotation) => annotation.strokeWidth = value);
+
+  void updateSelectedOpacity(double value) =>
+      _editSelected((annotation) => annotation.opacity = value);
+
+  void updateSelectedFontSize(double value) =>
+      _editSelected((annotation) => annotation.fontSize = value);
+
+  void updateSelectedFillColor(Color? value) =>
+      _editSelected((annotation) => annotation.fillColor = value);
+
+  void _editSelected(void Function(_EditorAnnotation annotation) edit) {
+    final selectedId = _selectedId;
+    if (selectedId == null) return;
+    final selected = _findById(selectedId);
+    if (selected == null) return;
+    final before = _cloneList(_annotations);
+    edit(selected);
+    if (_snapshotJson(before) == _snapshotJson(_annotations)) return;
+    setState(() {
+      _undoStack = [..._undoStack, before];
+      _redoStack = [];
+    });
+    widget.onSelectionChanged(selected.copy());
+  }
+
+  void undo() {
+    if (_undoStack.isEmpty) return;
+    setState(() {
+      _redoStack = [..._redoStack, _cloneList(_annotations)];
+      _annotations = _undoStack.removeLast();
+      _selectedId = null;
+    });
+    widget.onSelectionChanged(null);
+  }
+
+  void redo() {
+    if (_redoStack.isEmpty) return;
+    setState(() {
+      _undoStack = [..._undoStack, _cloneList(_annotations)];
+      _annotations = _redoStack.removeLast();
+      _selectedId = null;
+    });
+    widget.onSelectionChanged(null);
+  }
+
+  void _onPanStart(Offset local, Size displaySize) {
+    if (!_ready) return;
+    final point = _toDocument(local, displaySize);
+    _gestureStart = point;
+    _gestureBefore = _cloneList(_annotations);
+    if (widget.activeTool == AnnotationTool.none) {
+      final selected = _selectedId == null ? null : _findById(_selectedId!);
+      if (selected != null && _near(selected.geometry.bottomRight, point)) {
+        _interaction = _CanvasInteraction.resizing;
+        _gestureOriginal = selected.copy();
+        widget.onSelectionChanged(selected.copy());
+        return;
+      }
+      final hit = _hitTest(point);
+      _selectedId = hit?.id;
+      if (hit != null) {
+        _interaction = _CanvasInteraction.dragging;
+        _gestureOriginal = hit.copy();
+      } else {
+        _interaction = _CanvasInteraction.none;
+      }
+      setState(() {});
+      widget.onSelectionChanged(hit?.copy());
+      return;
+    }
+    if (widget.activeTool == AnnotationTool.imageOverlay &&
+        widget.imageAssetPath == null) {
+      return;
+    }
+    _interaction = _CanvasInteraction.drawing;
+    final fillColor = switch (widget.activeTool) {
+      AnnotationTool.highlight ||
+      AnnotationTool.solidRedaction => widget.fillColor ?? widget.activeColor,
+      AnnotationTool.rectangle || AnnotationTool.ellipse => widget.fillColor,
+      _ => null,
+    };
+    _draft = _EditorAnnotation(
+      id: _newUuidV4(),
+      tool: widget.activeTool,
+      geometry: Rect.fromPoints(point, point),
+      points: widget.activeTool == AnnotationTool.freehand ? [point] : null,
+      color: widget.activeColor,
+      strokeWidth: widget.strokeWidth,
+      fillColor: fillColor,
+      fontSize: widget.fontSize,
+      opacity: widget.opacity,
+      text: switch (widget.activeTool) {
+        AnnotationTool.text ||
+        AnnotationTool.watermark => widget.annotationText,
+        AnnotationTool.imageOverlay => 'image:${widget.imageAssetPath}',
+        _ => '',
+      },
+      zOrder: _annotations.length,
+    );
+    setState(() {});
+  }
+
+  void _onPanUpdate(Offset local, Size displaySize) {
+    if (!_ready || _gestureStart == null) return;
+    final point = _toDocument(local, displaySize);
+    if (_interaction == _CanvasInteraction.drawing) {
+      final draft = _draft;
+      if (draft == null) return;
+      draft.geometry = Rect.fromPoints(_gestureStart!, point);
+      if (draft.tool == AnnotationTool.line ||
+          draft.tool == AnnotationTool.arrow) {
+        draft.points = [_gestureStart!, point];
+      } else if (draft.tool == AnnotationTool.freehand) {
+        final points = draft.points ??= <Offset>[];
+        if (points.isEmpty || (points.last - point).distance >= 2) {
+          points.add(point);
+          draft.geometry = _boundsForPoints(points);
+        }
+      }
+      setState(() {});
+      return;
+    }
+    final original = _gestureOriginal;
+    if (original == null) return;
+    final selected = _findById(original.id);
+    if (selected == null) return;
+    if (_interaction == _CanvasInteraction.resizing) {
+      selected.geometry = Rect.fromLTRB(
+        original.geometry.left,
+        original.geometry.top,
+        math.max(original.geometry.left + 2, point.dx).toDouble(),
+        math.max(original.geometry.top + 2, point.dy).toDouble(),
+      );
+    } else if (_interaction == _CanvasInteraction.dragging) {
+      final delta = point - _gestureStart!;
+      selected.geometry = original.geometry.shift(delta);
+      if (selected.points != null && original.points != null) {
+        selected.points = [for (final item in original.points!) item + delta];
+      }
+    }
+    setState(() {});
+  }
+
+  void _onPanEnd() {
+    if (_interaction == _CanvasInteraction.drawing && _draft != null) {
+      final draft = _draft!;
+      final minimum = draft.tool == AnnotationTool.freehand
+          ? (draft.points?.length ?? 0) >= 2
+          : draft.geometry.width >= 3 || draft.geometry.height >= 3;
+      if (minimum) {
+        if (draft.geometry.width < 3 || draft.geometry.height < 3) {
+          draft.geometry = _minimumRect(draft.geometry);
+        }
+        _annotations = [..._annotations, draft];
+        _selectedId = draft.id;
+      }
+    }
+    if (_gestureBefore != null &&
+        _snapshotJson(_gestureBefore!) != _snapshotJson(_annotations)) {
+      _undoStack = [..._undoStack, _gestureBefore!];
+      _redoStack = [];
+    }
+    _interaction = _CanvasInteraction.none;
+    _draft = null;
+    _gestureStart = null;
+    _gestureBefore = null;
+    _gestureOriginal = null;
+    setState(() {});
+    final selected = _selectedId == null ? null : _findById(_selectedId!);
+    widget.onSelectionChanged(selected?.copy());
+  }
+
+  Offset _toDocument(Offset local, Size displaySize) {
+    final descriptor = _descriptor!;
+    final x = (local.dx / displaySize.width * descriptor.canvasWidth)
+        .clamp(0, descriptor.canvasWidth.toDouble())
+        .toDouble();
+    final y = (local.dy / displaySize.height * descriptor.canvasHeight)
+        .clamp(0, descriptor.canvasHeight.toDouble())
+        .toDouble();
+    return Offset(x, y);
+  }
+
+  _EditorAnnotation? _findById(String id) {
+    for (final annotation in _annotations) {
+      if (annotation.id == id) return annotation;
+    }
+    return null;
+  }
+
+  _EditorAnnotation? _hitTest(Offset point) {
+    for (final annotation in _annotations.reversed) {
+      if (annotation.geometry.inflate(14).contains(point)) return annotation;
+    }
+    return null;
+  }
+
+  bool _near(Offset left, Offset right) => (left - right).distance <= 18;
+
+  List<_EditorAnnotation> _cloneList(List<_EditorAnnotation> source) => [
+    for (final annotation in source) annotation.copy(),
+  ];
+
+  String _snapshotJson(List<_EditorAnnotation> source) =>
+      jsonEncode([for (final annotation in source) annotation.toJson()]);
+
+  Future<List<_EditorAnnotation>> _readExistingAnnotations(
+    String projectPath,
+  ) async {
+    try {
+      final file = File('$projectPath/project.json');
+      if (!await file.exists()) return [];
+      final decoded = jsonDecode(await file.readAsString());
+      final raw = decoded is Map ? decoded['annotations'] : null;
+      if (raw is! List) return [];
+      return [
+        for (final value in raw)
+          if (value is Map)
+            if (_EditorAnnotation.fromJson(value)
+                case final _EditorAnnotation annotation)
+              annotation,
+      ];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_ready) {
+      return ColoredBox(
+        color: Theme.of(context).colorScheme.surfaceContainerLowest,
+        child: Center(
+          child: _error == null
+              ? StatusBanner(
+                  title: widget.project == null
+                      ? 'Create a project before annotating'
+                      : 'Annotation canvas unavailable',
+                  message: widget.project == null
+                      ? 'Review and create the project before editing bounded annotation geometry.'
+                      : widget.engine.availabilityMessage,
+                  icon: Icons.edit_off_outlined,
+                )
+              : StatusBanner(
+                  title: 'Annotation canvas unavailable',
+                  message: _error!,
+                  icon: Icons.error_outline,
+                  isError: true,
+                ),
+        ),
+      );
+    }
+    final descriptor = _descriptor!;
+    return ColoredBox(
+      color: Theme.of(context).colorScheme.surfaceContainerLowest,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final available = Size(
+            math.max(1, constraints.maxWidth - 48).toDouble(),
+            math.max(1, constraints.maxHeight - 48).toDouble(),
+          );
+          final double scale = math
+              .min(
+                available.width / descriptor.canvasWidth.toDouble().max(1),
+                available.height / descriptor.canvasHeight.toDouble().max(1),
+              )
+              .toDouble();
+          final displaySize = Size(
+            (descriptor.canvasWidth * scale).toDouble(),
+            (descriptor.canvasHeight * scale).toDouble(),
+          );
+          return Center(
+            child: GestureDetector(
+              key: const Key('annotation-canvas'),
+              behavior: HitTestBehavior.opaque,
+              onPanStart: (details) =>
+                  _onPanStart(details.localPosition, displaySize),
+              onPanUpdate: (details) =>
+                  _onPanUpdate(details.localPosition, displaySize),
+              onPanEnd: (_) => _onPanEnd(),
+              child: SizedBox(
+                width: displaySize.width,
+                height: displaySize.height,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    if (_previewPath case final String previewPath)
+                      Image.file(
+                        File(previewPath),
+                        fit: BoxFit.fill,
+                        errorBuilder: (context, error, stackTrace) =>
+                            const ColoredBox(
+                              color: Colors.black12,
+                              child: Center(
+                                child: Text('Preview image unavailable'),
+                              ),
+                            ),
+                      )
+                    else
+                      ColoredBox(
+                        color: Colors.black12,
+                        child: Center(
+                          child: _previewError == null
+                              ? const CircularProgressIndicator()
+                              : Padding(
+                                  padding: const EdgeInsets.all(24),
+                                  child: Text(
+                                    _previewError!,
+                                    textAlign: TextAlign.center,
+                                  ),
+                                ),
+                        ),
+                      ),
+                    CustomPaint(
+                      painter: _AnnotationPainter(
+                        annotations: [
+                          ..._annotations,
+                          if (_draft case final _EditorAnnotation draft) draft,
+                        ],
+                        selectedId: _selectedId,
+                        canvasWidth: descriptor.canvasWidth.toDouble(),
+                        canvasHeight: descriptor.canvasHeight.toDouble(),
+                      ),
+                    ),
+                    if (_interaction == _CanvasInteraction.none &&
+                        _selectedId != null)
+                      const IgnorePointer(child: SizedBox.shrink()),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _AnnotationProperties extends StatelessWidget {
+  final AnnotationTool activeTool;
+  final bool enabled;
+  final bool isSelection;
+  final String? selectionId;
+  final double strokeWidth;
+  final double opacity;
+  final double fontSize;
+  final bool fillEnabled;
+  final Color fillColor;
+  final String text;
+  final String? imageAssetPath;
+  final bool pickingImage;
+  final ValueChanged<double> onStrokeWidthChanged;
+  final ValueChanged<double> onOpacityChanged;
+  final ValueChanged<double> onFontSizeChanged;
+  final ValueChanged<bool> onFillEnabledChanged;
+  final ValueChanged<Color> onFillColorChanged;
+  final ValueChanged<String> onTextChanged;
+  final Future<void> Function() onChooseImage;
+
+  const _AnnotationProperties({
+    required this.activeTool,
+    required this.enabled,
+    required this.isSelection,
+    required this.selectionId,
+    required this.strokeWidth,
+    required this.opacity,
+    required this.fontSize,
+    required this.fillEnabled,
+    required this.fillColor,
+    required this.text,
+    required this.imageAssetPath,
+    required this.pickingImage,
+    required this.onStrokeWidthChanged,
+    required this.onOpacityChanged,
+    required this.onFontSizeChanged,
+    required this.onFillEnabledChanged,
+    required this.onFillColorChanged,
+    required this.onTextChanged,
+    required this.onChooseImage,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Text('Properties', style: Theme.of(context).textTheme.titleMedium),
+        const SizedBox(height: 12),
+        Text('${isSelection ? 'Selected' : 'Tool'}: ${_toolLabel(activeTool)}'),
+        if (_supportsText(activeTool)) ...[
+          const SizedBox(height: 16),
+          TextFormField(
+            key: ValueKey(
+              'annotation-text-${selectionId ?? 'default-${activeTool.name}'}',
+            ),
+            initialValue: text,
+            enabled: enabled,
+            maxLength: 512,
+            minLines: 1,
+            maxLines: activeTool == AnnotationTool.watermark ? 2 : 4,
+            decoration: InputDecoration(
+              labelText: activeTool == AnnotationTool.watermark
+                  ? 'Watermark text'
+                  : 'Text content',
+              hintText: 'Enter the words to render',
+            ),
+            onChanged: onTextChanged,
+          ),
+          Text('Font size: ${fontSize.round()} px'),
+          Slider(
+            key: const Key('annotation-font-size'),
+            value: fontSize.clamp(8, 144).toDouble(),
+            min: 8,
+            max: 144,
+            divisions: 136,
+            label: '${fontSize.round()} pixels',
+            onChanged: enabled ? onFontSizeChanged : null,
+          ),
+        ],
+        if (activeTool == AnnotationTool.imageOverlay) ...[
+          const SizedBox(height: 16),
+          Text(
+            imageAssetPath == null
+                ? 'No overlay image selected.'
+                : 'Project asset: $imageAssetPath',
+            key: const Key('annotation-image-asset-path'),
+          ),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            key: const Key('annotation-image-picker'),
+            onPressed: enabled && !pickingImage ? onChooseImage : null,
+            icon: pickingImage
+                ? const SizedBox.square(
+                    dimension: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.add_photo_alternate_outlined),
+            label: Text(
+              imageAssetPath == null ? 'Choose image' : 'Replace image',
+            ),
+          ),
+        ],
+        if (_supportsFill(activeTool)) ...[
+          const SizedBox(height: 8),
+          SwitchListTile(
+            key: const Key('annotation-fill-enabled'),
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Fill shape'),
+            subtitle: const Text('Uses the selected fill color.'),
+            value: fillEnabled,
+            onChanged: enabled ? onFillEnabledChanged : null,
+          ),
+          Wrap(
+            spacing: 4,
+            children: [
+              for (final option in const [
+                (Colors.red, 'Red'),
+                (Colors.blue, 'Blue'),
+                (Colors.green, 'Green'),
+                (Colors.orange, 'Orange'),
+                (Colors.black, 'Black'),
+                (Colors.white, 'White'),
+              ])
+                _ColorButton(
+                  color: option.$1,
+                  label: '${option.$2} fill',
+                  selected: fillEnabled && fillColor == option.$1,
+                  enabled: enabled,
+                  onPressed: () => onFillColorChanged(option.$1),
+                ),
+            ],
+          ),
+        ],
+        if (_supportsStroke(activeTool)) ...[
+          const SizedBox(height: 8),
+          Text('Stroke width: ${strokeWidth.round()} px'),
+          Slider(
+            key: const Key('annotation-stroke-width'),
+            value: strokeWidth.clamp(1, 64).toDouble(),
+            min: 1,
+            max: 64,
+            divisions: 63,
+            label: '${strokeWidth.round()} pixels',
+            onChanged: enabled ? onStrokeWidthChanged : null,
+          ),
+        ],
+        const SizedBox(height: 8),
+        Text('Opacity: ${(opacity * 100).round()}%'),
+        Slider(
+          key: const Key('annotation-opacity'),
+          value: opacity.clamp(0.05, 1).toDouble(),
+          min: 0.05,
+          max: 1,
+          divisions: 19,
+          label: '${(opacity * 100).round()} percent',
+          onChanged: enabled ? onOpacityChanged : null,
+        ),
+        Text(
+          enabled
+              ? 'Drag on the bounded preview to create. Select an annotation to drag it or pull its corner handle to resize.'
+              : 'Load a created project to edit annotation geometry.',
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          'Geometry is stored in document pixels and rendered authoritatively by Rust.',
+        ),
+      ],
+    );
+  }
+}
+
+class _CompactAnnotationProperties extends StatelessWidget {
+  final bool enabled;
+  final Widget child;
+
+  const _CompactAnnotationProperties({
+    required this.enabled,
+    required this.child,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Theme.of(context).colorScheme.surfaceContainerLow,
+      child: ExpansionTile(
+        key: const Key('annotation-properties-toggle'),
+        enabled: enabled,
+        leading: const Icon(Icons.tune),
+        title: const Text('Annotation properties'),
+        children: [SizedBox(height: 320, child: child)],
+      ),
+    );
+  }
+}
+
+class _AnnotationPainter extends CustomPainter {
+  final List<_EditorAnnotation> annotations;
+  final String? selectedId;
+  final double canvasWidth;
+  final double canvasHeight;
+
+  _AnnotationPainter({
+    required this.annotations,
+    required this.selectedId,
+    required this.canvasWidth,
+    required this.canvasHeight,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final sx = size.width / canvasWidth.max(1);
+    final sy = size.height / canvasHeight.max(1);
+    canvas.save();
+    canvas.scale(sx, sy);
+    for (final annotation in annotations) {
+      _paintAnnotation(canvas, annotation);
+      if (annotation.id == selectedId) _paintSelection(canvas, annotation);
+    }
+    canvas.restore();
+  }
+
+  void _paintAnnotation(Canvas canvas, _EditorAnnotation annotation) {
+    final color = annotation.color.withAlpha(
+      (annotation.opacity.clamp(0, 1) * 255).round(),
+    );
+    final stroke = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = annotation.strokeWidth
+      ..strokeCap = StrokeCap.round;
+    final fillColor = annotation.fillColor ?? annotation.color;
+    final fill = Paint()
+      ..color = fillColor.withAlpha(
+        (annotation.opacity.clamp(0, 1) *
+                (annotation.tool == AnnotationTool.highlight ? 0.35 : 0.18) *
+                255)
+            .round(),
+      )
+      ..style = PaintingStyle.fill;
+    final rect = annotation.geometry;
+    switch (annotation.tool) {
+      case AnnotationTool.rectangle:
+      case AnnotationTool.ellipse:
+        if (annotation.tool == AnnotationTool.rectangle) {
+          if (annotation.fillColor != null) canvas.drawRect(rect, fill);
+          canvas.drawRect(rect, stroke);
+        } else {
+          if (annotation.fillColor != null) canvas.drawOval(rect, fill);
+          canvas.drawOval(rect, stroke);
+        }
+      case AnnotationTool.line:
+      case AnnotationTool.arrow:
+      case AnnotationTool.freehand:
+        final points = annotation.points ?? [];
+        if (points.length < 2) break;
+        final path = Path()..moveTo(points.first.dx, points.first.dy);
+        for (final point in points.skip(1)) {
+          path.lineTo(point.dx, point.dy);
+        }
+        canvas.drawPath(path, stroke);
+        if (annotation.tool == AnnotationTool.arrow) {
+          _paintArrowHead(canvas, points, stroke);
+        }
+      case AnnotationTool.text:
+        _paintText(canvas, annotation, color);
+      case AnnotationTool.highlight:
+        canvas.drawRect(rect, fill);
+      case AnnotationTool.blur:
+      case AnnotationTool.pixelate:
+        canvas.drawRect(rect, fill);
+        canvas.drawRect(rect, stroke);
+      case AnnotationTool.solidRedaction:
+        canvas.drawRect(
+          rect,
+          Paint()
+            ..color = color
+            ..style = PaintingStyle.fill,
+        );
+      case AnnotationTool.imageOverlay:
+        canvas.drawRect(rect, fill);
+        canvas.drawRect(rect, stroke);
+        _paintText(canvas, annotation.copy(text: 'Image overlay'), color);
+      case AnnotationTool.watermark:
+        _paintText(canvas, annotation, color);
+      case AnnotationTool.none:
+        break;
+    }
+  }
+
+  void _paintText(Canvas canvas, _EditorAnnotation annotation, Color color) {
+    if (annotation.text.isEmpty) return;
+    final painter = TextPainter(
+      text: TextSpan(
+        text: annotation.text,
+        style: TextStyle(color: color, fontSize: annotation.fontSize),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout(maxWidth: annotation.geometry.width.max(1));
+    painter.paint(canvas, annotation.geometry.topLeft);
+  }
+
+  void _paintArrowHead(Canvas canvas, List<Offset> points, Paint paint) {
+    final end = points.last;
+    final previous = points[points.length - 2];
+    final angle = math.atan2(end.dy - previous.dy, end.dx - previous.dx);
+    const size = 18.0;
+    final left = Offset(
+      end.dx - size * math.cos(angle - 0.55),
+      end.dy - size * math.sin(angle - 0.55),
+    );
+    final right = Offset(
+      end.dx - size * math.cos(angle + 0.55),
+      end.dy - size * math.sin(angle + 0.55),
+    );
+    final path = Path()
+      ..moveTo(end.dx, end.dy)
+      ..lineTo(left.dx, left.dy)
+      ..moveTo(end.dx, end.dy)
+      ..lineTo(right.dx, right.dy);
+    canvas.drawPath(path, paint);
+  }
+
+  void _paintSelection(Canvas canvas, _EditorAnnotation annotation) {
+    final border = Paint()
+      ..color = Colors.lightBlueAccent
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2;
+    canvas.drawRect(annotation.geometry.inflate(4), border);
+    final handle = Paint()
+      ..color = Colors.white
+      ..style = PaintingStyle.fill;
+    final handleBorder = Paint()
+      ..color = Colors.lightBlueAccent
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2;
+    canvas.drawCircle(annotation.geometry.bottomRight, 7, handle);
+    canvas.drawCircle(annotation.geometry.bottomRight, 7, handleBorder);
+  }
+
+  @override
+  bool shouldRepaint(covariant _AnnotationPainter oldDelegate) => true;
+}
+
+class _EditorAnnotation {
+  String id;
+  AnnotationTool tool;
+  Rect geometry;
+  List<Offset>? points;
+  Color color;
+  Color? fillColor;
+  double strokeWidth;
+  double fontSize;
+  double opacity;
+  String text;
+  int zOrder;
+  bool visible;
+
+  _EditorAnnotation({
+    required this.id,
+    required this.tool,
+    required this.geometry,
+    required this.points,
+    required this.color,
+    required this.fillColor,
+    required this.strokeWidth,
+    required this.fontSize,
+    required this.text,
+    required this.zOrder,
+    this.opacity = 1,
+    this.visible = true,
+  });
+
+  _EditorAnnotation copy({String? text}) => _EditorAnnotation(
+    id: id,
+    tool: tool,
+    geometry: geometry,
+    points: points == null ? null : [...points!],
+    color: color,
+    fillColor: fillColor,
+    strokeWidth: strokeWidth,
+    fontSize: fontSize,
+    opacity: opacity,
+    text: text ?? this.text,
+    zOrder: zOrder,
+    visible: visible,
+  );
+
+  static _EditorAnnotation? fromJson(Map<dynamic, dynamic> raw) {
+    final id = raw['id'];
+    final type = raw['annotationType'];
+    final geometry = raw['geometry'];
+    final style = raw['style'];
+    if (id is! String || type is! String || geometry is! Map || style is! Map) {
+      return null;
+    }
+    final x = _number(geometry['x']);
+    final y = _number(geometry['y']);
+    final width = _number(geometry['width']);
+    final height = _number(geometry['height']);
+    if (x == null || y == null || width == null || height == null) return null;
+    final points = <Offset>[];
+    if (geometry['points'] is List) {
+      for (final value in geometry['points'] as List) {
+        if (value is List && value.length >= 2) {
+          final pointX = _number(value[0]);
+          final pointY = _number(value[1]);
+          if (pointX != null && pointY != null) {
+            points.add(Offset(pointX, pointY));
+          }
+        }
+      }
+    }
+    final tool = _toolFromAnnotationType(type);
+    return _EditorAnnotation(
+      id: id,
+      tool: tool,
+      geometry: Rect.fromLTWH(x, y, width.max(1), height.max(1)),
+      points: points.isEmpty ? null : points,
+      color: _parseHexColor(style['color']),
+      fillColor: style['fillColor'] is String
+          ? _parseHexColor(style['fillColor'])
+          : null,
+      strokeWidth: _number(style['strokeWidth'])?.clamp(1, 64).toDouble() ?? 4,
+      fontSize: _number(style['fontSize'])?.clamp(1, 4096).toDouble() ?? 24,
+      opacity: _number(style['opacity'])?.clamp(0, 1).toDouble() ?? 1,
+      text: raw['text'] is String ? raw['text'] as String : '',
+      zOrder: raw['zOrder'] is num ? (raw['zOrder'] as num).toInt() : 0,
+      visible: raw['visible'] is bool ? raw['visible'] as bool : true,
+    );
+  }
+
+  Map<String, Object?> toJson() => {
+    'id': id,
+    'annotationType': _annotationType(tool),
+    'geometry': {
+      'x': geometry.left,
+      'y': geometry.top,
+      'width': geometry.width,
+      'height': geometry.height,
+      'points': points == null
+          ? null
+          : [
+              for (final point in points!) [point.dx, point.dy],
+            ],
+      'rotation': 0,
+    },
+    'style': {
+      'color': _colorHex(color),
+      'strokeWidth': strokeWidth,
+      'fillColor': fillColor == null ? null : _colorHex(fillColor!),
+      'fontSize':
+          tool == AnnotationTool.text || tool == AnnotationTool.watermark
+          ? fontSize
+          : null,
+      'opacity': opacity,
+    },
+    'text': text.isEmpty ? null : text,
+    'zOrder': zOrder,
+    'visible': visible,
+  };
+}
+
+double? _number(Object? value) => value is num ? value.toDouble() : null;
+
+Color _parseHexColor(Object? value) {
+  if (value is! String) return Colors.red;
+  final source = value.replaceFirst('#', '');
+  try {
+    final normalized = source.length == 6 ? source : 'ff0000';
+    return Color(0xff000000 | int.parse(normalized, radix: 16));
+  } catch (_) {
+    return Colors.red;
+  }
+}
+
+AnnotationTool _toolFromAnnotationType(String value) => switch (value) {
+  'text' => AnnotationTool.text,
+  'line' => AnnotationTool.line,
+  'arrow' => AnnotationTool.arrow,
+  'rectangle' => AnnotationTool.rectangle,
+  'ellipse' => AnnotationTool.ellipse,
+  'freehandPath' => AnnotationTool.freehand,
+  'highlight' => AnnotationTool.highlight,
+  'blurRegion' => AnnotationTool.blur,
+  'pixelateRegion' => AnnotationTool.pixelate,
+  'solidRedaction' => AnnotationTool.solidRedaction,
+  'imageOverlay' => AnnotationTool.imageOverlay,
+  'watermark' => AnnotationTool.watermark,
+  _ => AnnotationTool.rectangle,
+};
+
+Future<String> _copyAnnotationAsset(
+  String projectPath,
+  PlatformAsset asset,
+) async {
+  final extension = _annotationImageExtension(asset);
+  if (extension == null) {
+    throw FileSystemException(
+      'Image overlays support PNG and JPEG project assets.',
+      asset.localPath,
+    );
+  }
+  final source = File(asset.localPath);
+  if (!await source.exists()) {
+    throw FileSystemException(
+      'The selected image is no longer available.',
+      asset.localPath,
+    );
+  }
+
+  final root = Directory(projectPath);
+  if (!await root.exists()) {
+    throw FileSystemException(
+      'The project directory is unavailable.',
+      projectPath,
+    );
+  }
+  final canonicalRoot = await root.resolveSymbolicLinks();
+  final assetsDirectory = Directory.fromUri(
+    Directory(canonicalRoot).uri.resolve('annotations/assets/'),
+  );
+  await assetsDirectory.create(recursive: true);
+  final canonicalAssets = await assetsDirectory.resolveSymbolicLinks();
+  if (!_pathIsWithin(canonicalRoot, canonicalAssets)) {
+    throw FileSystemException(
+      'The annotation asset directory escapes the project.',
+      canonicalAssets,
+    );
+  }
+
+  late File destination;
+  late String fileName;
+  do {
+    fileName = '${_newUuidV4()}.$extension';
+    destination = File.fromUri(
+      Directory(canonicalAssets).uri.resolve(fileName),
+    );
+  } while (await destination.exists());
+  final copied = await source.copy(destination.path);
+  final canonicalCopy = await copied.resolveSymbolicLinks();
+  if (!_pathIsWithin(canonicalRoot, canonicalCopy)) {
+    try {
+      await copied.delete();
+    } catch (_) {
+      // Best-effort cleanup after rejecting an unsafe destination.
+    }
+    throw FileSystemException(
+      'The copied annotation asset escapes the project.',
+      canonicalCopy,
+    );
+  }
+  return 'annotations/assets/$fileName';
+}
+
+Future<void> _deleteManagedAnnotationAsset(
+  String projectPath,
+  String relativePath,
+) async {
+  final segments = relativePath.replaceAll('\\', '/').split('/');
+  if (segments.length != 3 ||
+      segments[0] != 'annotations' ||
+      segments[1] != 'assets' ||
+      segments[2].isEmpty ||
+      segments.any((segment) => segment == '.' || segment == '..')) {
+    return;
+  }
+  try {
+    final canonicalRoot = await Directory(projectPath).resolveSymbolicLinks();
+    final candidate = File.fromUri(
+      Directory(canonicalRoot).uri.resolve(relativePath),
+    );
+    if (!await candidate.exists()) return;
+    final canonicalCandidate = await candidate.resolveSymbolicLinks();
+    if (!_pathIsWithin(canonicalRoot, canonicalCandidate)) return;
+    await candidate.delete();
+  } catch (_) {
+    // Orphan cleanup is best effort and must never turn a successful project
+    // save into an apparent annotation failure.
+  }
+}
+
+String? _annotationImageExtension(PlatformAsset asset) {
+  for (final candidate in [asset.displayName, asset.localPath]) {
+    final normalized = candidate.toLowerCase().replaceAll('\\', '/');
+    if (normalized.endsWith('.png')) return 'png';
+    if (normalized.endsWith('.jpeg')) return 'jpeg';
+    if (normalized.endsWith('.jpg')) return 'jpg';
+  }
+  return switch (asset.mimeType?.toLowerCase()) {
+    'image/png' => 'png',
+    'image/jpeg' || 'image/jpg' => 'jpg',
+    _ => null,
+  };
+}
+
+bool _pathIsWithin(String root, String candidate) {
+  final rootUri = Directory(root).uri.normalizePath().toString();
+  final candidateUri = File(candidate).uri.normalizePath().toString();
+  return candidateUri.startsWith(rootUri);
+}
+
+String? _imagePathFromAnnotationText(String value) {
+  if (!value.startsWith('image:')) return null;
+  final path = value.substring('image:'.length);
+  return path.isEmpty ? null : path;
+}
+
+bool _supportsText(AnnotationTool tool) =>
+    tool == AnnotationTool.text || tool == AnnotationTool.watermark;
+
+bool _supportsFill(AnnotationTool tool) =>
+    tool == AnnotationTool.rectangle || tool == AnnotationTool.ellipse;
+
+bool _supportsStroke(AnnotationTool tool) => switch (tool) {
+  AnnotationTool.line ||
+  AnnotationTool.arrow ||
+  AnnotationTool.rectangle ||
+  AnnotationTool.ellipse ||
+  AnnotationTool.freehand => true,
+  _ => false,
+};
+
+Rect _boundsForPoints(List<Offset> points) {
+  var left = points.first.dx;
+  var right = left;
+  var top = points.first.dy;
+  var bottom = top;
+  for (final point in points.skip(1)) {
+    left = math.min(left, point.dx).toDouble();
+    right = math.max(right, point.dx).toDouble();
+    top = math.min(top, point.dy).toDouble();
+    bottom = math.max(bottom, point.dy).toDouble();
+  }
+  return Rect.fromLTRB(left, top, right, bottom);
+}
+
+Rect _minimumRect(Rect value) {
+  final width = value.width.max(120);
+  final height = value.height.max(60);
+  return Rect.fromLTWH(value.left, value.top, width, height);
+}
+
+String _newUuidV4() {
+  final random = math.Random();
+  final bytes = List<int>.generate(16, (_) => random.nextInt(256));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  final hex = bytes
+      .map((value) => value.toRadixString(16).padLeft(2, '0'))
+      .join();
+  return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}';
+}
+
+String _colorHex(Color color) {
+  final argb = color.toARGB32();
+  final red = (argb >> 16) & 0xff;
+  final green = (argb >> 8) & 0xff;
+  final blue = argb & 0xff;
+  return '#${red.toRadixString(16).padLeft(2, '0')}'
+      '${green.toRadixString(16).padLeft(2, '0')}'
+      '${blue.toRadixString(16).padLeft(2, '0')}';
+}
+
+String _annotationType(AnnotationTool tool) => switch (tool) {
+  AnnotationTool.text => 'text',
+  AnnotationTool.line => 'line',
+  AnnotationTool.arrow => 'arrow',
+  AnnotationTool.rectangle => 'rectangle',
+  AnnotationTool.ellipse => 'ellipse',
+  AnnotationTool.freehand => 'freehandPath',
+  AnnotationTool.highlight => 'highlight',
+  AnnotationTool.blur => 'blurRegion',
+  AnnotationTool.pixelate => 'pixelateRegion',
+  AnnotationTool.solidRedaction => 'solidRedaction',
+  AnnotationTool.imageOverlay => 'imageOverlay',
+  AnnotationTool.watermark => 'watermark',
+  AnnotationTool.none => 'rectangle',
+};
+
+String _toolLabel(AnnotationTool tool) => switch (tool) {
+  AnnotationTool.none => 'Select',
+  AnnotationTool.text => 'Text',
+  AnnotationTool.line => 'Line',
+  AnnotationTool.arrow => 'Arrow',
+  AnnotationTool.rectangle => 'Rectangle',
+  AnnotationTool.ellipse => 'Ellipse',
+  AnnotationTool.freehand => 'Freehand',
+  AnnotationTool.highlight => 'Highlight',
+  AnnotationTool.blur => 'Blur',
+  AnnotationTool.pixelate => 'Pixelate',
+  AnnotationTool.solidRedaction => 'Redact',
+  AnnotationTool.imageOverlay => 'Image',
+  AnnotationTool.watermark => 'Watermark',
+};
+
+IconData _toolIcon(AnnotationTool tool) => switch (tool) {
+  AnnotationTool.none => Icons.near_me_outlined,
+  AnnotationTool.text => Icons.text_fields,
+  AnnotationTool.line => Icons.horizontal_rule,
+  AnnotationTool.arrow => Icons.arrow_right_alt,
+  AnnotationTool.rectangle => Icons.crop_square,
+  AnnotationTool.ellipse => Icons.circle_outlined,
+  AnnotationTool.freehand => Icons.gesture,
+  AnnotationTool.highlight => Icons.highlight,
+  AnnotationTool.blur => Icons.blur_on,
+  AnnotationTool.pixelate => Icons.grid_view,
+  AnnotationTool.solidRedaction => Icons.block,
+  AnnotationTool.imageOverlay => Icons.add_photo_alternate_outlined,
+  AnnotationTool.watermark => Icons.branding_watermark_outlined,
+};
+
+extension on double {
+  double max(double other) => this > other ? this : other;
+}

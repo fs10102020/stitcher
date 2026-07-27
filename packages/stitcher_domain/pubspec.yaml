@@ -1,0 +1,7 @@
+name: stitcher_domain
+description: Domain types and models for the stitcher app
+version: 0.1.0
+publish_to: 'none'
+
+environment:
+  sdk: ^3.7.0

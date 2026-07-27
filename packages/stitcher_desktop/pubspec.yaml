@@ -1,0 +1,26 @@
+name: stitcher_desktop
+description: Desktop platform adapter for stitcher (Linux + Windows)
+version: 0.1.0
+publish_to: 'none'
+
+environment:
+  sdk: ">=3.10.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  drift_flutter: ^0.3.1
+  stitcher_platform_api:
+    path: ../stitcher_platform_api
+  cross_file: ^0.3.4+2
+  file_picker: ^8.1.7
+  path: ^1.9.1
+  path_provider: ^2.1.6
+  share_plus: ^10.1.4
+  super_clipboard: ^0.9.1
+  uuid: ^4.6.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0

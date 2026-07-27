@@ -1,0 +1,25 @@
+[package]
+name = "stitch_cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "stitch-cli"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+anyhow.workspace = true
+chrono.workspace = true
+stitch_core = { path = "../stitch_core" }
+stitch_formats = { path = "../stitch_formats" }
+stitch_render = { path = "../stitch_render" }
+image.workspace = true
+uuid.workspace = true
+tempfile.workspace = true
+sha2.workspace = true

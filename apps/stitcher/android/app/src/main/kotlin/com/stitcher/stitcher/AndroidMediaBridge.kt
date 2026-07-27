@@ -1,0 +1,966 @@
+package com.stitcher.stitcher
+
+import android.Manifest
+import android.app.Activity
+import android.content.ClipData
+import android.content.ContentResolver
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.database.ContentObserver
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodCall
+import io.flutter.plugin.common.MethodChannel
+import java.io.File
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal class HostBridgeException(
+    val code: String,
+    override val message: String,
+    val details: Map<String, Any?> = emptyMap(),
+    cause: Throwable? = null,
+) : RuntimeException(message, cause)
+
+/**
+ * Foreground-only Android host integration. Full-resolution image bytes stay in
+ * files and are never serialized over the Flutter channel.
+ */
+internal class AndroidMediaBridge(private val activity: MainActivity) {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val ioExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val normalizer = MediaAssetNormalizer(activity.applicationContext)
+    private val mediaStore = AndroidMediaStore(activity.applicationContext)
+    private val videoFrameExtractor = VideoFrameExtractor(activity.applicationContext)
+    private val preferences =
+        activity.getSharedPreferences("android_media_bridge", Activity.MODE_PRIVATE)
+    private val pendingSharedAssets = loadPendingSharedAssets()
+    private val inFlightSharedIntents = ConcurrentHashMap.newKeySet<String>()
+
+    private var channel: MethodChannel? = null
+    private var isForeground = false
+    private var observerRegistered = false
+    private var pendingPermissionResult: MethodChannel.Result? = null
+    private var pendingDeletion: PendingDeletion? = null
+    private var disposed = false
+
+    private val mediaObserver =
+        object : ContentObserver(mainHandler) {
+            override fun onChange(selfChange: Boolean, uri: Uri?) {
+                scheduleMediaStoreChanged()
+            }
+        }
+    private val mediaChangeNotification =
+        Runnable {
+            if (isForeground && !disposed) {
+                emitHostEvent(
+                    "mediaStoreChanged",
+                    mapOf(
+                        "observedAtEpochMillis" to System.currentTimeMillis(),
+                        "foregroundOnly" to true,
+                    ),
+                )
+            }
+        }
+
+    fun attach(flutterEngine: FlutterEngine) {
+        channel =
+            MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL_NAME).also {
+                it.setMethodCallHandler(::onMethodCall)
+            }
+        ioExecutor.execute {
+            val pendingPaths = synchronized(pendingSharedAssets) {
+                pendingSharedAssets.mapNotNull { it["localPath"] as? String }.toSet()
+            }
+            CacheRetention.pruneExpiredFiles(
+                File(activity.cacheDir, "normalized"),
+                NORMALIZED_CACHE_TTL_MILLIS,
+                protectedPaths = pendingPaths,
+            )
+            CacheRetention.pruneExpiredFiles(
+                File(activity.cacheDir, "shared-outbound"),
+                OUTBOUND_CACHE_TTL_MILLIS,
+            )
+        }
+    }
+
+    fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null || intent.getBooleanExtra(EXTRA_ALREADY_HANDLED, false)) return
+        if (intent.action !in setOf(Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE)) return
+        val boundedUris = boundSharedUris(extractSharedUris(intent), MAX_SHARED_IMAGES)
+        val uris = boundedUris.accepted
+        val overflowCount = boundedUris.overflowCount
+        if (uris.isEmpty()) return
+
+        // URI grants can be short-lived, so stream them into app cache now.
+        // In-flight dedupe is process-local: mutating the launch Intent before
+        // durable commit would make an OS-restored Intent look consumed after
+        // a process death. The persisted handled marker is set only on success.
+        val intakeKey = "${intent.action}\u0000${uris.joinToString("\u0000")}"
+        if (!inFlightSharedIntents.add(intakeKey)) return
+        try {
+            ioExecutor.execute {
+                val accepted = mutableListOf<Map<String, Any?>>()
+                var rejectedCount = overflowCount
+                try {
+                    for (uri in uris) {
+                        try {
+                            accepted += normalizer.normalize(uri, "shared-intake")
+                        } catch (_: Throwable) {
+                            rejectedCount += 1
+                        }
+                    }
+                    val supersededPaths = mutableListOf<String>()
+                    synchronized(pendingSharedAssets) {
+                        // Persist a candidate snapshot before publishing it to
+                        // memory or deleting superseded files. A failed commit
+                        // therefore leaves the last durable queue untouched.
+                        val candidate = pendingSharedAssets.toMutableList()
+                        for (asset in accepted) {
+                            val id = asset["id"]
+                            val newPath = asset["localPath"] as? String
+                            supersededPaths +=
+                                candidate
+                                    .filter { it["id"] == id }
+                                    .mapNotNull { it["localPath"] as? String }
+                                    .filter { it != newPath }
+                            candidate.removeAll { it["id"] == id }
+                            candidate += asset
+                        }
+                        persistPendingSharedAssetsLocked(candidate)
+                        pendingSharedAssets.clear()
+                        pendingSharedAssets.addAll(candidate)
+                    }
+                    supersededPaths.forEach { deleteNormalizedAsset(it) }
+                    mainHandler.post {
+                        intent.putExtra(EXTRA_ALREADY_HANDLED, true)
+                        emitHostEvent(
+                            "sharedImagesAvailable",
+                            mapOf(
+                                "acceptedCount" to accepted.size,
+                                "rejectedCount" to rejectedCount,
+                                "overflowCount" to overflowCount,
+                                "errorCode" to
+                                    if (overflowCount > 0) {
+                                        AndroidMediaErrorCode.SHARED_IMAGES_LIMIT_EXCEEDED
+                                    } else {
+                                        null
+                                    },
+                            ),
+                        )
+                    }
+                } catch (error: Throwable) {
+                    val protectedPaths = synchronized(pendingSharedAssets) {
+                        pendingSharedAssets.mapNotNull { it["localPath"] as? String }.toSet()
+                    }
+                    accepted
+                        .mapNotNull { it["localPath"] as? String }
+                        .filterNot(protectedPaths::contains)
+                        .forEach { deleteNormalizedAsset(it) }
+                    mainHandler.post {
+                        emitHostEvent(
+                            "sharedImagesAvailable",
+                            mapOf(
+                                "acceptedCount" to 0,
+                                "rejectedCount" to rejectedCount,
+                                "overflowCount" to overflowCount,
+                                "errorCode" to
+                                    ((error as? HostBridgeException)?.code
+                                        ?: AndroidMediaErrorCode.CACHE_UNAVAILABLE),
+                                "errorMessage" to
+                                    (error.message
+                                        ?: "The shared images could not be saved for import."),
+                            ),
+                        )
+                    }
+                } finally {
+                    inFlightSharedIntents.remove(intakeKey)
+                }
+            }
+        } catch (error: Throwable) {
+            inFlightSharedIntents.remove(intakeKey)
+            mainHandler.post {
+                emitHostEvent(
+                    "sharedImagesAvailable",
+                    mapOf(
+                        "acceptedCount" to 0,
+                        "rejectedCount" to overflowCount,
+                        "overflowCount" to overflowCount,
+                        "errorCode" to AndroidMediaErrorCode.CACHE_UNAVAILABLE,
+                        "errorMessage" to
+                            (error.message ?: "The shared images could not be scheduled for import."),
+                    ),
+                )
+            }
+        }
+    }
+
+    fun onForeground() {
+        isForeground = true
+        registerMediaObserver()
+    }
+
+    fun onBackground() {
+        isForeground = false
+        mainHandler.removeCallbacks(mediaChangeNotification)
+        unregisterMediaObserver()
+    }
+
+    fun onRequestPermissionsResult(requestCode: Int): Boolean {
+        if (requestCode != REQUEST_MEDIA_PERMISSION) return false
+        val result = pendingPermissionResult ?: return true
+        pendingPermissionResult = null
+        result.success(photoAccessPayload())
+        return true
+    }
+
+    fun onActivityResult(requestCode: Int, resultCode: Int): Boolean {
+        if (requestCode != REQUEST_DELETE_MEDIA) return false
+        val deletion = pendingDeletion ?: return true
+        pendingDeletion = null
+        deletion.result.success(
+            mapOf(
+                "approved" to (resultCode == Activity.RESULT_OK),
+                "action" to deletion.action,
+                "count" to deletion.count,
+            ),
+        )
+        return true
+    }
+
+    fun dispose() {
+        disposed = true
+        onBackground()
+        pendingPermissionResult?.error(
+            AndroidMediaErrorCode.HOST_DETACHED,
+            "The Android host detached before the permission request completed.",
+            errorDetails("requestPhotoAccess", recoverable = true),
+        )
+        pendingDeletion?.result?.error(
+            AndroidMediaErrorCode.HOST_DETACHED,
+            "The Android host detached before the deletion request completed.",
+            errorDetails("requestDeleteOriginals", recoverable = true),
+        )
+        pendingPermissionResult = null
+        pendingDeletion = null
+        channel?.setMethodCallHandler(null)
+        channel = null
+        ioExecutor.shutdown()
+    }
+
+    private fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
+        try {
+            when (call.method) {
+                "getCapabilities" -> result.success(capabilitiesPayload())
+                "getPhotoAccess" -> result.success(photoAccessPayload())
+                "requestPhotoAccess" -> requestPhotoAccess(result)
+                "persistUriPermissions" -> persistUriPermissions(call, result)
+                "getPendingSharedImages" -> getPendingSharedImages(call, result)
+                "acknowledgeSharedImages" -> acknowledgeSharedImages(call, result)
+                "queryRecentScreenshots" -> queryRecentScreenshots(call, result)
+                "extractVideoFrames" -> extractVideoFrames(call, result)
+                "saveExport" -> saveExport(call, result)
+                "shareFiles" -> shareFiles(call, result)
+                "requestDeleteOriginals" -> requestDeleteOriginals(call, result)
+                "releaseTemporaryAssets" -> releaseTemporaryAssets(call, result)
+                else -> result.notImplemented()
+            }
+        } catch (error: Throwable) {
+            deliverError(call.method, result, error)
+        }
+    }
+
+    private fun capabilitiesPayload(): Map<String, Any?> =
+        linkedMapOf(
+            "contractVersion" to CONTRACT_VERSION,
+            "sdkInt" to Build.VERSION.SDK_INT,
+            "foregroundOnly" to true,
+            "canDiscoverScreenshots" to true,
+            "canReceiveSharedImages" to true,
+            "canImportVideo" to true,
+            "canSaveToMediaStore" to true,
+            "canShareFiles" to true,
+            "canDeleteOriginalAssets" to (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R),
+            "supportsBatchDeleteConsent" to (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R),
+            "supportsLimitedPhotoAccess" to (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE),
+            "requiredPhotoPermissions" to requiredPhotoPermissions().toList(),
+            "photoAccess" to photoAccessState(),
+        )
+
+    private fun photoAccessPayload(): Map<String, Any?> =
+        mapOf(
+            "state" to photoAccessState(),
+            "sdkInt" to Build.VERSION.SDK_INT,
+            "requiredPermissions" to requiredPhotoPermissions().toList(),
+        )
+
+    private fun photoAccessState(): String {
+        val fullPermission =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                Manifest.permission.READ_MEDIA_IMAGES
+            } else {
+                Manifest.permission.READ_EXTERNAL_STORAGE
+            }
+        if (
+            ContextCompat.checkSelfPermission(activity, fullPermission) ==
+                PackageManager.PERMISSION_GRANTED
+        ) {
+            return "full"
+        }
+        if (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                ContextCompat.checkSelfPermission(
+                    activity,
+                    Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+                ) == PackageManager.PERMISSION_GRANTED
+        ) {
+            return "limited"
+        }
+        return if (preferences.getBoolean(PREFERENCE_PERMISSION_REQUESTED, false)) {
+            "denied"
+        } else {
+            "notDetermined"
+        }
+    }
+
+    private fun requiredPhotoPermissions(): Array<String> =
+        when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE ->
+                arrayOf(
+                    Manifest.permission.READ_MEDIA_IMAGES,
+                    Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+                )
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
+                arrayOf(Manifest.permission.READ_MEDIA_IMAGES)
+            Build.VERSION.SDK_INT <= Build.VERSION_CODES.P ->
+                arrayOf(
+                    Manifest.permission.READ_EXTERNAL_STORAGE,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                )
+            else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+
+    private fun requestPhotoAccess(result: MethodChannel.Result) {
+        if (pendingPermissionResult != null) {
+            result.error(
+                AndroidMediaErrorCode.PERMISSION_REQUEST_IN_PROGRESS,
+                "A media permission request is already open.",
+                errorDetails("requestPhotoAccess", recoverable = true),
+            )
+            return
+        }
+        if (photoAccessState() == "full") {
+            result.success(photoAccessPayload())
+            return
+        }
+        pendingPermissionResult = result
+        preferences.edit().putBoolean(PREFERENCE_PERMISSION_REQUESTED, true).apply()
+        ActivityCompat.requestPermissions(
+            activity,
+            requiredPhotoPermissions(),
+            REQUEST_MEDIA_PERMISSION,
+        )
+    }
+
+    private fun getPendingSharedImages(call: MethodCall, result: MethodChannel.Result) {
+        val consume = arguments(call)["consume"] as? Boolean ?: false
+        // The single-thread queue guarantees all share-intent copies scheduled
+        // before this call finish before the queue is read.
+        runIo("getPendingSharedImages", result) {
+            synchronized(pendingSharedAssets) {
+                val assets = pendingSharedAssets.toList()
+                if (consume) {
+                    persistPendingSharedAssetsLocked(emptyList())
+                    pendingSharedAssets.clear()
+                }
+                assets
+            }
+        }
+    }
+
+    private fun acknowledgeSharedImages(call: MethodCall, result: MethodChannel.Result) {
+        val localPaths = stringList(arguments(call), "localPaths").toSet()
+        if (localPaths.isEmpty()) {
+            result.error(
+                AndroidMediaErrorCode.INVALID_ARGUMENTS,
+                "At least one normalized shared-image path is required.",
+                errorDetails("acknowledgeSharedImages", recoverable = true),
+            )
+            return
+        }
+        runIo("acknowledgeSharedImages", result) {
+            synchronized(pendingSharedAssets) {
+                val before = pendingSharedAssets.size
+                val candidate = pendingSharedAssets.filterNot { asset ->
+                    (asset["localPath"] as? String)?.let(localPaths::contains) == true
+                }
+                persistPendingSharedAssetsLocked(candidate)
+                pendingSharedAssets.clear()
+                pendingSharedAssets.addAll(candidate)
+                mapOf(
+                    "acknowledgedCount" to (before - pendingSharedAssets.size),
+                    "remainingCount" to pendingSharedAssets.size,
+                )
+            }
+        }
+    }
+
+    private fun persistUriPermissions(call: MethodCall, result: MethodChannel.Result) {
+        val uris = stringList(arguments(call), "uris").distinct()
+        if (uris.isEmpty()) {
+            result.error(
+                AndroidMediaErrorCode.INVALID_ARGUMENTS,
+                "At least one picker URI is required.",
+                errorDetails("persistUriPermissions", recoverable = true),
+            )
+            return
+        }
+        runIo("persistUriPermissions", result) {
+            var persistedCount = 0
+            var rejectedCount = 0
+            for (rawUri in uris) {
+                val uri = Uri.parse(rawUri)
+                if (uri.scheme != ContentResolver.SCHEME_CONTENT) {
+                    rejectedCount += 1
+                    continue
+                }
+                try {
+                    activity.contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                    )
+                    persistedCount += 1
+                } catch (_: SecurityException) {
+                    // Some picker providers grant only a one-shot stream. The
+                    // selected local path remains usable for this import.
+                    rejectedCount += 1
+                } catch (_: UnsupportedOperationException) {
+                    rejectedCount += 1
+                } catch (_: IllegalArgumentException) {
+                    rejectedCount += 1
+                }
+            }
+            mapOf(
+                "requestedCount" to uris.size,
+                "persistedCount" to persistedCount,
+                "rejectedCount" to rejectedCount,
+                "warningCode" to
+                    if (rejectedCount > 0) {
+                        AndroidMediaErrorCode.PERSIST_URI_PERMISSION_FAILED
+                    } else {
+                        null
+                    },
+            )
+        }
+    }
+
+    private fun queryRecentScreenshots(call: MethodCall, result: MethodChannel.Result) {
+        val access = photoAccessState()
+        if (access !in setOf("full", "limited")) {
+            result.error(
+                AndroidMediaErrorCode.PERMISSION_REQUIRED,
+                "Photo access is required to discover recent screenshots.",
+                errorDetails(
+                    "queryRecentScreenshots",
+                    recoverable = true,
+                    extra = mapOf(
+                        "photoAccess" to access,
+                        "requiredPermissions" to requiredPhotoPermissions().toList(),
+                    ),
+                ),
+            )
+            return
+        }
+        val args = arguments(call)
+        val limit = ((args["limit"] as? Number)?.toInt() ?: 20).coerceIn(1, 100)
+        val since =
+            (args["sinceEpochMillis"] as? Number)?.toLong()
+                ?: (System.currentTimeMillis() - DEFAULT_RECENT_WINDOW_MILLIS)
+        runIo("queryRecentScreenshots", result) {
+            val rows = mediaStore.queryRecentScreenshots(limit, since.coerceAtLeast(0L))
+            rows.mapNotNull { row ->
+                runCatching {
+                    normalizer.normalize(
+                        row.uri,
+                        "media-store",
+                        MediaAssetHints(
+                            displayName = row.displayName,
+                            mimeType = row.mimeType,
+                            byteLength = row.byteLength,
+                            capturedAtEpochMillis = row.capturedAtEpochMillis,
+                            width = row.width,
+                            height = row.height,
+                            bucketName = row.bucketName,
+                            relativePath = row.relativePath,
+                        ),
+                    )
+                }.getOrNull()
+            }
+        }
+    }
+
+    private fun extractVideoFrames(call: MethodCall, result: MethodChannel.Result) {
+        val args = arguments(call)
+        val reference = requiredString(args, "reference")
+        val displayName = requiredString(args, "displayName")
+        val requestedMaximum = (args["maximumFrames"] as? Number)?.toLong()
+        if (requestedMaximum == null || requestedMaximum !in 2L..Int.MAX_VALUE.toLong()) {
+            result.error(
+                AndroidMediaErrorCode.INVALID_ARGUMENTS,
+                "maximumFrames must be at least two.",
+                errorDetails(
+                    "extractVideoFrames",
+                    recoverable = true,
+                    extra = mapOf("field" to "maximumFrames"),
+                ),
+            )
+            return
+        }
+        runIo("extractVideoFrames", result) {
+            videoFrameExtractor.extract(
+                reference,
+                displayName,
+                requestedMaximum.toInt(),
+            )
+        }
+    }
+
+    private fun saveExport(call: MethodCall, result: MethodChannel.Result) {
+        val args = arguments(call)
+        val sourcePath = requiredString(args, "sourcePath")
+        val displayName = requiredString(args, "displayName")
+        val mimeType = args["mimeType"] as? String
+        val relativePath = args["relativePath"] as? String
+        runIo("saveExport", result) {
+            mediaStore.saveExport(sourcePath, displayName, mimeType, relativePath)
+        }
+    }
+
+    private fun shareFiles(call: MethodCall, result: MethodChannel.Result) {
+        val args = arguments(call)
+        val references = stringList(args, "references").take(MAX_SHARED_EXPORTS)
+        if (references.isEmpty()) {
+            result.error(
+                AndroidMediaErrorCode.INVALID_ARGUMENTS,
+                "At least one export reference is required.",
+                errorDetails("shareFiles", recoverable = true),
+            )
+            return
+        }
+        val text = args["text"] as? String
+        val subject = args["subject"] as? String
+        ioExecutor.execute {
+            try {
+                val prepared = prepareOutboundShares(references)
+                mainHandler.post {
+                    try {
+                        launchShareSheet(prepared, text, subject)
+                        result.success(mapOf("launched" to true, "count" to prepared.uris.size))
+                    } catch (error: Throwable) {
+                        deliverError("shareFiles", result, error)
+                    }
+                }
+            } catch (error: Throwable) {
+                mainHandler.post { deliverError("shareFiles", result, error) }
+            }
+        }
+    }
+
+    private fun requestDeleteOriginals(call: MethodCall, result: MethodChannel.Result) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            result.error(
+                AndroidMediaErrorCode.UNSUPPORTED_API,
+                "System-mediated batch deletion requires Android 11 or newer.",
+                errorDetails("requestDeleteOriginals", recoverable = false),
+            )
+            return
+        }
+        if (pendingDeletion != null) {
+            result.error(
+                AndroidMediaErrorCode.DELETION_REQUEST_IN_PROGRESS,
+                "A MediaStore deletion request is already open.",
+                errorDetails("requestDeleteOriginals", recoverable = true),
+            )
+            return
+        }
+        val args = arguments(call)
+        val references = stringList(args, "originalReferences")
+        if (references.isEmpty()) {
+            result.error(
+                AndroidMediaErrorCode.INVALID_ARGUMENTS,
+                "At least one original MediaStore reference is required.",
+                errorDetails("requestDeleteOriginals", recoverable = true),
+            )
+            return
+        }
+        val uris =
+            references.map { reference ->
+                val uri = Uri.parse(reference)
+                if (uri.scheme != ContentResolver.SCHEME_CONTENT || uri.authority != "media") {
+                    throw HostBridgeException(
+                        code = AndroidMediaErrorCode.INVALID_MEDIA_REFERENCE,
+                        message = "Only Android MediaStore references can be deleted.",
+                    )
+                }
+                uri
+            }
+        val permanent = args["permanent"] as? Boolean ?: false
+        val action = if (permanent) "delete" else "trash"
+        try {
+            val consent =
+                if (permanent) {
+                    MediaStore.createDeleteRequest(activity.contentResolver, uris)
+                } else {
+                    MediaStore.createTrashRequest(activity.contentResolver, uris, true)
+                }
+            pendingDeletion = PendingDeletion(result, uris.size, action)
+            activity.startIntentSenderForResult(
+                consent.intentSender,
+                REQUEST_DELETE_MEDIA,
+                null,
+                0,
+                0,
+                0,
+            )
+        } catch (error: Throwable) {
+            pendingDeletion = null
+            deliverError("requestDeleteOriginals", result, error)
+        }
+    }
+
+    private fun releaseTemporaryAssets(call: MethodCall, result: MethodChannel.Result) {
+        val paths = stringList(arguments(call), "localPaths")
+        runIo("releaseTemporaryAssets", result) {
+            val cacheRoot = File(activity.cacheDir, "normalized").canonicalFile
+            val pendingPaths = synchronized(pendingSharedAssets) {
+                pendingSharedAssets.mapNotNull { it["localPath"] as? String }.toSet()
+            }
+            var deleted = 0
+            var preserved = 0
+            for (path in paths) {
+                if (path in pendingPaths) {
+                    preserved += 1
+                    continue
+                }
+                if (deleteNormalizedAsset(path, cacheRoot)) {
+                    deleted += 1
+                }
+            }
+            mapOf("deletedCount" to deleted, "preservedPendingCount" to preserved)
+        }
+    }
+
+    private fun loadPendingSharedAssets(): MutableList<Map<String, Any?>> {
+        val encoded = preferences.getString(PREFERENCE_PENDING_SHARED_ASSETS, null)
+            ?: return mutableListOf()
+        val cacheRoot = runCatching {
+            File(activity.cacheDir, "normalized/shared-intake").canonicalFile
+        }.getOrNull() ?: return mutableListOf()
+        return runCatching {
+            val array = JSONArray(encoded)
+            buildList<Map<String, Any?>> {
+                for (index in 0 until array.length()) {
+                    val item = array.optJSONObject(index) ?: continue
+                    val localPath = item.optString("localPath", "")
+                    val candidate = runCatching { File(localPath).canonicalFile }.getOrNull()
+                        ?: continue
+                    if (
+                        !candidate.isFile ||
+                            !candidate.path.startsWith(cacheRoot.path + File.separator)
+                    ) {
+                        continue
+                    }
+                    val asset = linkedMapOf<String, Any?>()
+                    val keys = item.keys()
+                    while (keys.hasNext()) {
+                        val key = keys.next()
+                        val value = item.get(key)
+                        asset[key] = if (value === JSONObject.NULL) null else value
+                    }
+                    add(asset)
+                }
+            }.toMutableList()
+        }.getOrElse { mutableListOf() }
+    }
+
+    /** Must be called while holding the pendingSharedAssets monitor. */
+    private fun persistPendingSharedAssetsLocked(
+        assets: List<Map<String, Any?>> = pendingSharedAssets,
+    ) {
+        val array = JSONArray()
+        for (asset in assets) {
+            val item = JSONObject()
+            for ((key, value) in asset) {
+                item.put(key, value ?: JSONObject.NULL)
+            }
+            array.put(item)
+        }
+        if (
+            !preferences.edit()
+                .putString(PREFERENCE_PENDING_SHARED_ASSETS, array.toString())
+                .commit()
+        ) {
+            throw HostBridgeException(
+                code = AndroidMediaErrorCode.CACHE_UNAVAILABLE,
+                message = "The pending shared-image queue could not be saved.",
+            )
+        }
+    }
+
+    private fun deleteNormalizedAsset(path: String?, cacheRoot: File? = null): Boolean {
+        val root = cacheRoot ?: File(activity.cacheDir, "normalized").canonicalFile
+        return ManagedCacheFiles.deleteFile(root, path)
+    }
+
+    private fun registerMediaObserver() {
+        if (observerRegistered) return
+        val collection =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+            } else {
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            }
+        runCatching {
+            activity.contentResolver.registerContentObserver(collection, true, mediaObserver)
+            observerRegistered = true
+        }
+    }
+
+    private fun unregisterMediaObserver() {
+        if (!observerRegistered) return
+        runCatching { activity.contentResolver.unregisterContentObserver(mediaObserver) }
+        observerRegistered = false
+    }
+
+    private fun scheduleMediaStoreChanged() {
+        if (!isForeground) return
+        mainHandler.removeCallbacks(mediaChangeNotification)
+        mainHandler.postDelayed(mediaChangeNotification, MEDIA_OBSERVER_DEBOUNCE_MILLIS)
+    }
+
+    private fun extractSharedUris(intent: Intent): List<Uri> {
+        val uris = linkedSetOf<Uri>()
+        intent.clipData?.let { clip ->
+            for (index in 0 until clip.itemCount) {
+                clip.getItemAt(index).uri?.let(uris::add)
+            }
+        }
+        when (intent.action) {
+            Intent.ACTION_SEND -> getSingleStream(intent)?.let(uris::add)
+            Intent.ACTION_SEND_MULTIPLE -> uris.addAll(getMultipleStreams(intent))
+        }
+        return uris.toList()
+    }
+
+    private fun getSingleStream(intent: Intent): Uri? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            (intent.getParcelableExtra(Intent.EXTRA_STREAM) as? Uri)
+        }
+
+    private fun getMultipleStreams(intent: Intent): List<Uri> =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+        } else {
+            @Suppress("DEPRECATION")
+            (intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty())
+        }
+
+    private fun prepareOutboundShares(references: List<String>): PreparedShares {
+        val directory = File(activity.cacheDir, "shared-outbound")
+        if (!directory.mkdirs() && !directory.isDirectory) {
+            throw HostBridgeException(
+                code = AndroidMediaErrorCode.SHARE_CACHE_UNAVAILABLE,
+                message = "The Android sharing cache could not be created.",
+            )
+        }
+        val expiration = System.currentTimeMillis() - OUTBOUND_CACHE_TTL_MILLIS
+        directory.listFiles()?.filter { it.lastModified() < expiration }?.forEach(File::delete)
+
+        val uris = arrayListOf<Uri>()
+        val mimeTypes = mutableListOf<String>()
+        for ((index, reference) in references.withIndex()) {
+            if (reference.startsWith("content://")) {
+                val uri = Uri.parse(reference)
+                uris += uri
+                mimeTypes +=
+                    ScreenshotClassifier.canonicalExportMimeType(
+                        activity.contentResolver.getType(uri),
+                    ) ?: "application/octet-stream"
+                continue
+            }
+            val source = File(reference)
+            if (!source.isFile) {
+                throw HostBridgeException(
+                    code = AndroidMediaErrorCode.SHARE_SOURCE_MISSING,
+                    message = "An exported file could not be found.",
+                    details = mapOf("index" to index),
+                )
+            }
+            val safeName = ScreenshotClassifier.safeFileName(source.name, "export-$index")
+            val destination = File(directory, "${System.nanoTime()}-$safeName")
+            source.copyTo(destination, overwrite = false)
+            val uri =
+                FileProvider.getUriForFile(
+                    activity,
+                    "${activity.packageName}.fileprovider",
+                    destination,
+                )
+            uris += uri
+            mimeTypes += mimeTypeForName(safeName)
+        }
+        return PreparedShares(uris, mimeTypes)
+    }
+
+    private fun launchShareSheet(prepared: PreparedShares, text: String?, subject: String?) {
+        val type =
+            when {
+                prepared.mimeTypes.all { it == prepared.mimeTypes.first() } -> prepared.mimeTypes.first()
+                prepared.mimeTypes.all { it.startsWith("image/") } -> "image/*"
+                else -> "*/*"
+            }
+        val sendIntent =
+            Intent(if (prepared.uris.size == 1) Intent.ACTION_SEND else Intent.ACTION_SEND_MULTIPLE).apply {
+                this.type = type
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                clipData = ClipData.newUri(activity.contentResolver, "Stitcher export", prepared.uris.first())
+                for (uri in prepared.uris.drop(1)) clipData?.addItem(ClipData.Item(uri))
+                if (prepared.uris.size == 1) {
+                    putExtra(Intent.EXTRA_STREAM, prepared.uris.first())
+                } else {
+                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, prepared.uris)
+                }
+                text?.let { putExtra(Intent.EXTRA_TEXT, it) }
+                subject?.let { putExtra(Intent.EXTRA_SUBJECT, it) }
+            }
+        activity.startActivity(Intent.createChooser(sendIntent, "Share stitched export"))
+    }
+
+    private fun mimeTypeForName(name: String): String =
+        when (ScreenshotClassifier.extensionFor(name, null).lowercase(Locale.ROOT)) {
+            "png" -> "image/png"
+            "jpg", "jpeg" -> "image/jpeg"
+            "pdf" -> "application/pdf"
+            else -> "application/octet-stream"
+        }
+
+    private fun runIo(
+        operation: String,
+        result: MethodChannel.Result,
+        block: () -> Any?,
+    ) {
+        ioExecutor.execute {
+            try {
+                val value = block()
+                mainHandler.post { result.success(value) }
+            } catch (error: Throwable) {
+                mainHandler.post { deliverError(operation, result, error) }
+            }
+        }
+    }
+
+    private fun deliverError(
+        operation: String,
+        result: MethodChannel.Result,
+        error: Throwable,
+    ) {
+        val bridgeError = error as? HostBridgeException
+        val code =
+            bridgeError?.code
+                ?: if (error is SecurityException) {
+                    AndroidMediaErrorCode.PERMISSION_DENIED
+                } else {
+                    AndroidMediaErrorCode.ANDROID_MEDIA_OPERATION_FAILED
+                }
+        val message = bridgeError?.message ?: "The Android host could not complete $operation."
+        result.error(
+            code,
+            message,
+            errorDetails(
+                operation,
+                recoverable = bridgeError?.code != AndroidMediaErrorCode.UNSUPPORTED_API,
+                extra = bridgeError?.details.orEmpty() + ("causeType" to error.javaClass.simpleName),
+            ),
+        )
+    }
+
+    private fun errorDetails(
+        operation: String,
+        recoverable: Boolean,
+        extra: Map<String, Any?> = emptyMap(),
+    ): Map<String, Any?> =
+        linkedMapOf<String, Any?>(
+            "operation" to operation,
+            "recoverable" to recoverable,
+            "sdkInt" to Build.VERSION.SDK_INT,
+            "contractVersion" to CONTRACT_VERSION,
+        ).apply { putAll(extra) }
+
+    private fun emitHostEvent(name: String, payload: Map<String, Any?>) {
+        channel?.invokeMethod(
+            "hostEvent",
+            mapOf(
+                "type" to name,
+                "payload" to payload,
+                "contractVersion" to CONTRACT_VERSION,
+            ),
+        )
+    }
+
+    private fun arguments(call: MethodCall): Map<*, *> = call.arguments as? Map<*, *> ?: emptyMap<Any, Any>()
+
+    private fun requiredString(args: Map<*, *>, key: String): String {
+        val value = args[key] as? String
+        if (value.isNullOrBlank()) {
+            throw HostBridgeException(
+                code = AndroidMediaErrorCode.INVALID_ARGUMENTS,
+                message = "$key is required.",
+                details = mapOf("field" to key),
+            )
+        }
+        return value
+    }
+
+    private fun stringList(args: Map<*, *>, key: String): List<String> =
+        (args[key] as? List<*>)?.mapNotNull { it as? String }?.filter(String::isNotBlank).orEmpty()
+
+    private data class PendingDeletion(
+        val result: MethodChannel.Result,
+        val count: Int,
+        val action: String,
+    )
+
+    private data class PreparedShares(
+        val uris: ArrayList<Uri>,
+        val mimeTypes: List<String>,
+    )
+
+    companion object {
+        const val CHANNEL_NAME = "com.crossplatformstitch/media"
+        const val CONTRACT_VERSION = 1
+        private const val REQUEST_MEDIA_PERMISSION = 7_421
+        private const val REQUEST_DELETE_MEDIA = 7_422
+        private const val EXTRA_ALREADY_HANDLED = "com.crossplatformstitch.extra.SHARE_HANDLED"
+        private const val PREFERENCE_PERMISSION_REQUESTED = "photo_permission_requested"
+        private const val PREFERENCE_PENDING_SHARED_ASSETS = "pending_shared_assets_v1"
+        private const val MAX_SHARED_IMAGES = 128
+        private const val MAX_SHARED_EXPORTS = 32
+        private const val MEDIA_OBSERVER_DEBOUNCE_MILLIS = 500L
+        private const val DEFAULT_RECENT_WINDOW_MILLIS = 30L * 24L * 60L * 60L * 1000L
+        private const val OUTBOUND_CACHE_TTL_MILLIS = 24L * 60L * 60L * 1000L
+        private const val NORMALIZED_CACHE_TTL_MILLIS = 24L * 60L * 60L * 1000L
+    }
+}

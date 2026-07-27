@@ -1,0 +1,284 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:stitcher/l10n/app_localizations.dart';
+import 'package:stitcher_platform_api/stitcher_platform_api.dart';
+import 'package:stitcher_widgets/stitcher_widgets.dart';
+
+import '../features/automatic_discovery/discovery_screen.dart';
+import '../features/manual_import/manual_import_screen.dart';
+import '../features/project_browser/project_browser_screen.dart';
+import '../features/settings/settings_screen.dart';
+import 'providers.dart';
+import 'shared_image_intake.dart';
+
+class HomeShell extends ConsumerStatefulWidget {
+  const HomeShell({super.key});
+
+  @override
+  ConsumerState<HomeShell> createState() => _HomeShellState();
+}
+
+class _HomeShellState extends ConsumerState<HomeShell> {
+  int _selectedIndex = 0;
+  bool _sharedImportInFlight = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(_presentStartupImport());
+    });
+  }
+
+  Future<void> _presentStartupImport() async {
+    if (!mounted) return;
+    final startupAssets = ref.read(startupImportAssetsProvider);
+    if (startupAssets.isNotEmpty) {
+      _sharedImportInFlight = true;
+      try {
+        await Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => ManualImportScreen(initialAssets: startupAssets),
+          ),
+        );
+      } finally {
+        _sharedImportInFlight = false;
+      }
+    }
+    if (mounted) unawaited(_consumePendingSharedImages());
+  }
+
+  Future<void> _openImporter() async {
+    await Navigator.of(
+      context,
+    ).push(MaterialPageRoute<void>(builder: (_) => const ManualImportScreen()));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final strings = AppLocalizations.of(context);
+    final services = ref.watch(platformServicesProvider);
+    final automaticDiscovery = ref.watch(automaticDiscoveryEnabledProvider);
+    ref.listen<AsyncValue<PlatformEvent>>(platformEventsProvider, (
+      previous,
+      next,
+    ) {
+      next.whenData((event) {
+        if (automaticDiscovery && event.type == 'mediaStoreChanged') {
+          ref.invalidate(recentScreenshotsProvider);
+        }
+      });
+    });
+    ref.listen<SharedImageIntakeState>(sharedImageIntakeProvider, (
+      previous,
+      next,
+    ) {
+      if (next.pendingBatches.isNotEmpty) {
+        unawaited(_consumePendingSharedImages());
+      }
+    });
+    if (automaticDiscovery &&
+        services.supports(PlatformCapability.canDiscoverScreenshots)) {
+      ref.watch(recentScreenshotsProvider);
+    }
+    final destinations = <_HomeDestination>[
+      _HomeDestination(
+        label: strings.projects,
+        icon: Icons.collections_bookmark_outlined,
+        selectedIcon: Icons.collections_bookmark,
+        body: const ProjectBrowserScreen(embedded: true),
+      ),
+      if (services.supports(PlatformCapability.canDiscoverScreenshots))
+        _HomeDestination(
+          label: strings.recent,
+          icon: Icons.photo_library_outlined,
+          selectedIcon: Icons.photo_library,
+          body: const DiscoveryScreen(embedded: true),
+        ),
+      _HomeDestination(
+        label: strings.settings,
+        icon: Icons.settings_outlined,
+        selectedIcon: Icons.settings,
+        body: const SettingsScreen(embedded: true),
+      ),
+    ];
+    final selectedIndex = _selectedIndex < destinations.length
+        ? _selectedIndex
+        : 0;
+    final selected = destinations[selectedIndex];
+
+    return Shortcuts(
+      shortcuts: const {
+        SingleActivator(LogicalKeyboardKey.keyN, control: true):
+            _NewProjectIntent(),
+        SingleActivator(LogicalKeyboardKey.comma, control: true):
+            _OpenSettingsIntent(),
+      },
+      child: Actions(
+        actions: {
+          _NewProjectIntent: CallbackAction<_NewProjectIntent>(
+            onInvoke: (_) => _openImporter(),
+          ),
+          _OpenSettingsIntent: CallbackAction<_OpenSettingsIntent>(
+            onInvoke: (_) {
+              final index = destinations.indexWhere(
+                (item) => item.label == strings.settings,
+              );
+              if (index >= 0) setState(() => _selectedIndex = index);
+              return null;
+            },
+          ),
+        },
+        child: Focus(
+          autofocus: true,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final expanded =
+                  constraints.maxWidth >= StitcherBreakpoints.expanded;
+              final content = Scaffold(
+                appBar: AppBar(
+                  title: Text(
+                    selected.label == strings.projects
+                        ? strings.appTitle
+                        : selected.label,
+                  ),
+                  actions: [
+                    if (selected.label == strings.projects)
+                      IconButton(
+                        tooltip: '${strings.importImages} (Ctrl+N)',
+                        onPressed: _openImporter,
+                        icon: const Icon(Icons.add_photo_alternate_outlined),
+                      ),
+                  ],
+                ),
+                body: KeyedSubtree(
+                  key: ValueKey(selected.label),
+                  child: selected.body,
+                ),
+                floatingActionButton: selected.label == strings.projects
+                    ? FloatingActionButton.extended(
+                        onPressed: _openImporter,
+                        icon: const Icon(Icons.add),
+                        label: Text(strings.newProject),
+                      )
+                    : null,
+                bottomNavigationBar: expanded
+                    ? null
+                    : NavigationBar(
+                        selectedIndex: selectedIndex,
+                        onDestinationSelected: (index) {
+                          setState(() => _selectedIndex = index);
+                        },
+                        destinations: [
+                          for (final destination in destinations)
+                            NavigationDestination(
+                              icon: Icon(destination.icon),
+                              selectedIcon: Icon(destination.selectedIcon),
+                              label: destination.label,
+                            ),
+                        ],
+                      ),
+              );
+
+              if (!expanded) return content;
+              return Scaffold(
+                body: SafeArea(
+                  child: Row(
+                    children: [
+                      NavigationRail(
+                        extended: constraints.maxWidth >= 1280,
+                        selectedIndex: selectedIndex,
+                        onDestinationSelected: (index) {
+                          setState(() => _selectedIndex = index);
+                        },
+                        labelType: constraints.maxWidth >= 1280
+                            ? NavigationRailLabelType.none
+                            : NavigationRailLabelType.all,
+                        leading: Padding(
+                          padding: const EdgeInsets.only(bottom: 16),
+                          child: Icon(
+                            Icons.auto_fix_high,
+                            color: Theme.of(context).colorScheme.primary,
+                            semanticLabel: 'Stitcher',
+                          ),
+                        ),
+                        destinations: [
+                          for (final destination in destinations)
+                            NavigationRailDestination(
+                              icon: Icon(destination.icon),
+                              selectedIcon: Icon(destination.selectedIcon),
+                              label: Text(destination.label),
+                            ),
+                        ],
+                      ),
+                      const VerticalDivider(width: 1),
+                      Expanded(child: content),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _consumePendingSharedImages() async {
+    if (_sharedImportInFlight) return;
+    final controller = ref.read(sharedImageIntakeProvider.notifier);
+    final batch = controller.takeNextBatch();
+    if (batch == null) return;
+    _sharedImportInFlight = true;
+    try {
+      if (!mounted) return;
+      for (final notice in batch.notices) {
+        _showSharedNotice(notice);
+      }
+      if (batch.assets.isNotEmpty) {
+        await Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => ManualImportScreen(initialAssets: batch.assets),
+          ),
+        );
+      }
+    } finally {
+      controller.completeBatch(batch);
+      _sharedImportInFlight = false;
+    }
+    if (mounted) unawaited(_consumePendingSharedImages());
+  }
+
+  void _showSharedNotice(SharedImageIntakeNotice notice) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(notice.displayMessage)));
+  }
+}
+
+class _HomeDestination {
+  final String label;
+  final IconData icon;
+  final IconData selectedIcon;
+  final Widget body;
+
+  const _HomeDestination({
+    required this.label,
+    required this.icon,
+    required this.selectedIcon,
+    required this.body,
+  });
+}
+
+class _NewProjectIntent extends Intent {
+  const _NewProjectIntent();
+}
+
+class _OpenSettingsIntent extends Intent {
+  const _OpenSettingsIntent();
+}

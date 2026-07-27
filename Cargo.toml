@@ -1,0 +1,38 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/stitch_core",
+    "crates/stitch_formats",
+    "crates/stitch_render",
+    "crates/stitch_bridge",
+    "crates/stitch_cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/stitcher/stitcher"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+sha2 = "0.10"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+png = "0.17"
+rayon = "1"
+rustfft = "6"
+tiny-skia = "0.11"
+ab_glyph = "0.2"
+rustybuzz = "0.20"
+notify = "8.2"
+flutter_rust_bridge = { version = "=2.12.0", features = ["chrono"] }
+clap = { version = "4", features = ["derive"] }
+anyhow = "1"
+tempfile = "3"
+chrono = { version = "0.4", features = ["serde"] }
+proptest = "1"

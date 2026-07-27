@@ -1,0 +1,236 @@
+package com.stitcher.stitcher
+
+import android.content.ContentResolver
+import android.content.Context
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import java.io.File
+import java.io.FileOutputStream
+import java.util.UUID
+
+/**
+ * Uses Android's platform media decoder to normalize a bounded recording sample
+ * into full-resolution PNG files. No decoded bitmap crosses the method channel.
+ */
+internal class VideoFrameExtractor(private val context: Context) {
+    fun extract(
+        reference: String,
+        requestedDisplayName: String,
+        requestedMaximumFrames: Int,
+    ): Map<String, Any?> {
+        if (requestedMaximumFrames < 2) {
+            throw HostBridgeException(
+                code = AndroidMediaErrorCode.INVALID_ARGUMENTS,
+                message = "maximumFrames must be at least two.",
+                details = mapOf("field" to "maximumFrames"),
+            )
+        }
+        val maximumFrames = requestedMaximumFrames.coerceAtMost(VideoFrameSampling.MAXIMUM_FRAMES)
+        val displayName = safeDisplayName(requestedDisplayName)
+        val cacheRoot = File(context.cacheDir, "normalized/video-import")
+        if (!cacheRoot.mkdirs() && !cacheRoot.isDirectory) {
+            throw HostBridgeException(
+                code = AndroidMediaErrorCode.CACHE_UNAVAILABLE,
+                message = "The video import cache could not be created.",
+            )
+        }
+
+        val importId = UUID.randomUUID().toString()
+        val stagingDirectory = File(cacheRoot, ".$importId.tmp")
+        val finalDirectory = File(cacheRoot, importId)
+        val retriever = MediaMetadataRetriever()
+        try {
+            if (!stagingDirectory.mkdir()) {
+                throw HostBridgeException(
+                    code = AndroidMediaErrorCode.CACHE_UNAVAILABLE,
+                    message = "A temporary video import directory could not be created.",
+                )
+            }
+            setDataSource(retriever, reference)
+            val durationMillis =
+                retriever
+                    .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                    ?.toLongOrNull()
+                    ?.takeIf { it > 0L }
+                    ?: throw HostBridgeException(
+                        code = AndroidMediaErrorCode.EMPTY_MEDIA,
+                        message = "The selected recording has no usable duration.",
+                    )
+            val videoWidth =
+                retriever
+                    .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+                    ?.toIntOrNull()
+                    ?: 0
+            val videoHeight =
+                retriever
+                    .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+                    ?.toIntOrNull()
+                    ?: 0
+            if (videoWidth <= 0 || videoHeight <= 0) {
+                throw HostBridgeException(
+                    code = AndroidMediaErrorCode.UNSUPPORTED_MEDIA_TYPE,
+                    message = "The selected media does not contain a decodable video track.",
+                )
+            }
+
+            val encodedFrames = mutableListOf<EncodedVideoFrame>()
+            for (timestampMillis in VideoFrameSampling.timestamps(durationMillis, maximumFrames)) {
+                val bitmap =
+                    retriever.getFrameAtTime(
+                        timestampMillis * 1_000L,
+                        MediaMetadataRetriever.OPTION_CLOSEST,
+                    ) ?: continue
+                try {
+                    encodedFrames +=
+                        encodeFrame(
+                            bitmap,
+                            stagingDirectory,
+                            encodedFrames.size,
+                            timestampMillis,
+                        )
+                } finally {
+                    bitmap.recycle()
+                }
+            }
+            if (encodedFrames.size < 2) {
+                throw HostBridgeException(
+                    code = AndroidMediaErrorCode.VIDEO_DECODE_FAILED,
+                    message = "Android could not decode enough distinct recording frames.",
+                )
+            }
+            if (!stagingDirectory.renameTo(finalDirectory)) {
+                throw HostBridgeException(
+                    code = AndroidMediaErrorCode.CACHE_UNAVAILABLE,
+                    message = "The decoded video frames could not be committed to cache.",
+                )
+            }
+
+            val finalRoot = finalDirectory.canonicalFile
+            return mapOf(
+                "displayName" to displayName,
+                // The provider URI remains native-only. The batch exposes only
+                // its managed directory as a stable cleanup/debug reference.
+                "originalReference" to finalRoot.path,
+                "durationMs" to durationMillis,
+                "frames" to
+                    encodedFrames.mapIndexed { index, frame ->
+                        val frameFile = File(finalRoot, frame.fileName).canonicalFile
+                        mapOf(
+                            "timestampMs" to frame.timestampMillis,
+                            "asset" to
+                                mapOf(
+                                    "id" to "android-video-$importId-$index",
+                                    "displayName" to frame.fileName,
+                                    "localPath" to frameFile.path,
+                                    "originalReference" to frameFile.path,
+                                    "width" to frame.width,
+                                    "height" to frame.height,
+                                    "byteLength" to frameFile.length(),
+                                    "mimeType" to "image/png",
+                                    "sourcePlatform" to "android",
+                                    "isTemporary" to true,
+                                ),
+                        )
+                    },
+            )
+        } catch (error: Throwable) {
+            stagingDirectory.deleteRecursively()
+            finalDirectory.deleteRecursively()
+            throw error
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    private fun setDataSource(retriever: MediaMetadataRetriever, reference: String) {
+        try {
+            val uri = Uri.parse(reference)
+            when {
+                uri.scheme == ContentResolver.SCHEME_CONTENT && !uri.authority.isNullOrBlank() ->
+                    retriever.setDataSource(context, uri)
+                uri.scheme == ContentResolver.SCHEME_FILE -> {
+                    val path = uri.path
+                    if (path.isNullOrBlank()) throw IllegalArgumentException("Empty file URI")
+                    setLocalDataSource(retriever, path)
+                }
+                uri.scheme.isNullOrBlank() -> setLocalDataSource(retriever, reference)
+                else ->
+                    throw HostBridgeException(
+                        code = AndroidMediaErrorCode.INVALID_MEDIA_REFERENCE,
+                        message = "Only content URIs and local video files are supported.",
+                    )
+            }
+        } catch (error: HostBridgeException) {
+            throw error
+        } catch (error: Throwable) {
+            throw HostBridgeException(
+                code = AndroidMediaErrorCode.MEDIA_OPEN_FAILED,
+                message = "Android could not open the selected recording.",
+                cause = error,
+            )
+        }
+    }
+
+    private fun setLocalDataSource(retriever: MediaMetadataRetriever, path: String) {
+        val source = File(path)
+        if (!source.isFile) {
+            throw HostBridgeException(
+                code = AndroidMediaErrorCode.INVALID_MEDIA_REFERENCE,
+                message = "The selected recording is no longer available.",
+            )
+        }
+        retriever.setDataSource(source.absolutePath)
+    }
+
+    private fun encodeFrame(
+        bitmap: Bitmap,
+        directory: File,
+        index: Int,
+        timestampMillis: Long,
+    ): EncodedVideoFrame {
+        val fileName = "frame-${index.toString().padStart(3, '0')}-${timestampMillis.toString().padStart(12, '0')}.png"
+        val destination = File(directory, fileName)
+        val temporary = File(directory, ".$fileName.tmp")
+        try {
+            FileOutputStream(temporary).use { output ->
+                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) {
+                    throw HostBridgeException(
+                        code = AndroidMediaErrorCode.VIDEO_FRAME_ENCODE_FAILED,
+                        message = "A decoded video frame could not be normalized to PNG.",
+                    )
+                }
+                output.fd.sync()
+            }
+            if (!temporary.renameTo(destination)) {
+                throw HostBridgeException(
+                    code = AndroidMediaErrorCode.CACHE_UNAVAILABLE,
+                    message = "A normalized video frame could not be committed to cache.",
+                )
+            }
+            return EncodedVideoFrame(
+                timestampMillis = timestampMillis,
+                fileName = fileName,
+                width = bitmap.width,
+                height = bitmap.height,
+            )
+        } finally {
+            temporary.delete()
+        }
+    }
+
+    private fun safeDisplayName(value: String): String =
+        value
+            .substringAfterLast('/')
+            .substringAfterLast('\\')
+            .trim()
+            .take(255)
+            .ifBlank { "screen-recording" }
+
+    private data class EncodedVideoFrame(
+        val timestampMillis: Long,
+        val fileName: String,
+        val width: Int,
+        val height: Int,
+    )
+}

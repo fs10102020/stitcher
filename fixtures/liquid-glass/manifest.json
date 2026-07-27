@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "category": "liquid-glass",
+  "sources": [
+    {
+      "file": "01.png",
+      "order": 0,
+      "offsetY": null,
+      "offsetX": 0
+    },
+    {
+      "file": "02.png",
+      "order": 1,
+      "offsetY": 48,
+      "offsetX": 0
+    },
+    {
+      "file": "03.png",
+      "order": 2,
+      "offsetY": 48,
+      "offsetX": 0
+    }
+  ],
+  "expectedGroupCount": 1,
+  "expectedOrder": [
+    0,
+    1,
+    2
+  ],
+  "expectedStatuses": [
+    "accepted",
+    "accepted"
+  ],
+  "expectedSeamHashes": [
+    "sha256:3178e2fa762a7c4fae713dd8c38c51ae9f70757f80a080e57e2b23e40ec6a95e",
+    "sha256:fcc998802a65ef1ecc513177fc438cb9ddc0bf33b14ec76fee71c98e9fbee33e"
+  ],
+  "offsetTolerance": 2,
+  "expectedOutput": "expected/stitched.png",
+  "comparisonTolerance": 0.001,
+  "flags": {
+    "fixedHeader": false,
+    "fixedFooter": false,
+    "statusBarTimeChange": true,
+    "scrollbar": false,
+    "partialOverlap": true,
+    "outOfOrder": false,
+    "mixedResolution": false
+  }
+}

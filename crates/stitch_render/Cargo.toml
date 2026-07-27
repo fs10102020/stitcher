@@ -1,0 +1,19 @@
+[package]
+name = "stitch_render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tracing.workspace = true
+image.workspace = true
+png.workspace = true
+tiny-skia.workspace = true
+ab_glyph.workspace = true
+rustybuzz.workspace = true
+uuid.workspace = true
+stitch_core = { path = "../stitch_core" }
+stitch_formats = { path = "../stitch_formats" }
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,15 @@
+default_platform(:android)
+
+# This lane is deliberately validation-only. It never uploads to Google Play.
+platform :android do
+  desc "Check the local Play Store listing skeleton"
+  lane :validate_metadata do
+    metadata_dir = File.expand_path("metadata/android/en-US", __dir__)
+    %w[title.txt short_description.txt full_description.txt].each do |filename|
+      path = File.join(metadata_dir, filename)
+      UI.user_error!("Missing Play metadata: #{path}") unless File.file?(path)
+      UI.user_error!("Play metadata is empty: #{path}") if File.read(path).strip.empty?
+    end
+    UI.message("Play listing metadata is present; no upload was performed.")
+  end
+end

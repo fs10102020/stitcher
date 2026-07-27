@@ -1,0 +1,510 @@
+use std::fs::{self, File};
+use std::io::BufReader;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use image::{imageops::FilterType, Rgba, RgbaImage};
+use stitch_core::project;
+use stitch_core::types::{
+    above_source_overlap, FloatingControlMode, MaskRegion, MaskType, ProjectDocument, SourceAsset,
+};
+use uuid::Uuid;
+
+use crate::annotations::{render_annotations_with_assets, AnnotationAssetCache};
+use crate::compositing::CompositeOptions;
+use crate::tiled_canvas::{
+    apply_border, apply_scaled_reconstruction_regions, atomic_save_png, blend_pixel, build_layout,
+    build_reconstruction_regions, document_view, effective_border_width, has_png_signature,
+    png_row_pixel, project_sources, rgba_bytes, shifted_annotations, source_pixel_is_visible,
+    validate_render_request, validate_source_dimensions, CanvasLayout, PlacedSource, ViewRect,
+};
+
+const PREVIEW_MAX_DIMENSION: u32 = 4096;
+const PREVIEW_MEMORY_BUDGET: usize = 256 * 1024 * 1024;
+
+pub fn render_preview(
+    project_dir: &Path,
+    max_dimension: u32,
+) -> Result<(PathBuf, u32, u32), String> {
+    if max_dimension == 0 {
+        return Err("preview maximum dimension must be greater than zero".into());
+    }
+    let doc = project::load_project(project_dir).map_err(|error| format!("{error:?}"))?;
+    let mut options = CompositeOptions::default();
+    if doc.floating_control_mode == FloatingControlMode::PreserveEverything {
+        options.enable_floating_removal = false;
+    }
+    validate_render_request(&doc, &options)?;
+    let layout = build_layout(&doc, &options)?;
+    let view = document_view(&doc, &layout, &options)?;
+
+    let maximum = max_dimension.min(PREVIEW_MAX_DIMENSION);
+    let scale = (f64::from(maximum) / f64::from(view.width.max(view.height))).min(1.0);
+    let preview_width = scaled_dimension(view.width, scale);
+    let preview_height = scaled_dimension(view.height, scale);
+    let preview_bytes = rgba_bytes(preview_width, preview_height)?;
+    if preview_bytes > PREVIEW_MEMORY_BUDGET {
+        return Err(format!(
+            "bounded preview requires {preview_bytes} bytes, exceeding its memory budget"
+        ));
+    }
+
+    let sources = project_sources(project_dir, &doc);
+    let mut preview = RgbaImage::from_pixel(
+        preview_width,
+        preview_height,
+        image::Rgba(options.background_color),
+    );
+    for placement in &layout.placements {
+        let (source, path) = sources
+            .get(placement.source_index)
+            .ok_or_else(|| format!("missing source path for index {}", placement.source_index))?;
+        let scaled_width = scaled_dimension(source.width, scale);
+        let scaled_height = scaled_dimension(source.height, scale);
+        let resized =
+            decode_preview_source(source, path, scaled_width, scaled_height, preview_bytes)?;
+        composite_scaled_source(
+            &mut preview,
+            &resized,
+            source,
+            placement,
+            &doc,
+            &layout,
+            view,
+            scale,
+            &options,
+        );
+    }
+
+    let reconstruction = build_reconstruction_regions(&sources, &doc, &layout, &options)?;
+    apply_scaled_reconstruction_regions(&mut preview, &reconstruction, view, scale);
+
+    if options.enable_annotations && !doc.annotations.is_empty() {
+        let shifted = shifted_annotations(&doc.annotations, view.x, view.y);
+        render_annotations_with_assets(
+            &mut preview,
+            &shifted,
+            scale,
+            Some(project_dir),
+            &mut AnnotationAssetCache::default(),
+        )?;
+    }
+    apply_border(
+        &mut preview,
+        0,
+        preview_width,
+        preview_height,
+        effective_border_width(&options, doc.export_settings.include_borders),
+        options.border_color,
+    );
+
+    // A stable filename is unsafe for Flutter's FileImage cache: a project
+    // mutation can render new bytes at the same path while the UI continues
+    // displaying the old decoded image. Revisioned paths also make racing
+    // requests resolve deterministically at the widget layer.
+    let revision = Uuid::new_v4();
+    let file_name = format!("full_preview_{revision}.png");
+    let preview_path = project_dir.join("previews").join(&file_name);
+    atomic_save_png(&preview, &preview_path)?;
+    cleanup_revisioned_previews(project_dir, "full_preview_", &file_name, 4);
+    Ok((preview_path, preview_width, preview_height))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "scaled compositing keeps geometry, source, and render policy explicit"
+)]
+fn composite_scaled_source(
+    destination: &mut RgbaImage,
+    source_image: &RgbaImage,
+    source: &SourceAsset,
+    placement: &PlacedSource,
+    doc: &ProjectDocument,
+    _layout: &CanvasLayout,
+    view: ViewRect,
+    scale: f64,
+    options: &CompositeOptions,
+) {
+    let destination_origin_x = ((placement.x - view.x) as f64 * scale).round() as i64;
+    let destination_origin_y = ((placement.y - view.y) as f64 * scale).round() as i64;
+
+    for scaled_y in 0..source_image.height() {
+        let destination_y = destination_origin_y + i64::from(scaled_y);
+        if destination_y < 0 || destination_y >= i64::from(destination.height()) {
+            continue;
+        }
+        let source_y = ((u64::from(scaled_y) * u64::from(source.height))
+            / u64::from(source_image.height())) as u32;
+        for scaled_x in 0..source_image.width() {
+            let destination_x = destination_origin_x + i64::from(scaled_x);
+            if destination_x < 0 || destination_x >= i64::from(destination.width()) {
+                continue;
+            }
+            let source_x = ((u64::from(scaled_x) * u64::from(source.width))
+                / u64::from(source_image.width())) as u32;
+            let document_x = placement.x + i64::from(source_x);
+            let document_y = placement.y + i64::from(source_y);
+            if !source_pixel_is_visible(
+                source_x,
+                source_y,
+                document_x,
+                document_y,
+                placement,
+                &doc.stitches,
+                options,
+            ) {
+                continue;
+            }
+            blend_pixel(
+                destination.get_pixel_mut(destination_x as u32, destination_y as u32),
+                *source_image.get_pixel(scaled_x, scaled_y),
+            );
+        }
+    }
+}
+
+fn decode_preview_source(
+    source: &SourceAsset,
+    path: &Path,
+    scaled_width: u32,
+    scaled_height: u32,
+    persistent_preview_bytes: usize,
+) -> Result<RgbaImage, String> {
+    let source_bytes = rgba_bytes(source.width, source.height)?;
+    let scaled_bytes = rgba_bytes(scaled_width, scaled_height)?;
+    let decoded_peak = source_bytes
+        .checked_mul(2)
+        .and_then(|value| value.checked_add(scaled_bytes))
+        .and_then(|value| value.checked_add(persistent_preview_bytes))
+        .ok_or_else(|| "preview memory estimate overflows this platform".to_string())?;
+
+    if decoded_peak <= PREVIEW_MEMORY_BUDGET {
+        let decoded = stitch_formats::decode_image(path)?;
+        validate_source_dimensions(source, path, decoded.width(), decoded.height())?;
+        return Ok(decoded
+            .resize_exact(scaled_width, scaled_height, FilterType::Lanczos3)
+            .into_rgba8());
+    }
+
+    if !has_png_signature(path)? {
+        return Err(format!(
+            "preview source {} exceeds the bounded decoder budget; use PNG input or a smaller source",
+            path.display()
+        ));
+    }
+    let streaming_peak = persistent_preview_bytes
+        .checked_add(scaled_bytes)
+        .and_then(|value| {
+            rgba_bytes(source.width, 1)
+                .ok()
+                .and_then(|row| value.checked_add(row.saturating_mul(4)))
+        })
+        .ok_or_else(|| "streaming preview memory estimate overflows this platform".to_string())?;
+    if streaming_peak > PREVIEW_MEMORY_BUDGET {
+        return Err(format!(
+            "preview source {} cannot be downsampled within the bounded preview budget",
+            path.display()
+        ));
+    }
+    decode_png_preview_streaming(source, path, scaled_width, scaled_height)
+}
+
+fn decode_png_preview_streaming(
+    source: &SourceAsset,
+    path: &Path,
+    scaled_width: u32,
+    scaled_height: u32,
+) -> Result<RgbaImage, String> {
+    let file = File::open(path)
+        .map_err(|error| format!("open PNG preview source {}: {error}", path.display()))?;
+    let mut decoder = png::Decoder::new(BufReader::new(file));
+    decoder.set_transformations(png::Transformations::ALPHA | png::Transformations::STRIP_16);
+    let mut reader = decoder
+        .read_info()
+        .map_err(|error| format!("decode PNG preview header {}: {error}", path.display()))?;
+    validate_source_dimensions(source, path, reader.info().width, reader.info().height)?;
+    if reader.info().interlaced {
+        return Err(format!(
+            "interlaced PNG preview source {} exceeds the bounded decoder budget",
+            path.display()
+        ));
+    }
+    let (color_type, bit_depth) = reader.output_color_type();
+    if bit_depth != png::BitDepth::Eight {
+        return Err(format!(
+            "PNG preview source {} did not normalize to 8-bit color",
+            path.display()
+        ));
+    }
+
+    let mut output = RgbaImage::new(scaled_width, scaled_height);
+    let mut next_destination_y = 0u32;
+    for source_y in 0..source.height {
+        let row = reader
+            .next_row()
+            .map_err(|error| format!("decode PNG preview row {}: {error}", path.display()))?
+            .ok_or_else(|| format!("PNG preview source {} ended early", path.display()))?;
+        while next_destination_y < scaled_height
+            && ((u64::from(next_destination_y) * u64::from(source.height))
+                / u64::from(scaled_height)) as u32
+                == source_y
+        {
+            for destination_x in 0..scaled_width {
+                let source_x = ((u64::from(destination_x) * u64::from(source.width))
+                    / u64::from(scaled_width)) as usize;
+                output.put_pixel(
+                    destination_x,
+                    next_destination_y,
+                    png_row_pixel(row.data(), color_type, source_x)?,
+                );
+            }
+            next_destination_y += 1;
+        }
+    }
+    if next_destination_y != scaled_height {
+        return Err(format!(
+            "PNG preview source {} did not produce every scaled row",
+            path.display()
+        ));
+    }
+    Ok(output)
+}
+
+fn scaled_dimension(dimension: u32, scale: f64) -> u32 {
+    (f64::from(dimension) * scale).round().max(1.0) as u32
+}
+
+pub fn render_seam_preview(
+    project_dir: &Path,
+    seam_id: Uuid,
+    viewport: (u32, u32, u32, u32),
+) -> Result<PathBuf, String> {
+    render_seam_preview_crop(project_dir, seam_id, Some(viewport)).map(|result| result.path)
+}
+
+/// Rust-owned result for a selected-join crop. Geometry is above-source-local
+/// and intentionally remains independent of the full document canvas.
+#[derive(Debug, Clone)]
+pub struct SeamPreviewRender {
+    pub path: PathBuf,
+    pub cache_identity: String,
+    pub width: u32,
+    pub height: u32,
+    pub viewport: (u32, u32, u32, u32),
+    pub overlap: (u32, u32, u32, u32),
+    pub seam_path: Vec<(f64, f64)>,
+    pub floating_masks: Vec<MaskRegion>,
+}
+
+/// Renders only the selected source pair at full source resolution (bounded
+/// to the seam-preview dimension), including disabled and rejected joins.
+/// `viewport` is above-source-local; `None` derives a bounded crop from the
+/// pair's actual geometric overlap.
+pub fn render_seam_preview_crop(
+    project_dir: &Path,
+    seam_id: Uuid,
+    viewport: Option<(u32, u32, u32, u32)>,
+) -> Result<SeamPreviewRender, String> {
+    let doc = project::load_project(project_dir).map_err(|error| format!("{error:?}"))?;
+    let stitch = doc
+        .stitches
+        .iter()
+        .find(|stitch| stitch.id == seam_id)
+        .ok_or_else(|| "seam not found".to_string())?;
+    let above_source = doc
+        .sources
+        .iter()
+        .find(|source| source.id == stitch.above_source_id)
+        .ok_or_else(|| "above source not found".to_string())?;
+    let below_source = doc
+        .sources
+        .iter()
+        .find(|source| source.id == stitch.below_source_id)
+        .ok_or_else(|| "below source not found".to_string())?;
+    let above_path = project_dir.join(&above_source.local_path);
+    let below_path = project_dir.join(&below_source.local_path);
+    let above = stitch_formats::decode_image(&above_path)?.into_rgba8();
+    let below = stitch_formats::decode_image(&below_path)?.into_rgba8();
+    validate_source_dimensions(above_source, &above_path, above.width(), above.height())?;
+    validate_source_dimensions(below_source, &below_path, below.width(), below.height())?;
+
+    let offset_x = stitch
+        .alignment
+        .offset_x
+        .saturating_add(stitch.manual_offset_adjustment.0);
+    let offset_y = stitch
+        .alignment
+        .offset_y
+        .saturating_add(stitch.manual_offset_adjustment.1);
+    let real_overlap = above_source_overlap(
+        above.width(),
+        above.height(),
+        below.width(),
+        below.height(),
+        offset_x,
+        offset_y,
+    )
+    .map(|bounds| (bounds.x, bounds.y, bounds.width, bounds.height));
+    let preview_bounds = real_overlap.unwrap_or_else(|| {
+        // Rejected/unrelated pairs can have no geometric intersection. Keep
+        // their selected-pair preview useful by showing the shared source
+        // bounds as a deterministic fallback crop.
+        (
+            0,
+            0,
+            above.width().min(below.width()),
+            above.height().min(below.height()),
+        )
+    });
+    if preview_bounds.2 == 0 || preview_bounds.3 == 0 {
+        return Err("selected pair has no pixels to preview".into());
+    }
+    // Selected previews cover the complete overlap and are downscaled when
+    // necessary. The viewport remains in source coordinates so UI gestures
+    // still author full-resolution seam paths across 5K/8K screenshots.
+    let view = viewport.unwrap_or(preview_bounds);
+    if view.2 == 0 || view.3 == 0 {
+        return Err("seam viewport must have non-zero dimensions".into());
+    }
+    if viewport.is_some() && (view.2 > PREVIEW_MAX_DIMENSION || view.3 > PREVIEW_MAX_DIMENSION) {
+        return Err("seam viewport exceeds the supported 4096 pixel bounds".into());
+    }
+    if view.0.checked_add(view.2).is_none() || view.1.checked_add(view.3).is_none() {
+        return Err("seam viewport bounds overflow".into());
+    }
+
+    let preview_scale = (f64::from(PREVIEW_MAX_DIMENSION) / f64::from(view.2.max(view.3))).min(1.0);
+    let preview_width = scaled_dimension(view.2, preview_scale);
+    let preview_height = scaled_dimension(view.3, preview_scale);
+    let mut preview = RgbaImage::from_pixel(preview_width, preview_height, Rgba([0, 0, 0, 0]));
+    let seam_midpoint = real_overlap.map_or_else(
+        || f64::from(view.1) + f64::from(view.3) / 2.0,
+        |overlap| f64::from(overlap.1) + f64::from(overlap.3) / 2.0,
+    );
+    let source_coordinate = |index: u32, output_extent: u32, source_extent: u32| {
+        if output_extent <= 1 || source_extent <= 1 {
+            0
+        } else {
+            ((u64::from(index) * u64::from(source_extent - 1)) / u64::from(output_extent - 1))
+                as u32
+        }
+    };
+    let remove_floating_masks =
+        doc.floating_control_mode != FloatingControlMode::PreserveEverything;
+    for y in 0..preview_height {
+        let above_y = view.1 + source_coordinate(y, preview_height, view.3);
+        for x in 0..preview_width {
+            let above_x = view.0 + source_coordinate(x, preview_width, view.2);
+            let above_pixel = (above_x < above.width() && above_y < above.height())
+                .then(|| *above.get_pixel(above_x, above_y));
+            let below_x = i64::from(above_x) - i64::from(offset_x);
+            let below_y = i64::from(above_y) - i64::from(offset_y);
+            let below_pixel = (below_x >= 0
+                && below_y >= 0
+                && below_x < i64::from(below.width())
+                && below_y < i64::from(below.height()))
+            .then(|| *below.get_pixel(below_x as u32, below_y as u32));
+            let above_allowed = above_pixel.is_some_and(|_| {
+                !remove_floating_masks
+                    || !stitch.floating_masks.iter().any(|mask| {
+                        above_x >= mask.x
+                            && above_y >= mask.y
+                            && above_x < mask.x.saturating_add(mask.width)
+                            && above_y < mask.y.saturating_add(mask.height)
+                            && !matches!(mask.mask_type, MaskType::Keep)
+                    })
+            });
+            let seam_y =
+                seam_y_at_local(&stitch.seam_path, f64::from(above_x)).unwrap_or(seam_midpoint);
+            let choose_below =
+                below_pixel.is_some() && (!above_allowed || f64::from(above_y) >= seam_y);
+            if choose_below {
+                if let Some(pixel) = below_pixel {
+                    preview.put_pixel(x, y, pixel);
+                    continue;
+                }
+            }
+            if let Some(pixel) = above_pixel.filter(|_| above_allowed) {
+                preview.put_pixel(x, y, pixel);
+            } else if let Some(pixel) = below_pixel {
+                preview.put_pixel(x, y, pixel);
+            }
+        }
+    }
+
+    let revision = Uuid::new_v4().to_string();
+    let file_name = format!("seam_{seam_id}_{revision}.png");
+    let preview_path = project_dir.join("previews").join(&file_name);
+    atomic_save_png(&preview, &preview_path)?;
+    cleanup_seam_previews(project_dir, seam_id, &file_name);
+    Ok(SeamPreviewRender {
+        path: preview_path,
+        cache_identity: format!("{seam_id}:{revision}"),
+        width: preview_width,
+        height: preview_height,
+        viewport: view,
+        // A zero-sized overlap explicitly tells clients that the useful
+        // fallback pair image is read-only until a nudge creates real shared
+        // geometry.
+        overlap: real_overlap.unwrap_or((0, 0, 0, 0)),
+        seam_path: stitch.seam_path.clone(),
+        floating_masks: stitch.floating_masks.clone(),
+    })
+}
+
+fn seam_y_at_local(path: &[(f64, f64)], x: f64) -> Option<f64> {
+    let first = *path.first()?;
+    if path.len() == 1 {
+        return Some(first.1);
+    }
+    for pair in path.windows(2) {
+        let (x0, y0) = pair[0];
+        let (x1, y1) = pair[1];
+        if x >= x0.min(x1) && x <= x0.max(x1) {
+            if (x1 - x0).abs() <= f64::EPSILON {
+                return Some((y0 + y1) / 2.0);
+            }
+            let t = (x - x0) / (x1 - x0);
+            return Some(y0 + (y1 - y0) * t);
+        }
+    }
+    path.iter()
+        .min_by(|left, right| (left.0 - x).abs().total_cmp(&(right.0 - x).abs()))
+        .map(|(_, y)| *y)
+}
+
+fn cleanup_seam_previews(project_dir: &Path, seam_id: Uuid, current_name: &str) {
+    cleanup_revisioned_previews(project_dir, &format!("seam_{seam_id}_"), current_name, 8);
+}
+
+fn cleanup_revisioned_previews(
+    project_dir: &Path,
+    prefix: &str,
+    current_name: &str,
+    maximum: usize,
+) {
+    let directory = project_dir.join("previews");
+    let mut entries: Vec<(PathBuf, SystemTime)> = fs::read_dir(directory)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let name = path.file_name()?.to_str()?;
+            if !name.starts_with(prefix) || !name.ends_with(".png") {
+                return None;
+            }
+            let modified = entry.metadata().ok()?.modified().ok()?;
+            Some((path, modified))
+        })
+        .collect();
+    entries.sort_by_key(|(_, modified)| *modified);
+    while entries.len() > maximum {
+        let (path, _) = entries.remove(0);
+        if path.file_name().and_then(|name| name.to_str()) == Some(current_name) {
+            continue;
+        }
+        let _ = fs::remove_file(path);
+    }
+}
