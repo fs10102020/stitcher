@@ -1,8 +1,9 @@
 use image::{GrayImage, RgbaImage};
 use tracing::debug;
+use uuid::Uuid;
 
 use crate::alignment::MotionField;
-use crate::types::{MaskRegion, MaskType};
+use crate::types::{FloatingControlMode, MaskRegion, MaskType, ProjectDocument};
 
 /// Metadata for one aligned frame that may supply pixels hidden by a floating
 /// control in another frame. Coordinates are in document pixels while masks
@@ -343,6 +344,75 @@ pub fn expand_masks_edge_aware(
         .collect()
 }
 
+/// Render-time view of a document's floating-control policy.
+///
+/// Analysis stores detected masks non-destructively as
+/// [`MaskType::FloatingControl`]; this policy decides which of them remove
+/// content during a render, so changing [`FloatingControlMode`] takes effect
+/// immediately without reanalysis. User-authored masks are never rewritten:
+/// [`MaskType::Keep`] regions always stay visible and [`MaskType::Ignore`]
+/// regions always remove content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FloatingMaskPolicy {
+    mode: FloatingControlMode,
+    representative: Option<(Uuid, usize)>,
+}
+
+impl FloatingMaskPolicy {
+    /// Resolves the policy for a project document. The representative is the
+    /// first automatically detected floating-control mask in document stitch
+    /// order and only exists under
+    /// [`FloatingControlMode::KeepOneRepresentative`].
+    pub fn for_document(doc: &ProjectDocument) -> Self {
+        let representative =
+            if doc.floating_control_mode == FloatingControlMode::KeepOneRepresentative {
+                doc.stitches.iter().find_map(|stitch| {
+                    stitch
+                        .floating_masks
+                        .iter()
+                        .position(|mask| mask.mask_type == MaskType::FloatingControl)
+                        .map(|mask_index| (stitch.id, mask_index))
+                })
+            } else {
+                None
+            };
+        Self {
+            mode: doc.floating_control_mode,
+            representative,
+        }
+    }
+
+    /// Whether the automatically detected floating-control mask at
+    /// `mask_index` of the stitch identified by `stitch_id` removes content
+    /// under this policy.
+    pub fn removes_floating_control(&self, stitch_id: Uuid, mask_index: usize) -> bool {
+        match self.mode {
+            FloatingControlMode::PreserveEverything => false,
+            FloatingControlMode::KeepOneRepresentative => {
+                self.representative != Some((stitch_id, mask_index))
+            }
+            FloatingControlMode::RemoveRepeated | FloatingControlMode::Manual => true,
+        }
+    }
+
+    /// Whether the mask at `mask_index` of `stitch_id` is the single
+    /// representative kept visible under
+    /// [`FloatingControlMode::KeepOneRepresentative`].
+    pub fn kept_representative(&self, stitch_id: Uuid, mask_index: usize) -> bool {
+        self.representative == Some((stitch_id, mask_index))
+    }
+
+    /// Whether `mask` removes content, honoring user-authored mask types
+    /// before consulting the floating-control policy.
+    pub fn removes_mask(&self, stitch_id: Uuid, mask_index: usize, mask: &MaskRegion) -> bool {
+        match mask.mask_type {
+            MaskType::Keep => false,
+            MaskType::Ignore => true,
+            MaskType::FloatingControl => self.removes_floating_control(stitch_id, mask_index),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Edge {
     Left,
@@ -440,6 +510,7 @@ mod tests {
     use image::Rgba;
 
     use super::*;
+    use crate::types::{AlignmentResult, AlignmentStatus, CompositionMode, ExportSettings, Stitch};
 
     #[test]
     fn edge_aware_expansion_includes_a_high_contrast_halo() {
@@ -582,5 +653,131 @@ mod tests {
 
         assert!(masked.is_empty());
         assert!(kept.is_empty());
+    }
+
+    fn stitch_with_masks(masks: Vec<MaskRegion>) -> Stitch {
+        Stitch {
+            id: Uuid::new_v4(),
+            above_source_id: Uuid::new_v4(),
+            below_source_id: Uuid::new_v4(),
+            alignment: AlignmentResult {
+                offset_y: 0,
+                offset_x: 0,
+                confidence: 0.9,
+                ambiguity: 0.0,
+                overlap_height: 1,
+                content_coverage: 0.5,
+                fixed_overlay_coverage: 0.0,
+                status: AlignmentStatus::Accepted,
+            },
+            seam_path: Vec::new(),
+            seam_origin: crate::types::SeamOrigin::Auto,
+            floating_masks: masks,
+            manual_offset_adjustment: (0, 0),
+            manual_override: false,
+            enabled: true,
+        }
+    }
+
+    fn policy_document(mode: FloatingControlMode, stitches: Vec<Stitch>) -> ProjectDocument {
+        ProjectDocument {
+            version: "1".into(),
+            engine_version: "1".into(),
+            composition_mode: CompositionMode::SmartVertical,
+            floating_control_mode: mode,
+            sources: Vec::new(),
+            source_placements: Vec::new(),
+            stitches,
+            annotations: Vec::new(),
+            export_settings: ExportSettings::default(),
+            crop: None,
+            device_frame: None,
+        }
+    }
+
+    fn floating_mask() -> MaskRegion {
+        MaskRegion {
+            x: 1,
+            y: 1,
+            width: 2,
+            height: 2,
+            mask_type: MaskType::FloatingControl,
+        }
+    }
+
+    #[test]
+    fn remove_repeated_removes_every_automatic_mask() {
+        let stitch = stitch_with_masks(vec![
+            floating_mask(),
+            MaskRegion {
+                mask_type: MaskType::Keep,
+                ..floating_mask()
+            },
+            MaskRegion {
+                mask_type: MaskType::Ignore,
+                ..floating_mask()
+            },
+        ]);
+        let document = policy_document(FloatingControlMode::RemoveRepeated, vec![stitch]);
+        let policy = FloatingMaskPolicy::for_document(&document);
+        let stitch = &document.stitches[0];
+
+        assert!(policy.removes_mask(stitch.id, 0, &stitch.floating_masks[0]));
+        assert!(!policy.removes_mask(stitch.id, 1, &stitch.floating_masks[1]));
+        assert!(policy.removes_mask(stitch.id, 2, &stitch.floating_masks[2]));
+    }
+
+    #[test]
+    fn keep_one_representative_keeps_only_the_first_automatic_mask() {
+        let first = stitch_with_masks(vec![floating_mask(), floating_mask()]);
+        let second = stitch_with_masks(vec![floating_mask()]);
+        let document = policy_document(
+            FloatingControlMode::KeepOneRepresentative,
+            vec![first, second],
+        );
+        let policy = FloatingMaskPolicy::for_document(&document);
+        let first = &document.stitches[0];
+        let second = &document.stitches[1];
+
+        assert!(!policy.removes_floating_control(first.id, 0));
+        assert!(policy.removes_floating_control(first.id, 1));
+        assert!(policy.removes_floating_control(second.id, 0));
+    }
+
+    #[test]
+    fn keep_one_representative_skips_stitches_without_automatic_masks() {
+        let kept_only = stitch_with_masks(vec![MaskRegion {
+            mask_type: MaskType::Keep,
+            ..floating_mask()
+        }]);
+        let detected = stitch_with_masks(vec![floating_mask()]);
+        let document = policy_document(
+            FloatingControlMode::KeepOneRepresentative,
+            vec![kept_only, detected],
+        );
+        let policy = FloatingMaskPolicy::for_document(&document);
+        let detected = &document.stitches[1];
+
+        assert!(!policy.removes_floating_control(detected.id, 0));
+    }
+
+    #[test]
+    fn preserve_everything_keeps_all_automatic_masks() {
+        let stitch = stitch_with_masks(vec![floating_mask()]);
+        let document = policy_document(FloatingControlMode::PreserveEverything, vec![stitch]);
+        let policy = FloatingMaskPolicy::for_document(&document);
+        let stitch = &document.stitches[0];
+
+        assert!(!policy.removes_floating_control(stitch.id, 0));
+    }
+
+    #[test]
+    fn manual_mode_removes_stored_automatic_masks() {
+        let stitch = stitch_with_masks(vec![floating_mask()]);
+        let document = policy_document(FloatingControlMode::Manual, vec![stitch]);
+        let policy = FloatingMaskPolicy::for_document(&document);
+        let stitch = &document.stitches[0];
+
+        assert!(policy.removes_floating_control(stitch.id, 0));
     }
 }

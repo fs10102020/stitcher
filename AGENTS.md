@@ -103,7 +103,7 @@ projects/{id}/
 - PDF export is streamed via `stitch_formats::multipage_pdf_stream`. The zlib writer produces uncompressed DEFLATE store blocks — viewers may recompress.
 - `AlignmentStatus` has an `is_rejected()` method on `stitch_core::types`. Use it instead of writing a match on the four rejected variants.
 - `stitch_bridge::operation` runs long engine work on dedicated threads with cancellation tokens and a 256-entry event deque polled from Flutter. Progress reporting and cancellation flow through this module.
-- The `floating_detection` module in `stitch_core` drives floating-control classification and reconstruction. `classify_tiles` produces masks, `expand_masks_edge_aware` grows them, `reconstruct_obscured_regions` substitutes unobstructed pixels.
+- The `floating_detection` module (`stitch_core::floating`) drives floating-control classification and reconstruction. `classify_tiles` produces masks, `expand_masks_edge_aware` grows them, `reconstruct_obscured_regions` substitutes unobstructed pixels. `FloatingMaskPolicy` applies `FloatingControlMode` at render time — detected masks stay `FloatingControl` in stored projects (never rewritten to `Keep`), so mode switches take effect without reanalysis.
 
 ## Repository layout
 

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use image::{GenericImageView, Rgb, Rgba, RgbaImage};
 use stitch_core::floating::{
-    reconstruct_obscured_regions, ReconstructedRegion, ReconstructionCandidate,
+    reconstruct_obscured_regions, FloatingMaskPolicy, ReconstructedRegion, ReconstructionCandidate,
 };
 use stitch_core::types::{
     Annotation, CompositionMode, ExportFormat, FloatingControlMode, MaskRegion, MaskType,
@@ -392,6 +392,7 @@ pub(crate) fn build_reconstruction_regions(
     {
         return Ok(Vec::new());
     }
+    let floating_policy = FloatingMaskPolicy::for_document(doc);
 
     let candidates: Vec<ReconstructionCandidate<'_>> = layout
         .placements
@@ -420,18 +421,28 @@ pub(crate) fn build_reconstruction_regions(
         else {
             continue;
         };
-        if !stitch.enabled
-            || !stitch
-                .floating_masks
-                .iter()
-                .any(|mask| matches!(mask.mask_type, MaskType::FloatingControl | MaskType::Ignore))
-        {
+        // Keep masks stay in the list so they continue to shield overlapping
+        // floating regions from reconstruction; only policy-kept automatic
+        // masks (the KeepOneRepresentative pick) drop out entirely.
+        let mut has_removable = false;
+        let active_masks: Vec<MaskRegion> = stitch
+            .floating_masks
+            .iter()
+            .enumerate()
+            .filter(|(mask_index, mask)| {
+                let removes = floating_policy.removes_mask(stitch.id, *mask_index, mask);
+                has_removable |= removes;
+                removes || mask.mask_type == MaskType::Keep
+            })
+            .map(|(_, mask)| mask.clone())
+            .collect();
+        if !stitch.enabled || !has_removable {
             continue;
         }
 
         let mut regions = reconstruct_obscured_regions(
             (placement.x, placement.y),
-            &stitch.floating_masks,
+            &active_masks,
             &candidates,
             |candidate_index| {
                 let candidate_placement = &layout.placements[candidate_index];
@@ -515,6 +526,7 @@ struct RegionRenderRequest<'a> {
     output_width: u32,
     output_height: u32,
     options: &'a CompositeOptions,
+    floating_policy: &'a FloatingMaskPolicy,
     include_document_border: bool,
 }
 
@@ -534,6 +546,7 @@ fn render_region(
         output_width,
         output_height,
         options,
+        floating_policy,
         include_document_border,
     } = request;
     let mut stripe = RgbaImage::from_pixel(view.width, view.height, Rgba(options.background_color));
@@ -558,6 +571,7 @@ fn render_region(
                 stitches,
                 view,
                 options,
+                floating_policy,
             );
         } else if has_png_signature(path)? {
             composite_streaming_png(
@@ -568,6 +582,7 @@ fn render_region(
                 stitches,
                 view,
                 options,
+                floating_policy,
             )?;
         } else {
             let required = rgba_bytes(source.width, source.height)?;
@@ -601,6 +616,10 @@ fn render_region(
     Ok(stripe)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "compositing keeps geometry, source, and render policy explicit"
+)]
 fn composite_decoded_source(
     destination: &mut RgbaImage,
     decoded: &RgbaImage,
@@ -609,6 +628,7 @@ fn composite_decoded_source(
     stitches: &[Stitch],
     view: ViewRect,
     options: &CompositeOptions,
+    floating_policy: &FloatingMaskPolicy,
 ) {
     let left = placement.x.max(view.x);
     let top = placement.y.max(view.y);
@@ -621,7 +641,14 @@ fn composite_decoded_source(
         for doc_x in left..right {
             let source_x = (doc_x - placement.x) as u32;
             if !source_pixel_is_visible(
-                source_x, source_y, doc_x, doc_y, placement, stitches, options,
+                source_x,
+                source_y,
+                doc_x,
+                doc_y,
+                placement,
+                stitches,
+                options,
+                floating_policy,
             ) {
                 continue;
             }
@@ -634,6 +661,10 @@ fn composite_decoded_source(
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "streaming compositing keeps geometry, source, and render policy explicit"
+)]
 fn composite_streaming_png(
     destination: &mut RgbaImage,
     source: &SourceAsset,
@@ -642,6 +673,7 @@ fn composite_streaming_png(
     stitches: &[Stitch],
     view: ViewRect,
     options: &CompositeOptions,
+    floating_policy: &FloatingMaskPolicy,
 ) -> Result<(), String> {
     let file =
         File::open(path).map_err(|error| format!("open PNG source {}: {error}", path.display()))?;
@@ -685,7 +717,14 @@ fn composite_streaming_png(
         for source_x in source_left..source_right {
             let doc_x = placement.x + i64::from(source_x);
             if !source_pixel_is_visible(
-                source_x, source_y, doc_x, doc_y, placement, stitches, options,
+                source_x,
+                source_y,
+                doc_x,
+                doc_y,
+                placement,
+                stitches,
+                options,
+                floating_policy,
             ) {
                 continue;
             }
@@ -700,6 +739,10 @@ fn composite_streaming_png(
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "pixel visibility keeps seam, mask, and render policy explicit"
+)]
 pub(crate) fn source_pixel_is_visible(
     source_x: u32,
     source_y: u32,
@@ -708,6 +751,7 @@ pub(crate) fn source_pixel_is_visible(
     placement: &PlacedSource,
     stitches: &[Stitch],
     options: &CompositeOptions,
+    floating_policy: &FloatingMaskPolicy,
 ) -> bool {
     if options.enable_seams {
         if let Some(stitch_index) = placement.incoming_stitch {
@@ -736,22 +780,27 @@ pub(crate) fn source_pixel_is_visible(
     let Some(stitch_index) = placement.outgoing_stitch else {
         return true;
     };
+    let stitch = &stitches[stitch_index];
     mask_allows_pixel(
-        &stitches[stitch_index].floating_masks,
+        &stitch.floating_masks,
+        stitch.id,
         source_x,
         source_y,
         options.enable_floating_removal,
+        floating_policy,
     )
 }
 
 fn mask_allows_pixel(
     masks: &[MaskRegion],
+    stitch_id: Uuid,
     source_x: u32,
     source_y: u32,
     remove_floating: bool,
+    floating_policy: &FloatingMaskPolicy,
 ) -> bool {
     let mut ignored = false;
-    for mask in masks {
+    for (mask_index, mask) in masks.iter().enumerate() {
         let contains = source_x >= mask.x
             && source_y >= mask.y
             && source_x < mask.x.saturating_add(mask.width)
@@ -762,6 +811,15 @@ fn mask_allows_pixel(
         match mask.mask_type {
             MaskType::Keep => return true,
             MaskType::Ignore => ignored = true,
+            // The KeepOneRepresentative pick behaves exactly like a
+            // user-authored Keep mask for its pixels. All other policy-kept
+            // masks (PreserveEverything) fall through as no-ops, preserving
+            // the historic Ignore ordering semantics.
+            MaskType::FloatingControl
+                if floating_policy.kept_representative(stitch_id, mask_index) =>
+            {
+                return true;
+            }
             MaskType::FloatingControl if remove_floating => ignored = true,
             MaskType::FloatingControl => {}
         }
@@ -1126,6 +1184,7 @@ fn write_png_rows(
         .map_err(|error| format!("start PNG stream: {error}"))?;
 
     let mut local_y = 0u32;
+    let floating_policy = FloatingMaskPolicy::for_document(doc);
     while local_y < image_height {
         let height = stripe_height.min(image_height - local_y);
         let global_y = output_y_start.saturating_add(local_y);
@@ -1148,6 +1207,7 @@ fn write_png_rows(
                 output_width: document_view.width,
                 output_height: document_view.height,
                 options,
+                floating_policy: &floating_policy,
                 include_document_border: doc.export_settings.include_borders,
             },
             cache,
@@ -1276,6 +1336,7 @@ fn render_scaled_export(
             .map_err(|error| format!("create scaled export spool: {error}"))?;
         let mut spool = BufWriter::new(spool_file);
         let mut y = 0u32;
+        let floating_policy = FloatingMaskPolicy::for_document(doc);
         while y < view.height {
             let height = plan.height.min(view.height - y);
             let stripe = render_region(
@@ -1296,6 +1357,7 @@ fn render_scaled_export(
                     output_width: view.width,
                     output_height: view.height,
                     options,
+                    floating_policy: &floating_policy,
                     include_document_border: doc.export_settings.include_borders,
                 },
                 &mut cache,
@@ -1450,6 +1512,7 @@ fn render_streaming_jpeg(
         .ok_or_else(|| "JPEG dimensions overflow this platform".to_string())?;
     let mut y = 0u32;
     let render_result = (|| -> Result<(), String> {
+        let floating_policy = FloatingMaskPolicy::for_document(doc);
         while y < view.height {
             let height = plan.height.min(view.height - y);
             let stripe = render_region(
@@ -1470,6 +1533,7 @@ fn render_streaming_jpeg(
                     output_width: view.width,
                     output_height: view.height,
                     options,
+                    floating_policy: &floating_policy,
                     include_document_border: doc.export_settings.include_borders,
                 },
                 &mut cache,
@@ -1592,6 +1656,7 @@ fn render_multipage_pdf(
     let mut cache = SourceCache::new(plan.cache_bytes);
     let mut page_spools = TemporaryPaths::default();
     let mut page_y = 0u32;
+    let floating_policy = FloatingMaskPolicy::for_document(doc);
     while page_y < view.height {
         let current_page_height = page_height.min(view.height - page_y);
         let page_path = temporary_sibling(output_path, &format!("pdf-page-{page_y}"))?;
@@ -1623,6 +1688,7 @@ fn render_multipage_pdf(
                     output_width: view.width,
                     output_height: view.height,
                     options,
+                    floating_policy: &floating_policy,
                     include_document_border: doc.export_settings.include_borders,
                 },
                 &mut cache,

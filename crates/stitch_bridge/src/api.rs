@@ -1553,11 +1553,6 @@ pub fn reanalyze_join(
     if document.floating_control_mode == FloatingControlMode::Manual {
         replacement.floating_masks = previous.floating_masks.clone();
     }
-    if document.floating_control_mode == FloatingControlMode::KeepOneRepresentative {
-        for mask in &mut replacement.floating_masks {
-            mask.mask_type = stitch_core::types::MaskType::Keep;
-        }
-    }
     stitch_core::analysis::reconcile_manual_stitch_geometry(
         &mut replacement,
         above_source.width,
@@ -1706,7 +1701,6 @@ fn analyze_project_worker(
     let pair_count = document.sources.len() - 1;
     let previous_stitches = document.stitches.clone();
     let mut stitches = Vec::with_capacity(pair_count);
-    let mut representative_kept = false;
     for index in 0..pair_count {
         reporter.check_cancelled()?;
         let above_source = &document.sources[index];
@@ -1758,21 +1752,18 @@ fn analyze_project_worker(
             automatic_seam,
             detected_masks,
         );
+        // Detected masks stay FloatingControl in the stored document; the
+        // render-time FloatingMaskPolicy applies KeepOneRepresentative and
+        // friends non-destructively, so mode switches need no reanalysis.
         match document.floating_control_mode {
             FloatingControlMode::Manual => {
                 if let Some(previous) = previous {
                     stitch.floating_masks = previous.floating_masks.clone();
                 }
             }
-            FloatingControlMode::KeepOneRepresentative => {
-                if !representative_kept && !stitch.floating_masks.is_empty() {
-                    for mask in &mut stitch.floating_masks {
-                        mask.mask_type = MaskType::Keep;
-                    }
-                    representative_kept = true;
-                }
-            }
-            FloatingControlMode::RemoveRepeated | FloatingControlMode::PreserveEverything => {}
+            FloatingControlMode::KeepOneRepresentative
+            | FloatingControlMode::RemoveRepeated
+            | FloatingControlMode::PreserveEverything => {}
         }
         stitch_core::analysis::reconcile_manual_stitch_geometry(
             &mut stitch,
@@ -2581,6 +2572,53 @@ mod tests {
             loaded.floating_control_mode,
             FloatingControlMode::KeepOneRepresentative
         );
+    }
+
+    #[test]
+    fn keep_one_representative_reanalysis_does_not_rewrite_stored_masks() {
+        let directory = synthetic_project(2, 64, 128);
+        let project_path = directory.path().to_string_lossy().into_owned();
+        let mut document =
+            stitch_core::project::load_project(directory.path()).expect("project loads");
+        document.floating_control_mode = FloatingControlMode::KeepOneRepresentative;
+        let stitch_id = Uuid::new_v4();
+        document.stitches.push(Stitch {
+            id: stitch_id,
+            above_source_id: document.sources[0].id,
+            below_source_id: document.sources[1].id,
+            alignment: AlignmentResult {
+                offset_y: 96,
+                offset_x: 0,
+                confidence: 0.9,
+                ambiguity: 0.1,
+                overlap_height: 32,
+                content_coverage: 0.8,
+                fixed_overlay_coverage: 0.0,
+                status: AlignmentStatus::Accepted,
+            },
+            seam_path: vec![(0.0, 100.0), (63.0, 100.0)],
+            seam_origin: SeamOrigin::Manual,
+            floating_masks: vec![MaskRegion {
+                x: 4,
+                y: 80,
+                width: 8,
+                height: 8,
+                mask_type: MaskType::FloatingControl,
+            }],
+            manual_offset_adjustment: (0, 0),
+            manual_override: false,
+            enabled: true,
+        });
+        stitch_core::project::save_project(&document, directory.path())
+            .expect("project should save");
+
+        reanalyze_join(project_path, stitch_id.to_string(), None).expect("reanalysis succeeds");
+
+        let reanalyzed =
+            stitch_core::project::load_project(directory.path()).expect("project reloads");
+        let masks = &reanalyzed.stitches[0].floating_masks;
+        assert_eq!(masks.len(), 1);
+        assert_eq!(masks[0].mask_type, MaskType::FloatingControl);
     }
 
     #[test]

@@ -4,9 +4,10 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use image::{imageops::FilterType, Rgba, RgbaImage};
+use stitch_core::floating::FloatingMaskPolicy;
 use stitch_core::project;
 use stitch_core::types::{
-    above_source_overlap, FloatingControlMode, MaskRegion, MaskType, ProjectDocument, SourceAsset,
+    above_source_overlap, FloatingControlMode, MaskRegion, ProjectDocument, SourceAsset,
 };
 use uuid::Uuid;
 
@@ -50,6 +51,7 @@ pub fn render_preview(
     }
 
     let sources = project_sources(project_dir, &doc);
+    let floating_policy = FloatingMaskPolicy::for_document(&doc);
     let mut preview = RgbaImage::from_pixel(
         preview_width,
         preview_height,
@@ -73,6 +75,7 @@ pub fn render_preview(
             view,
             scale,
             &options,
+            &floating_policy,
         );
     }
 
@@ -124,6 +127,7 @@ fn composite_scaled_source(
     view: ViewRect,
     scale: f64,
     options: &CompositeOptions,
+    floating_policy: &FloatingMaskPolicy,
 ) {
     let destination_origin_x = ((placement.x - view.x) as f64 * scale).round() as i64;
     let destination_origin_y = ((placement.y - view.y) as f64 * scale).round() as i64;
@@ -152,6 +156,7 @@ fn composite_scaled_source(
                 placement,
                 &doc.stitches,
                 options,
+                floating_policy,
             ) {
                 continue;
             }
@@ -391,6 +396,7 @@ pub fn render_seam_preview_crop(
     };
     let remove_floating_masks =
         doc.floating_control_mode != FloatingControlMode::PreserveEverything;
+    let floating_policy = FloatingMaskPolicy::for_document(&doc);
     for y in 0..preview_height {
         let above_y = view.1 + source_coordinate(y, preview_height, view.3);
         for x in 0..preview_width {
@@ -406,13 +412,17 @@ pub fn render_seam_preview_crop(
             .then(|| *below.get_pixel(below_x as u32, below_y as u32));
             let above_allowed = above_pixel.is_some_and(|_| {
                 !remove_floating_masks
-                    || !stitch.floating_masks.iter().any(|mask| {
-                        above_x >= mask.x
-                            && above_y >= mask.y
-                            && above_x < mask.x.saturating_add(mask.width)
-                            && above_y < mask.y.saturating_add(mask.height)
-                            && !matches!(mask.mask_type, MaskType::Keep)
-                    })
+                    || !stitch
+                        .floating_masks
+                        .iter()
+                        .enumerate()
+                        .any(|(mask_index, mask)| {
+                            above_x >= mask.x
+                                && above_y >= mask.y
+                                && above_x < mask.x.saturating_add(mask.width)
+                                && above_y < mask.y.saturating_add(mask.height)
+                                && floating_policy.removes_mask(stitch.id, mask_index, mask)
+                        })
             });
             let seam_y =
                 seam_y_at_local(&stitch.seam_path, f64::from(above_x)).unwrap_or(seam_midpoint);

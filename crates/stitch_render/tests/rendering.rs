@@ -242,6 +242,145 @@ fn preserve_everything_does_not_mask_or_reconstruct_floating_controls() {
     assert_eq!(*output.get_pixel(1, 1), Rgba([200, 10, 20, 255]));
 }
 
+const MODE_RED: Rgba<u8> = Rgba([220, 30, 30, 255]);
+const MODE_GREEN: Rgba<u8> = Rgba([30, 180, 60, 255]);
+const MODE_BLUE: Rgba<u8> = Rgba([40, 60, 220, 255]);
+
+/// Three stacked frames with one automatically detected floating-control mask
+/// on each join, placed so the mask sits where only the above source is
+/// visible. Document column x=1 then reads: red, policy-dependent, green,
+/// policy-dependent, blue.
+fn floating_mode_document(directory: &Path) -> ProjectDocument {
+    let red = write_source(
+        directory,
+        "mode-red.png",
+        &RgbaImage::from_pixel(4, 4, MODE_RED),
+        &"a".repeat(64),
+    );
+    let green = write_source(
+        directory,
+        "mode-green.png",
+        &RgbaImage::from_pixel(4, 4, MODE_GREEN),
+        &"b".repeat(64),
+    );
+    let blue = write_source(
+        directory,
+        "mode-blue.png",
+        &RgbaImage::from_pixel(4, 4, MODE_BLUE),
+        &"c".repeat(64),
+    );
+    let mask = || MaskRegion {
+        x: 1,
+        y: 2,
+        width: 2,
+        height: 1,
+        mask_type: MaskType::FloatingControl,
+    };
+    let mut first = accepted_stitch(&red, &green, 0, 2);
+    first.seam_path = vec![(0.0, 3.0), (3.0, 3.0)];
+    first.floating_masks.push(mask());
+    let mut second = accepted_stitch(&green, &blue, 0, 2);
+    second.seam_path = vec![(0.0, 3.0), (3.0, 3.0)];
+    second.floating_masks.push(mask());
+    document(vec![red, green, blue], vec![first, second])
+}
+
+fn mode_column(directory: &TempDir, mode: FloatingControlMode, name: &str) -> [Rgba<u8>; 5] {
+    let mut document = floating_mode_document(directory.path());
+    document.floating_control_mode = mode;
+    let output = render_png(directory, &document, &CompositeOptions::default(), name);
+    [1, 2, 3, 4, 5].map(|y| *output.get_pixel(1, y))
+}
+
+#[test]
+fn floating_control_modes_apply_at_render_time() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+
+    // Both automatic masks remove; reconstruction borrows from the neighbors.
+    assert_eq!(
+        mode_column(
+            &directory,
+            FloatingControlMode::RemoveRepeated,
+            "mode-rr.png"
+        ),
+        [MODE_RED, MODE_GREEN, MODE_GREEN, MODE_BLUE, MODE_BLUE]
+    );
+    // The first automatic mask is the kept representative; the second still
+    // removes and reconstructs.
+    assert_eq!(
+        mode_column(
+            &directory,
+            FloatingControlMode::KeepOneRepresentative,
+            "mode-kor.png"
+        ),
+        [MODE_RED, MODE_RED, MODE_GREEN, MODE_BLUE, MODE_BLUE]
+    );
+    // Nothing is removed.
+    assert_eq!(
+        mode_column(
+            &directory,
+            FloatingControlMode::PreserveEverything,
+            "mode-preserve.png"
+        ),
+        [MODE_RED, MODE_RED, MODE_GREEN, MODE_GREEN, MODE_BLUE]
+    );
+    // Stored automatic masks still remove under manual mask authorship.
+    assert_eq!(
+        mode_column(&directory, FloatingControlMode::Manual, "mode-manual.png"),
+        [MODE_RED, MODE_GREEN, MODE_GREEN, MODE_BLUE, MODE_BLUE]
+    );
+}
+
+#[test]
+fn keep_one_representative_applies_to_the_full_preview_without_reanalysis() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let mut document = floating_mode_document(directory.path());
+    document.floating_control_mode = FloatingControlMode::KeepOneRepresentative;
+    stitch_core::project::save_project(&document, directory.path())
+        .expect("mode project should save");
+    fs::create_dir_all(directory.path().join("previews")).expect("previews directory");
+
+    let (preview_path, width, height) =
+        stitch_render::render_preview(directory.path(), 4096).expect("preview should render");
+    let preview = image::open(preview_path)
+        .expect("preview should decode")
+        .into_rgba8();
+
+    assert_eq!((width, height), (4, 8));
+    assert_eq!(*preview.get_pixel(1, 2), MODE_RED);
+    assert_eq!(*preview.get_pixel(1, 4), MODE_BLUE);
+}
+
+#[test]
+fn keep_one_representative_applies_to_the_selected_pair_preview() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let mut document = floating_mode_document(directory.path());
+    document.floating_control_mode = FloatingControlMode::KeepOneRepresentative;
+    let representative_id = document.stitches[0].id;
+    let duplicate_id = document.stitches[1].id;
+    stitch_core::project::save_project(&document, directory.path())
+        .expect("mode project should save");
+    fs::create_dir_all(directory.path().join("previews")).expect("previews directory");
+
+    let representative =
+        stitch_render::preview::render_seam_preview_crop(directory.path(), representative_id, None)
+            .expect("representative pair preview should render");
+    let representative_image = image::open(representative.path)
+        .expect("representative pair preview should decode")
+        .into_rgba8();
+    let duplicate =
+        stitch_render::preview::render_seam_preview_crop(directory.path(), duplicate_id, None)
+            .expect("duplicate pair preview should render");
+    let duplicate_image = image::open(duplicate.path)
+        .expect("duplicate pair preview should decode")
+        .into_rgba8();
+
+    // Both crops originate at the overlap's top-left; the mask sits at
+    // above-local (1, 2), which is preview pixel (1, 0) for both pairs.
+    assert_eq!(*representative_image.get_pixel(1, 0), MODE_RED);
+    assert_eq!(*duplicate_image.get_pixel(1, 0), MODE_BLUE);
+}
+
 #[test]
 fn signed_alignment_offsets_expand_and_normalize_canvas_bounds() {
     let directory = tempfile::tempdir().expect("temporary directory");
