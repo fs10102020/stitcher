@@ -367,6 +367,10 @@ class _MockGateway implements StitchEngineGateway {
   }) => Future<ProjectDescriptor>.error(UnimplementedError());
 
   @override
+  Future<ProjectDescriptor> resetSeamToAutomatic(String projectId, String joinId) =>
+      Future<ProjectDescriptor>.error(UnimplementedError());
+
+  @override
   Future<String> updateAnnotations(String projectId, String annotationsJson) =>
       Future<String>.error(UnimplementedError());
 

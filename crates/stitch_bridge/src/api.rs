@@ -8,7 +8,7 @@ use stitch_core::types::{
     above_source_overlap, fit_seam_path_to_overlap, validate_manual_seam_path, AlignmentOptions,
     AlignmentStatus, Annotation, CompositionMode, CropRect, ExportFormat, ExportSettings,
     FloatingControlMode, IngestRequest, IngestSource, MaskRegion, MaskType, ProjectDocument,
-    SeamOrigin,
+    SeamOrigin, Stitch,
 };
 use stitch_core::video::{
     select_video_keyframes_cancellable, DecodedVideoFrame, VideoKeyframeOptions,
@@ -1484,6 +1484,33 @@ pub fn reanalyze_join(
         .map_err(|_| crate::project_access::write_failed())?;
     let mut document = load_document(&project_dir)?;
     let seam_id = parse_uuid(&seam_id, "invalidSeamId")?;
+    reanalyze_join_inner(&mut document, &project_dir, seam_id, options, false)
+}
+
+/// Discards every user edit on a selected join and regenerates the automatic
+/// seam with fresh alignment. The join reverts to [`SeamOrigin::Auto`] and
+/// floating-control masks follow the document's current policy.
+pub fn reset_seam_to_automatic(
+    project_dir: String,
+    seam_id: String,
+) -> Result<ProjectDescriptor, BridgeError> {
+    let project_dir = PathBuf::from(project_dir);
+    let project_access = crate::project_access::for_project(&project_dir)?;
+    let _project_write = project_access
+        .write()
+        .map_err(|_| crate::project_access::write_failed())?;
+    let mut document = load_document(&project_dir)?;
+    let seam_id = parse_uuid(&seam_id, "invalidSeamId")?;
+    reanalyze_join_inner(&mut document, &project_dir, seam_id, None, true)
+}
+
+fn reanalyze_join_inner(
+    document: &mut ProjectDocument,
+    project_dir: &Path,
+    seam_id: Uuid,
+    options: Option<AlignmentOptionsDto>,
+    reset_to_auto: bool,
+) -> Result<ProjectDescriptor, BridgeError> {
     let stitch_index = document
         .stitches
         .iter()
@@ -1542,15 +1569,29 @@ pub fn reanalyze_join(
         }
         _ => Vec::new(),
     };
+    let preserved_previous = if reset_to_auto {
+        // Strip manual state so merge_analyzed_stitch regenerates the
+        // automatic seam and masks instead of preserving user edits.
+        Some(Stitch {
+            seam_origin: SeamOrigin::Auto,
+            seam_path: Vec::new(),
+            manual_offset_adjustment: (0, 0),
+            manual_override: false,
+            floating_masks: Vec::new(),
+            ..previous.clone()
+        })
+    } else {
+        Some(previous.clone())
+    };
     let mut replacement = stitch_core::analysis::merge_analyzed_stitch(
-        Some(&previous),
+        preserved_previous.as_ref(),
         previous.above_source_id,
         previous.below_source_id,
         alignment,
         automatic_seam,
         detected_masks,
     );
-    if document.floating_control_mode == FloatingControlMode::Manual {
+    if !reset_to_auto && document.floating_control_mode == FloatingControlMode::Manual {
         replacement.floating_masks = previous.floating_masks.clone();
     }
     stitch_core::analysis::reconcile_manual_stitch_geometry(
@@ -1562,9 +1603,9 @@ pub fn reanalyze_join(
     );
     document.stitches[stitch_index] = replacement;
     document.rebuild_source_placements();
-    stitch_core::project::save_project(&document, &project_dir)
+    stitch_core::project::save_project(document, project_dir)
         .map_err(|error| core_error("projectSaveFailed", error))?;
-    descriptor(&project_dir, &document)
+    descriptor(project_dir, document)
 }
 
 pub fn update_annotations(
@@ -2619,6 +2660,52 @@ mod tests {
         let masks = &reanalyzed.stitches[0].floating_masks;
         assert_eq!(masks.len(), 1);
         assert_eq!(masks[0].mask_type, MaskType::FloatingControl);
+    }
+
+    #[test]
+    fn reset_seam_reverts_a_manual_join_to_the_fresh_automatic_seam() {
+        let directory = synthetic_project(2, 4, 4);
+        let project_path = directory.path().to_string_lossy().into_owned();
+        let mut document =
+            stitch_core::project::load_project(directory.path()).expect("project loads");
+        let stitch_id = Uuid::new_v4();
+        document.stitches.push(Stitch {
+            id: stitch_id,
+            above_source_id: document.sources[0].id,
+            below_source_id: document.sources[1].id,
+            alignment: AlignmentResult {
+                offset_y: 2,
+                offset_x: 0,
+                confidence: 0.6,
+                ambiguity: 0.2,
+                overlap_height: 2,
+                content_coverage: 0.5,
+                fixed_overlay_coverage: 0.0,
+                status: AlignmentStatus::Accepted,
+            },
+            seam_path: vec![(0.0, 2.5), (3.0, 2.5)],
+            seam_origin: SeamOrigin::Manual,
+            floating_masks: vec![MaskRegion {
+                x: 0,
+                y: 2,
+                width: 1,
+                height: 1,
+                mask_type: MaskType::FloatingControl,
+            }],
+            manual_offset_adjustment: (0, 0),
+            manual_override: false,
+            enabled: true,
+        });
+        stitch_core::project::save_project(&document, directory.path())
+            .expect("project should save");
+
+        reset_seam_to_automatic(project_path, stitch_id.to_string()).expect("reset succeeds");
+
+        let reset = stitch_core::project::load_project(directory.path()).expect("project reloads");
+        let stitch = &reset.stitches[0];
+        assert_eq!(stitch.seam_origin, SeamOrigin::Auto);
+        assert_eq!(stitch.manual_offset_adjustment, (0, 0));
+        assert!(!stitch.manual_override);
     }
 
     #[test]

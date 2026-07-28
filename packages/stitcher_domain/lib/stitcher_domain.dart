@@ -885,6 +885,17 @@ abstract interface class StitchEngineGateway {
     const EngineUnavailableException('Join re-analysis is unavailable.'),
   );
 
+  /// Clears every user edit on a selected join and replaces it with a fresh
+  /// automatic seam backed by re-alignment. The join reverts to
+  /// [SeamOrigin.auto] and the document's floating-control policy applies
+  /// without reanalysis.
+  Future<ProjectDescriptor> resetSeamToAutomatic(
+    String projectId,
+    String joinId,
+  ) => Future<ProjectDescriptor>.error(
+    const EngineUnavailableException('Seam reset is unavailable.'),
+  );
+
   Future<String> updateAnnotations(String projectId, String annotationsJson) =>
       Future<String>.error(
         const EngineUnavailableException('Annotation updates are unavailable.'),

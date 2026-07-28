@@ -541,6 +541,10 @@ class UnavailableStitchEngineGateway implements StitchEngineGateway {
   );
 
   @override
+  Future<ProjectDescriptor> resetSeamToAutomatic(String projectId, String joinId) =>
+      Future<ProjectDescriptor>.error(EngineUnavailableException(_availabilityMessage));
+
+  @override
   Future<String> updateAnnotations(String projectId, String annotationsJson) =>
       Future<String>.error(EngineUnavailableException(_availabilityMessage));
 

@@ -7,8 +7,8 @@ import 'frb_generated.dart';
 import 'operation.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `analyze_project_worker`, `apply_seam_update`, `core_error`, `descriptor`, `grouping_descriptor`, `grouping_mime_type`, `load_document`, `parse_uuid`, `project_load_error`, `project_recovery_error`, `resolve`, `resolve`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `BridgePairDecision`, `GroupingAlignmentDescriptor`, `GroupingPairEvidenceDescriptor`, `GroupingResultDescriptor`, `ScreenshotGroupDescriptor`
+// These functions are ignored because they are not marked as `pub`: `analyze_project_worker`, `apply_seam_update`, `core_error`, `descriptor`, `grouping_descriptor`, `grouping_mime_type`, `load_document`, `parse_uuid`, `project_load_error`, `project_recovery_error`, `reanalyze_join_inner`, `resolve`, `resolve`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `BridgePairDecision`, `GroupingAlignmentDescriptor`, `GroupingPairEvidenceDescriptor`, `GroupingResultDescriptor`, `ScreenshotGroupDescriptor`, `SeamEdit`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 Future<ProjectDescriptor> createProject({
@@ -171,6 +171,14 @@ Future<ProjectDescriptor> reanalyzeJoin({
   seamId: seamId,
   options: options,
 );
+
+/// Discards every user edit on a selected join and regenerates the automatic
+/// seam with fresh alignment. The join reverts to [`SeamOrigin::Auto`] and
+/// floating-control masks follow the document's current policy.
+Future<ProjectDescriptor> resetSeamToAutomatic({
+  required String projectDir,
+  required String seamId,
+}) => RustLib.instance.api.crateApiResetSeamToAutomatic(projectDir: projectDir, seamId: seamId);
 
 Future<String> updateAnnotations({required String projectDir, required String annotationsJson}) =>
     RustLib.instance.api.crateApiUpdateAnnotations(

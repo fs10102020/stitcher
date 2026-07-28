@@ -654,6 +654,18 @@ class FrbStitchEngineGateway implements StitchEngineGateway {
   }
 
   @override
+  Future<ProjectDescriptor> resetSeamToAutomatic(String projectId, String joinId) async {
+    try {
+      final projectDirectory = await _resolveProjectPath(projectId);
+      return _mapDescriptor(
+        await api.resetSeamToAutomatic(projectDir: projectDirectory, seamId: joinId),
+      );
+    } on operation.BridgeError catch (error) {
+      throw _engineFailure(error);
+    }
+  }
+
+  @override
   Stream<OperationStatus> exportProject(
     String projectId, {
     required String destination,
