@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.provider.DocumentsContract
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -42,6 +43,7 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
     private val ioExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val normalizer = MediaAssetNormalizer(activity.applicationContext)
     private val mediaStore = AndroidMediaStore(activity.applicationContext)
+    private val safExporter = AndroidSafExporter(activity.applicationContext)
     private val videoFrameExtractor = VideoFrameExtractor(activity.applicationContext)
     private val preferences =
         activity.getSharedPreferences("android_media_bridge", Activity.MODE_PRIVATE)
@@ -53,6 +55,7 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
     private var observerRegistered = false
     private var pendingPermissionResult: MethodChannel.Result? = null
     private var pendingDeletion: PendingDeletion? = null
+    private var pendingSlicedExportTree: MethodChannel.Result? = null
     private var disposed = false
 
     private val mediaObserver =
@@ -91,6 +94,10 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
             CacheRetention.pruneExpiredFiles(
                 File(activity.cacheDir, "shared-outbound"),
                 OUTBOUND_CACHE_TTL_MILLIS,
+            )
+            CacheRetention.pruneExpiredFiles(
+                File(activity.cacheDir, "stitcher_sliced_exports"),
+                SLICED_EXPORT_CACHE_TTL_MILLIS,
             )
         }
     }
@@ -225,18 +232,43 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
         return true
     }
 
-    fun onActivityResult(requestCode: Int, resultCode: Int): Boolean {
-        if (requestCode != REQUEST_DELETE_MEDIA) return false
-        val deletion = pendingDeletion ?: return true
-        pendingDeletion = null
-        deletion.result.success(
-            mapOf(
-                "approved" to (resultCode == Activity.RESULT_OK),
-                "action" to deletion.action,
-                "count" to deletion.count,
-            ),
-        )
-        return true
+    fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
+        if (requestCode == REQUEST_DELETE_MEDIA) {
+            val deletion = pendingDeletion ?: return true
+            pendingDeletion = null
+            deletion.result.success(
+                mapOf(
+                    "approved" to (resultCode == Activity.RESULT_OK),
+                    "action" to deletion.action,
+                    "count" to deletion.count,
+                ),
+            )
+            return true
+        }
+        if (requestCode == REQUEST_SLICED_EXPORT_TREE) {
+            val result = pendingSlicedExportTree ?: return true
+            pendingSlicedExportTree = null
+            val uri = data?.data
+            if (resultCode != Activity.RESULT_OK || uri == null) {
+                result.success(null)
+                return true
+            }
+            if (
+                uri.scheme != ContentResolver.SCHEME_CONTENT ||
+                    !DocumentsContract.isTreeUri(uri) ||
+                    data.flags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION == 0
+            ) {
+                result.error(
+                    AndroidMediaErrorCode.PERMISSION_DENIED,
+                    "The selected folder did not grant writable SAF access.",
+                    errorDetails("selectSlicedExportTree", recoverable = true),
+                )
+                return true
+            }
+            result.success(mapOf("treeUri" to uri.toString()))
+            return true
+        }
+        return false
     }
 
     fun dispose() {
@@ -252,8 +284,14 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
             "The Android host detached before the deletion request completed.",
             errorDetails("requestDeleteOriginals", recoverable = true),
         )
+        pendingSlicedExportTree?.error(
+            AndroidMediaErrorCode.HOST_DETACHED,
+            "The Android host detached before folder selection completed.",
+            errorDetails("selectSlicedExportTree", recoverable = true),
+        )
         pendingPermissionResult = null
         pendingDeletion = null
+        pendingSlicedExportTree = null
         channel?.setMethodCallHandler(null)
         channel = null
         ioExecutor.shutdown()
@@ -263,7 +301,6 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
         try {
             when (call.method) {
                 "getCapabilities" -> result.success(capabilitiesPayload())
-                "getPhotoAccess" -> result.success(photoAccessPayload())
                 "requestPhotoAccess" -> requestPhotoAccess(result)
                 "persistUriPermissions" -> persistUriPermissions(call, result)
                 "getPendingSharedImages" -> getPendingSharedImages(call, result)
@@ -271,6 +308,9 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
                 "queryRecentScreenshots" -> queryRecentScreenshots(call, result)
                 "extractVideoFrames" -> extractVideoFrames(call, result)
                 "saveExport" -> saveExport(call, result)
+                "selectSlicedExportTree" -> selectSlicedExportTree(result)
+                "publishSlicedExport" -> publishSlicedExport(call, result)
+                "discardSlicedExport" -> discardSlicedExport(call, result)
                 "shareFiles" -> shareFiles(call, result)
                 "requestDeleteOriginals" -> requestDeleteOriginals(call, result)
                 "releaseTemporaryAssets" -> releaseTemporaryAssets(call, result)
@@ -290,6 +330,7 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
             "canReceiveSharedImages" to true,
             "canImportVideo" to true,
             "canSaveToMediaStore" to true,
+            "canExportSlicedImages" to true,
             "canShareFiles" to true,
             "canDeleteOriginalAssets" to (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R),
             "supportsBatchDeleteConsent" to (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R),
@@ -547,6 +588,54 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
         }
     }
 
+    private fun selectSlicedExportTree(result: MethodChannel.Result) {
+        if (pendingSlicedExportTree != null) {
+            result.error(
+                AndroidMediaErrorCode.PERMISSION_REQUEST_IN_PROGRESS,
+                "A sliced export folder picker is already open.",
+                errorDetails("selectSlicedExportTree", recoverable = true),
+            )
+            return
+        }
+        pendingSlicedExportTree = result
+        try {
+            activity.startActivityForResult(
+                Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                    addFlags(Intent.FLAG_GRANT_PREFIX_URI_PERMISSION)
+                },
+                REQUEST_SLICED_EXPORT_TREE,
+            )
+        } catch (error: Throwable) {
+            pendingSlicedExportTree = null
+            deliverError("selectSlicedExportTree", result, error)
+        }
+    }
+
+    private fun publishSlicedExport(call: MethodCall, result: MethodChannel.Result) {
+        val args = arguments(call)
+        val sourceDirectory = requiredString(args, "sourceDirectory")
+        val treeUri = requiredString(args, "treeUri")
+        val collectionName = requiredString(args, "collectionName")
+        runIo("publishSlicedExport", result) {
+            safExporter.publish(sourceDirectory, treeUri, collectionName)
+        }
+    }
+
+    private fun discardSlicedExport(call: MethodCall, result: MethodChannel.Result) {
+        val sourceDirectory = requiredString(arguments(call), "sourceDirectory")
+        runIo("discardSlicedExport", result) {
+            if (!safExporter.discard(sourceDirectory)) {
+                throw HostBridgeException(
+                    code = AndroidMediaErrorCode.CACHE_UNAVAILABLE,
+                    message = "The sliced export staging directory could not be removed.",
+                )
+            }
+            mapOf("discarded" to true)
+        }
+    }
+
     private fun shareFiles(call: MethodCall, result: MethodChannel.Result) {
         val args = arguments(call)
         val references = stringList(args, "references").take(MAX_SHARED_EXPORTS)
@@ -595,7 +684,7 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
             return
         }
         val args = arguments(call)
-        val references = stringList(args, "originalReferences")
+        val references = stringList(args, "originalReferences").distinct()
         if (references.isEmpty()) {
             result.error(
                 AndroidMediaErrorCode.INVALID_ARGUMENTS,
@@ -607,7 +696,11 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
         val uris =
             references.map { reference ->
                 val uri = Uri.parse(reference)
-                if (uri.scheme != ContentResolver.SCHEME_CONTENT || uri.authority != "media") {
+                if (
+                    uri.scheme != ContentResolver.SCHEME_CONTENT ||
+                        uri.authority != MediaStore.AUTHORITY ||
+                        uri.lastPathSegment?.toLongOrNull() == null
+                ) {
                     throw HostBridgeException(
                         code = AndroidMediaErrorCode.INVALID_MEDIA_REFERENCE,
                         message = "Only Android MediaStore references can be deleted.",
@@ -616,6 +709,14 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
                 uri
             }
         val permanent = args["permanent"] as? Boolean ?: false
+        if (references.size > MAX_DELETE_ORIGINALS) {
+            result.error(
+                AndroidMediaErrorCode.INVALID_ARGUMENTS,
+                "At most $MAX_DELETE_ORIGINALS original assets can be deleted at once.",
+                errorDetails("requestDeleteOriginals", recoverable = true),
+            )
+            return
+        }
         val action = if (permanent) "delete" else "trash"
         try {
             val consent =
@@ -953,14 +1054,17 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
         const val CONTRACT_VERSION = 1
         private const val REQUEST_MEDIA_PERMISSION = 7_421
         private const val REQUEST_DELETE_MEDIA = 7_422
+        private const val REQUEST_SLICED_EXPORT_TREE = 7_423
         private const val EXTRA_ALREADY_HANDLED = "com.crossplatformstitch.extra.SHARE_HANDLED"
         private const val PREFERENCE_PERMISSION_REQUESTED = "photo_permission_requested"
         private const val PREFERENCE_PENDING_SHARED_ASSETS = "pending_shared_assets_v1"
         private const val MAX_SHARED_IMAGES = 128
         private const val MAX_SHARED_EXPORTS = 32
+        private const val MAX_DELETE_ORIGINALS = 2_000
         private const val MEDIA_OBSERVER_DEBOUNCE_MILLIS = 500L
         private const val DEFAULT_RECENT_WINDOW_MILLIS = 30L * 24L * 60L * 60L * 1000L
         private const val OUTBOUND_CACHE_TTL_MILLIS = 24L * 60L * 60L * 1000L
         private const val NORMALIZED_CACHE_TTL_MILLIS = 24L * 60L * 60L * 1000L
+        private const val SLICED_EXPORT_CACHE_TTL_MILLIS = 24L * 60L * 60L * 1000L
     }
 }

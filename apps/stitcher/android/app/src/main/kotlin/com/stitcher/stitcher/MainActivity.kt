@@ -47,7 +47,7 @@ class MainActivity : FlutterActivity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (::androidMediaBridge.isInitialized) {
-            androidMediaBridge.onActivityResult(requestCode, resultCode)
+            androidMediaBridge.onActivityResult(requestCode, resultCode, data)
         }
     }
 

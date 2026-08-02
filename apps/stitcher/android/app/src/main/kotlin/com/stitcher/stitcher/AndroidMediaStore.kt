@@ -35,7 +35,10 @@ internal data class MediaStoreRow(
 internal class AndroidMediaStore(private val context: Context) {
     private val resolver = context.contentResolver
 
-    fun queryRecentScreenshots(limit: Int, sinceEpochMillis: Long): List<MediaStoreRow> {
+    fun queryRecentScreenshots(
+        limit: Int,
+        sinceEpochMillis: Long,
+    ): List<MediaStoreRow> {
         val collection =
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
@@ -148,6 +151,7 @@ internal class AndroidMediaStore(private val context: Context) {
                     )
             }
         }
+
         return rows
     }
 

@@ -11,7 +11,6 @@ reference for supported source-management actions.
 | Method | Arguments | Success result |
 | --- | --- | --- |
 | `getCapabilities` | none | Capability map documented below |
-| `getPhotoAccess` | none | `{state, sdkInt, requiredPermissions}` |
 | `requestPhotoAccess` | none | `{state, sdkInt, requiredPermissions}` after the system prompt |
 | `persistUriPermissions` | `{uris: List<String>}`; content URIs returned by the Android picker | `{requestedCount, persistedCount, rejectedCount, warningCode?}` |
 | `getPendingSharedImages` | `{consume?: bool}`; default `false` (peek) | List of normalized asset maps |
@@ -19,6 +18,9 @@ reference for supported source-management actions.
 | `queryRecentScreenshots` | `{limit?: int, sinceEpochMillis?: int}`; native limit is 1–100 and the default window is 30 days | List of normalized asset maps |
 | `extractVideoFrames` | `{reference, displayName, maximumFrames}`; reference is a picker-granted `content://` URI or local path and the native maximum is 120 | `{displayName, originalReference, durationMs, frames: List<{timestampMs, asset}>}`; references returned to Dart are managed local paths |
 | `saveExport` | `{sourcePath, displayName, mimeType?, relativePath?}` | `{uri, displayName, mimeType, relativePath, byteLength}` |
+| `selectSlicedExportTree` | none | `{treeUri}` after writable SAF folder selection, or `null` when cancelled |
+| `publishSlicedExport` | `{sourceDirectory, treeUri, collectionName}`; source must be app-managed cache output | `{collectionReference, sliceReferences}` in render order |
+| `discardSlicedExport` | `{sourceDirectory}`; app-managed cache output only | `{discarded: true}` |
 | `shareFiles` | `{references: List<String>, text?, subject?}`; references are local paths or granted `content://` URIs | `{launched: true, count}` after the chooser launches |
 | `requestDeleteOriginals` | `{originalReferences: List<String>, permanent?: bool}`; MediaStore URIs only | `{approved, action: "trash"|"delete", count}` after Android 11+ consent |
 | `releaseTemporaryAssets` | `{localPaths: List<String>}` | `{deletedCount, preservedPendingCount}`; unacknowledged share files are preserved |
@@ -47,7 +49,7 @@ The capability map contains:
 
 ```text
 contractVersion, sdkInt, foregroundOnly, canDiscoverScreenshots,
-canReceiveSharedImages, canSaveToMediaStore, canShareFiles,
+canReceiveSharedImages, canSaveToMediaStore, canExportSlicedImages, canShareFiles,
 canDeleteOriginalAssets, canImportVideo, supportsBatchDeleteConsent,
 supportsLimitedPhotoAccess, requiredPhotoPermissions, photoAccess
 ```
@@ -107,4 +109,8 @@ or image buffer is included in an error payload.
   after the complete batch succeeds. Provider URIs never leave the native call.
 - MediaStore exports use `IS_PENDING` on Android 10+ and are removed if writing
   or publishing fails.
+- Sliced exports render under app cache, then SAF creates a child folder and
+  streams each PNG directly through `ContentResolver`. Partial provider output
+  is deleted on caught failures; folder access and publication are
+  foreground-only and are not resumed after process death.
 - FileProvider exposes only `cache/shared-outbound/`.
