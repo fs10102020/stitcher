@@ -128,12 +128,12 @@ class ProjectIndexBootstrapController
     final projectsById = <String, ProjectSummary>{
       for (final entry in indexed) entry.project.id: entry.project,
     };
-    for (final project in projectsById.values) {
-      _engine.registerProject(project);
-    }
 
     final storage = _projectStorage;
     if (storage == null) {
+      for (final project in projectsById.values) {
+        _engine.registerProject(project);
+      }
       return _ProjectReconciliation(
         projects: _sorted(projectsById.values),
         validatedCount: 0,
@@ -147,7 +147,8 @@ class ProjectIndexBootstrapController
       final indexedEntry = indexedById[directory.projectId];
       if (!validateEveryCandidate &&
           indexedProject != null &&
-          indexedEntry?.processingState != ProjectProcessingState.failed) {
+          indexedEntry?.processingState != ProjectProcessingState.failed &&
+          indexedEntry?.processingState != ProjectProcessingState.analyzing) {
         continue;
       }
 
@@ -197,6 +198,15 @@ class ProjectIndexBootstrapController
         processingState: processingState,
       );
       if (descriptor != null) validatedCount += 1;
+    }
+
+    // Garbage-collect indexed projects that have no managed directory so the
+    // disposable Drift index never routes Rust to an unmanaged path.
+    for (final indexedId in projectsById.keys.toList()) {
+      if (!managed.any((entry) => entry.projectId == indexedId)) {
+        await _repository.removeRecentProject(indexedId);
+        projectsById.remove(indexedId);
+      }
     }
 
     return _ProjectReconciliation(

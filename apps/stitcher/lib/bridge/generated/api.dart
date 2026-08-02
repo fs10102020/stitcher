@@ -9,7 +9,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `analyze_project_worker`, `apply_seam_update`, `core_error`, `descriptor`, `grouping_descriptor`, `grouping_mime_type`, `load_document`, `parse_uuid`, `project_load_error`, `project_recovery_error`, `reanalyze_join_inner`, `resolve`, `resolve`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `BridgePairDecision`, `GroupingAlignmentDescriptor`, `GroupingPairEvidenceDescriptor`, `GroupingResultDescriptor`, `ScreenshotGroupDescriptor`, `SeamEdit`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 Future<ProjectDescriptor> createProject({
   required String projectDir,
@@ -86,8 +86,15 @@ Future<OperationHandle> analyzeProject({
   AlignmentOptionsDto? options,
 }) => RustLib.instance.api.crateApiAnalyzeProject(projectDir: projectDir, options: options);
 
-Future<PreviewDescriptor> requestPreview({required String projectDir, required int maxDimension}) =>
-    RustLib.instance.api.crateApiRequestPreview(projectDir: projectDir, maxDimension: maxDimension);
+Future<PreviewDescriptor> requestPreview({
+  required String projectDir,
+  required int maxDimension,
+  bool? includeAnnotations,
+}) => RustLib.instance.api.crateApiRequestPreview(
+  projectDir: projectDir,
+  maxDimension: maxDimension,
+  includeAnnotations: includeAnnotations,
+);
 
 Future<String> requestSeamPreview({
   required String projectDir,
@@ -119,23 +126,6 @@ Future<SeamPreviewDescriptor> requestSelectedSeamPreview({
   required String seamId,
 }) =>
     RustLib.instance.api.crateApiRequestSelectedSeamPreview(projectDir: projectDir, seamId: seamId);
-
-/// Descriptive alias for callers that prefer an explicit DTO-oriented name.
-Future<SeamPreviewDescriptor> requestSeamPreviewDescriptor({
-  required String projectDir,
-  required String seamId,
-  required PreviewViewport viewport,
-}) => RustLib.instance.api.crateApiRequestSeamPreviewDescriptor(
-  projectDir: projectDir,
-  seamId: seamId,
-  viewport: viewport,
-);
-
-/// Descriptive alias for pair-focused callers.
-Future<SeamPreviewDescriptor> requestPairSeamPreview({
-  required String projectDir,
-  required String seamId,
-}) => RustLib.instance.api.crateApiRequestPairSeamPreview(projectDir: projectDir, seamId: seamId);
 
 Future<SeamUpdateResult> updateSeam({
   required String projectDir,
@@ -180,11 +170,31 @@ Future<ProjectDescriptor> resetSeamToAutomatic({
   required String seamId,
 }) => RustLib.instance.api.crateApiResetSeamToAutomatic(projectDir: projectDir, seamId: seamId);
 
-Future<String> updateAnnotations({required String projectDir, required String annotationsJson}) =>
-    RustLib.instance.api.crateApiUpdateAnnotations(
-      projectDir: projectDir,
-      annotationsJson: annotationsJson,
-    );
+Future<ProjectDescriptor> deleteMasksAt({
+  required String projectDir,
+  required String seamId,
+  required Uint64List maskIndices,
+}) => RustLib.instance.api.crateApiDeleteMasksAt(
+  projectDir: projectDir,
+  seamId: seamId,
+  maskIndices: maskIndices,
+);
+
+Future<ProjectDescriptor> clearMasks({required String projectDir, required String seamId}) =>
+    RustLib.instance.api.crateApiClearMasks(projectDir: projectDir, seamId: seamId);
+
+Future<ProjectDescriptor> updateAnnotations({
+  required String projectDir,
+  required String annotationsJson,
+}) => RustLib.instance.api.crateApiUpdateAnnotations(
+  projectDir: projectDir,
+  annotationsJson: annotationsJson,
+);
+
+Future<ProjectDescriptor> setExportSettings({
+  required String projectDir,
+  required BridgeExportOptions options,
+}) => RustLib.instance.api.crateApiSetExportSettings(projectDir: projectDir, options: options);
 
 Future<OperationHandle> exportProject({
   required String projectDir,
@@ -303,6 +313,41 @@ class BridgeExportOptions {
           includeBorders == other.includeBorders &&
           flattenAnnotations == other.flattenAnnotations &&
           memoryBudgetMb == other.memoryBudgetMb;
+}
+
+class BridgeExportSettingsDescriptor {
+  final BridgeExportFormat format;
+  final int? quality;
+  final bool includeBorders;
+  final int? maxDimension;
+  final int? sliceHeight;
+
+  const BridgeExportSettingsDescriptor({
+    required this.format,
+    this.quality,
+    required this.includeBorders,
+    this.maxDimension,
+    this.sliceHeight,
+  });
+
+  @override
+  int get hashCode =>
+      format.hashCode ^
+      quality.hashCode ^
+      includeBorders.hashCode ^
+      maxDimension.hashCode ^
+      sliceHeight.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BridgeExportSettingsDescriptor &&
+          runtimeType == other.runtimeType &&
+          format == other.format &&
+          quality == other.quality &&
+          includeBorders == other.includeBorders &&
+          maxDimension == other.maxDimension &&
+          sliceHeight == other.sliceHeight;
 }
 
 enum BridgeFloatingControlMode { removeRepeated, keepOneRepresentative, preserveEverything, manual }
@@ -528,6 +573,7 @@ class JoinDescriptor {
   final int manualOffsetX;
   final int manualOffsetY;
   final List<BridgeMaskRegion> floatingMasks;
+  final String seamOrigin;
 
   const JoinDescriptor({
     required this.joinId,
@@ -541,6 +587,7 @@ class JoinDescriptor {
     required this.manualOffsetX,
     required this.manualOffsetY,
     required this.floatingMasks,
+    required this.seamOrigin,
   });
 
   @override
@@ -555,7 +602,8 @@ class JoinDescriptor {
       offsetY.hashCode ^
       manualOffsetX.hashCode ^
       manualOffsetY.hashCode ^
-      floatingMasks.hashCode;
+      floatingMasks.hashCode ^
+      seamOrigin.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -572,7 +620,8 @@ class JoinDescriptor {
           offsetY == other.offsetY &&
           manualOffsetX == other.manualOffsetX &&
           manualOffsetY == other.manualOffsetY &&
-          floatingMasks == other.floatingMasks;
+          floatingMasks == other.floatingMasks &&
+          seamOrigin == other.seamOrigin;
 }
 
 class PreviewDescriptor {
@@ -637,6 +686,8 @@ class ProjectDescriptor {
   final BridgeCropRect? crop;
   final List<SourceDescriptor> sources;
   final List<JoinDescriptor> joins;
+  final String annotationsJson;
+  final BridgeExportSettingsDescriptor? exportSettings;
 
   const ProjectDescriptor({
     required this.projectId,
@@ -653,6 +704,8 @@ class ProjectDescriptor {
     this.crop,
     required this.sources,
     required this.joins,
+    required this.annotationsJson,
+    this.exportSettings,
   });
 
   @override
@@ -670,7 +723,9 @@ class ProjectDescriptor {
       floatingControlMode.hashCode ^
       crop.hashCode ^
       sources.hashCode ^
-      joins.hashCode;
+      joins.hashCode ^
+      annotationsJson.hashCode ^
+      exportSettings.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -690,7 +745,9 @@ class ProjectDescriptor {
           floatingControlMode == other.floatingControlMode &&
           crop == other.crop &&
           sources == other.sources &&
-          joins == other.joins;
+          joins == other.joins &&
+          annotationsJson == other.annotationsJson &&
+          exportSettings == other.exportSettings;
 }
 
 class SeamAdjustment {
@@ -816,24 +873,33 @@ class SeamUpdateResult {
 /// Bounded, presentation-safe metadata for one ordered project source.
 ///
 /// The full-resolution source path deliberately stays inside the Rust project
-/// document. Flutter receives only the stable ID, dimensions, and the
-/// engine-generated thumbnail path it needs to render and reorder the source
-/// rail.
+/// document. Flutter receives the stable ID, dimensions, thumbnail, and opaque
+/// source provenance needed for capability-gated platform actions.
 class SourceDescriptor {
   final String sourceId;
   final String thumbnailPath;
   final int width;
   final int height;
+  final String? originalReference;
+  final String sourcePlatform;
 
   const SourceDescriptor({
     required this.sourceId,
     required this.thumbnailPath,
     required this.width,
     required this.height,
+    this.originalReference,
+    required this.sourcePlatform,
   });
 
   @override
-  int get hashCode => sourceId.hashCode ^ thumbnailPath.hashCode ^ width.hashCode ^ height.hashCode;
+  int get hashCode =>
+      sourceId.hashCode ^
+      thumbnailPath.hashCode ^
+      width.hashCode ^
+      height.hashCode ^
+      originalReference.hashCode ^
+      sourcePlatform.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -843,7 +909,9 @@ class SourceDescriptor {
           sourceId == other.sourceId &&
           thumbnailPath == other.thumbnailPath &&
           width == other.width &&
-          height == other.height;
+          height == other.height &&
+          originalReference == other.originalReference &&
+          sourcePlatform == other.sourcePlatform;
 }
 
 /// One platform-decoded, SDR-normalized video frame submitted for keyframe

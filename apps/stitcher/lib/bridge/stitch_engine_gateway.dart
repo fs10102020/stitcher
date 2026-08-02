@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
+    show Uint64List;
 import 'package:stitcher_domain/stitcher_domain.dart';
 import 'package:stitcher_platform_api/stitcher_platform_api.dart';
 
@@ -397,6 +399,7 @@ class FrbStitchEngineGateway implements StitchEngineGateway {
   Future<String> requestPreviewPath(
     String projectId, {
     int maxDimension = 4096,
+    bool includeAnnotations = true,
   }) async {
     if (maxDimension <= 0) {
       throw const StitchEngineException(
@@ -410,31 +413,9 @@ class FrbStitchEngineGateway implements StitchEngineGateway {
       final preview = await api.requestPreview(
         projectDir: projectDirectory,
         maxDimension: maxDimension.clamp(1, 4096),
+        includeAnnotations: includeAnnotations,
       );
       return preview.path;
-    } on operation.BridgeError catch (error) {
-      throw _engineFailure(error);
-    }
-  }
-
-  @override
-  Future<String> requestSeamPreview(
-    String projectId,
-    String seamId,
-    PreviewViewport viewport,
-  ) async {
-    try {
-      final projectDirectory = await _resolveProjectPath(projectId);
-      return await api.requestSeamPreview(
-        projectDir: projectDirectory,
-        seamId: seamId,
-        viewport: api.PreviewViewport(
-          x: viewport.x,
-          y: viewport.y,
-          width: viewport.width,
-          height: viewport.height,
-        ),
-      );
     } on operation.BridgeError catch (error) {
       throw _engineFailure(error);
     }
@@ -606,15 +587,46 @@ class FrbStitchEngineGateway implements StitchEngineGateway {
   }
 
   @override
-  Future<String> updateAnnotations(
+  Future<ProjectDescriptor> updateAnnotations(
     String projectId,
     String annotationsJson,
   ) async {
     try {
       final projectDirectory = await _resolveProjectPath(projectId);
-      return await api.updateAnnotations(
-        projectDir: projectDirectory,
-        annotationsJson: annotationsJson,
+      return _mapDescriptor(
+        await api.updateAnnotations(
+          projectDir: projectDirectory,
+          annotationsJson: annotationsJson,
+        ),
+      );
+    } on operation.BridgeError catch (error) {
+      throw _engineFailure(error);
+    }
+  }
+
+  @override
+  Future<ProjectDescriptor> setExportSettings(
+    String projectId,
+    ExportFormat format,
+    ExportOptions options,
+  ) async {
+    try {
+      final projectDirectory = await _resolveProjectPath(projectId);
+      return _mapDescriptor(
+        await api.setExportSettings(
+          projectDir: projectDirectory,
+          options: api.BridgeExportOptions(
+            format: _exportFormat(format),
+            quality: options.quality,
+            maxDimension: options.maxDimension,
+            sliceHeight: options.sliceHeight,
+            includeBorders: options.includeBorders,
+            flattenAnnotations: options.flattenAnnotations,
+            memoryBudgetMb: options.memoryBudgetMiB == null
+                ? null
+                : BigInt.from(options.memoryBudgetMiB!),
+          ),
+        ),
       );
     } on operation.BridgeError catch (error) {
       throw _engineFailure(error);
@@ -654,11 +666,51 @@ class FrbStitchEngineGateway implements StitchEngineGateway {
   }
 
   @override
-  Future<ProjectDescriptor> resetSeamToAutomatic(String projectId, String joinId) async {
+  Future<ProjectDescriptor> resetSeamToAutomatic(
+    String projectId,
+    String joinId,
+  ) async {
     try {
       final projectDirectory = await _resolveProjectPath(projectId);
       return _mapDescriptor(
-        await api.resetSeamToAutomatic(projectDir: projectDirectory, seamId: joinId),
+        await api.resetSeamToAutomatic(
+          projectDir: projectDirectory,
+          seamId: joinId,
+        ),
+      );
+    } on operation.BridgeError catch (error) {
+      throw _engineFailure(error);
+    }
+  }
+
+  @override
+  Future<ProjectDescriptor> deleteMasksAt(
+    String projectId,
+    String seamId,
+    List<int> maskIndices,
+  ) async {
+    try {
+      final projectDirectory = await _resolveProjectPath(projectId);
+      return _mapDescriptor(
+        await api.deleteMasksAt(
+          projectDir: projectDirectory,
+          seamId: seamId,
+          maskIndices: Uint64List.fromList(
+            maskIndices.map((i) => i.toInt()).toList(),
+          ),
+        ),
+      );
+    } on operation.BridgeError catch (error) {
+      throw _engineFailure(error);
+    }
+  }
+
+  @override
+  Future<ProjectDescriptor> clearMasks(String projectId, String seamId) async {
+    try {
+      final projectDirectory = await _resolveProjectPath(projectId);
+      return _mapDescriptor(
+        await api.clearMasks(projectDir: projectDirectory, seamId: seamId),
       );
     } on operation.BridgeError catch (error) {
       throw _engineFailure(error);
@@ -766,13 +818,15 @@ class FrbStitchEngineGateway implements StitchEngineGateway {
   );
 
   Future<String> _resolveProjectPath(String projectId) async {
-    final registered = _projectPaths[projectId];
-    if (registered != null) return registered;
+    final cached = _projectPaths[projectId];
     try {
       final resolved = await _projectStorage.projectDirectoryForId(projectId);
-      _projectPaths[projectId] = resolved;
+      if (cached != null && cached != resolved) {
+        _projectPaths[projectId] = resolved;
+      }
       return resolved;
     } on PlatformServiceException catch (error) {
+      if (cached != null) return cached;
       throw StitchEngineException(
         code: error.code,
         message: error.message,
@@ -988,6 +1042,8 @@ ProjectDescriptor _mapDescriptor(api.ProjectDescriptor descriptor) {
           thumbnailPath: source.thumbnailPath,
           width: source.width,
           height: source.height,
+          originalReference: source.originalReference,
+          sourcePlatform: source.sourcePlatform,
         ),
     ],
     joins: [
@@ -1013,9 +1069,30 @@ ProjectDescriptor _mapDescriptor(api.ProjectDescriptor descriptor) {
                 maskType: _mapMaskType(mask.maskType),
               ),
           ],
+          seamOrigin: join.seamOrigin,
         ),
     ],
+    annotations: _decodeAnnotations(descriptor.annotationsJson),
+    savedExportFormat: _mapExportFormatForDescriptor(
+      descriptor.exportSettings?.format,
+    ),
+    savedExportQuality: descriptor.exportSettings?.quality ?? 95,
+    savedIncludeBorders: descriptor.exportSettings?.includeBorders ?? false,
+    savedMaxDimension: descriptor.exportSettings?.maxDimension,
+    savedSliceHeight: descriptor.exportSettings?.sliceHeight,
   );
+}
+
+List<Map<String, dynamic>>? _decodeAnnotations(String json) {
+  try {
+    final decoded = jsonDecode(json);
+    if (decoded is List) {
+      return decoded.cast<Map<String, dynamic>>();
+    }
+    return null;
+  } catch (_) {
+    return null;
+  }
 }
 
 CompositionMode _mapCompositionMode(api.BridgeCompositionMode mode) =>
@@ -1084,3 +1161,11 @@ api.BridgeExportFormat _exportFormat(ExportFormat format) => switch (format) {
   ExportFormat.pdf => api.BridgeExportFormat.pdf,
   ExportFormat.slicedPng => api.BridgeExportFormat.slicedPng,
 };
+
+ExportFormat _mapExportFormatForDescriptor(api.BridgeExportFormat? format) =>
+    switch (format) {
+      api.BridgeExportFormat.jpeg => ExportFormat.jpeg,
+      api.BridgeExportFormat.pdf => ExportFormat.pdf,
+      api.BridgeExportFormat.slicedPng => ExportFormat.slicedPng,
+      _ => ExportFormat.png,
+    };

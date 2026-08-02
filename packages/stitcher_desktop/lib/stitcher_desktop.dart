@@ -1,6 +1,7 @@
 library;
 
 export 'clipboard_import.dart';
+export 'file_drop.dart';
 export 'media_discovery.dart';
 export 'video_import.dart';
 
@@ -13,10 +14,13 @@ import 'package:file_picker/file_picker.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:stitcher_platform_api/platform_storage_helpers.dart'
+    as storage_helpers;
 import 'package:stitcher_platform_api/stitcher_platform_api.dart';
 import 'package:uuid/uuid.dart';
 
 import 'clipboard_import.dart';
+import 'file_drop.dart';
 import 'media_discovery.dart';
 import 'video_import.dart';
 
@@ -57,6 +61,7 @@ PlatformServiceBundle createDesktopPlatformServices(StitchPlatform platform) {
       PlatformCapability.canOpenContainingFolder,
       PlatformCapability.canImportClipboardImage,
       PlatformCapability.canImportDroppedFiles,
+      PlatformCapability.canExportSlicedImages,
       if (videoImportService != null) PlatformCapability.canImportVideo,
       PlatformCapability.canReferenceExternalSources,
       if (supportsFileSharing) PlatformCapability.canShareFiles,
@@ -64,6 +69,7 @@ PlatformServiceBundle createDesktopPlatformServices(StitchPlatform platform) {
     importService: DesktopImportService(platform),
     mediaDiscoveryService: mediaDiscoveryService,
     exportDestinationService: DesktopExportDestinationService(),
+    slicedExportDestinationService: DesktopSlicedExportDestinationService(),
     shareService: supportsFileSharing ? DesktopShareService() : null,
     folderWatchService: folderWatchService,
     openLocationService: DesktopOpenLocationService(platform),
@@ -73,6 +79,7 @@ PlatformServiceBundle createDesktopPlatformServices(StitchPlatform platform) {
     temporaryAssetService: const DesktopTemporaryAssetService(),
     clipboardImageImportService: clipboardImageImportService,
     externalFileImportService: externalFileImportService,
+    fileDropTargetService: const DesktopFileDropTargetService(),
     videoImportService: videoImportService,
   );
 }
@@ -103,7 +110,7 @@ class DesktopApplicationIndexStorageService
 
   @override
   Future<ApplicationIndexQuarantine> quarantineApplicationIndex() =>
-      _quarantineApplicationIndex(
+      storage_helpers.quarantineApplicationIndex(
         documentsDirectory: _documentsDirectory,
         databaseName: _databaseName,
       );
@@ -147,112 +154,8 @@ class DesktopProjectStorageService implements ProjectStorageService {
 
   @override
   Future<List<ManagedProjectDirectory>> listManagedProjectDirectories() async {
-    return _listManagedProjectDirectories(await _projectsRoot());
+    return storage_helpers.listManagedProjectDirectories(await _projectsRoot());
   }
-}
-
-Future<ApplicationIndexQuarantine> _quarantineApplicationIndex({
-  required Future<Directory> Function() documentsDirectory,
-  required String databaseName,
-}) async {
-  final createdAt = DateTime.now().toUtc();
-  final root = await documentsDirectory();
-  final paths = <String>[];
-  final moved = <(File, File)>[];
-  final sources = <File>[];
-  for (final suffix in const ['', '-wal', '-shm']) {
-    final source = File(p.join(root.path, '$databaseName.sqlite$suffix'));
-    if (await source.exists()) sources.add(source);
-  }
-  final tokenBase = createdAt.microsecondsSinceEpoch.toString();
-  var token = tokenBase;
-  var collision = 0;
-  while (await _hasQuarantineCollision(sources, token)) {
-    collision += 1;
-    token = '$tokenBase-$collision';
-  }
-
-  try {
-    for (final source in sources) {
-      final quarantine = File('${source.path}.quarantine-$token');
-      await source.rename(quarantine.path);
-      moved.add((source, quarantine));
-      paths.add(quarantine.path);
-    }
-  } catch (error) {
-    // Best-effort rollback keeps a partial rename from making the exact index
-    // file set harder to diagnose. Portable project directories are never in
-    // this target list.
-    for (final (source, quarantine) in moved.reversed) {
-      try {
-        if (await quarantine.exists() && !await source.exists()) {
-          await quarantine.rename(source.path);
-        }
-      } catch (_) {
-        // Preserve the original failure; any successfully quarantined file is
-        // still recoverable at its timestamped path.
-      }
-    }
-    throw PlatformServiceException(
-      code: 'application_index_quarantine_failed',
-      message: 'The damaged application index could not be quarantined.',
-      cause: error,
-    );
-  }
-
-  return ApplicationIndexQuarantine(
-    createdAtUtc: createdAt,
-    quarantinedPaths: paths,
-  );
-}
-
-Future<bool> _hasQuarantineCollision(List<File> sources, String token) async {
-  for (final source in sources) {
-    if (await File('${source.path}.quarantine-$token').exists()) return true;
-  }
-  return false;
-}
-
-Future<List<ManagedProjectDirectory>> _listManagedProjectDirectories(
-  Directory root,
-) async {
-  final projects = <ManagedProjectDirectory>[];
-  await for (final entity in root.list(followLinks: false)) {
-    if (entity is! Directory) continue;
-    try {
-      final primary = File(p.join(entity.path, 'project.json'));
-      final recovery = File(p.join(entity.path, 'project.json.recovery'));
-      final hasPrimary = await primary.exists();
-      final hasRecovery = await recovery.exists();
-      if (!hasPrimary && !hasRecovery) continue;
-
-      final modified = <DateTime>[];
-      if (hasPrimary) modified.add((await primary.stat()).modified.toUtc());
-      if (hasRecovery) modified.add((await recovery.stat()).modified.toUtc());
-      modified.sort();
-      projects.add(
-        ManagedProjectDirectory(
-          projectId: p.basename(entity.path),
-          path: entity.absolute.path,
-          lastModifiedAtUtc: modified.last,
-          hasPrimaryDocument: hasPrimary,
-          hasRecoveryDocument: hasRecovery,
-        ),
-      );
-    } on FileSystemException {
-      // An individual project may be moved while the app starts. Other
-      // portable projects remain discoverable and the next retry rescans it.
-    }
-  }
-  projects.sort((left, right) {
-    final byModified = right.lastModifiedAtUtc.compareTo(
-      left.lastModifiedAtUtc,
-    );
-    return byModified != 0
-        ? byModified
-        : left.projectId.compareTo(right.projectId);
-  });
-  return List.unmodifiable(projects);
 }
 
 class DesktopImportService implements ImportService {
@@ -282,7 +185,7 @@ class DesktopImportService implements ImportService {
               localPath: path,
               originalReference: path,
               byteLength: result.files[index].size,
-              mimeType: _mimeTypeFor(result.files[index].name),
+              mimeType: storage_helpers.mimeTypeFor(result.files[index].name),
               sourcePlatform: platform,
             ),
       ];
@@ -315,7 +218,8 @@ class DesktopExternalFileImportService implements ExternalFileImportService {
     final seen = <String>{};
     for (final rawPath in paths) {
       final path = p.normalize(p.absolute(rawPath));
-      if (!seen.add(path) || _mimeTypeFor(path) == null) continue;
+      final mimeType = storage_helpers.mimeTypeFor(path);
+      if (!seen.add(path) || mimeType?.startsWith('image/') != true) continue;
       final file = File(path);
       if (!await file.exists()) continue;
       final stat = await file.stat();
@@ -328,7 +232,7 @@ class DesktopExternalFileImportService implements ExternalFileImportService {
           originalReference: path,
           capturedAtUtc: stat.modified.toUtc(),
           byteLength: stat.size,
-          mimeType: _mimeTypeFor(path),
+          mimeType: mimeType,
           sourcePlatform: platform,
         ),
       );
@@ -375,6 +279,155 @@ class DesktopExportDestinationService implements ExportDestinationService {
           message: 'Desktop exports are written directly to the chosen path.',
         ),
       );
+}
+
+typedef DesktopDirectoryPicker = Future<String?> Function();
+
+class DesktopSlicedExportDestinationService
+    implements SlicedExportDestinationService {
+  final DesktopDirectoryPicker _pickDirectory;
+
+  DesktopSlicedExportDestinationService({DesktopDirectoryPicker? pickDirectory})
+    : _pickDirectory =
+          pickDirectory ??
+          (() => FilePicker.platform.getDirectoryPath(
+            dialogTitle: 'Choose a folder for PNG slices',
+          ));
+
+  @override
+  Future<String?> selectSlicedExportDirectory({
+    required String suggestedName,
+  }) async {
+    try {
+      final selected = await _pickDirectory();
+      if (selected == null) return null;
+      final parent = Directory(selected);
+      if (!p.isAbsolute(selected) || !await parent.exists()) {
+        throw const PlatformServiceException(
+          code: 'desktop_export_directory_missing',
+          message: 'The selected export folder is no longer available.',
+        );
+      }
+      final stem = _safeDirectoryName(suggestedName);
+      for (var index = 0; index <= 10_000; index++) {
+        final name = index == 0 ? stem : '$stem ($index)';
+        final candidate = p.join(parent.path, name);
+        if (await FileSystemEntity.type(candidate, followLinks: false) ==
+            FileSystemEntityType.notFound) {
+          return candidate;
+        }
+      }
+      throw const PlatformServiceException(
+        code: 'desktop_export_name_exhausted',
+        message: 'A unique sliced export folder could not be allocated.',
+      );
+    } on PlatformServiceException {
+      rethrow;
+    } catch (error) {
+      throw PlatformServiceException(
+        code: 'desktop_export_directory_picker_failed',
+        message: 'The sliced export folder could not be selected.',
+        cause: error,
+      );
+    }
+  }
+
+  @override
+  Future<SlicedExportReceipt> finalizeSlicedEngineOutput(
+    String sourceDirectory,
+  ) async {
+    try {
+      if (await FileSystemEntity.type(sourceDirectory, followLinks: false) !=
+          FileSystemEntityType.directory) {
+        throw const PlatformServiceException(
+          code: 'desktop_sliced_export_missing',
+          message: 'The rendered sliced export directory does not exist.',
+        );
+      }
+      final indexed = <(int, String)>[];
+      await for (final entity in Directory(
+        sourceDirectory,
+      ).list(followLinks: false)) {
+        if (await FileSystemEntity.type(entity.path, followLinks: false) !=
+            FileSystemEntityType.file) {
+          throw const PlatformServiceException(
+            code: 'desktop_sliced_export_invalid',
+            message: 'The sliced export contains an unexpected entry.',
+          );
+        }
+        final match = RegExp(
+          r'^slice_(\d+)\.png$',
+        ).firstMatch(p.basename(entity.path));
+        final index = match == null ? null : int.tryParse(match.group(1)!);
+        if (index == null ||
+            p.basename(entity.path) !=
+                'slice_${index.toString().padLeft(4, '0')}.png' ||
+            !await _hasPngSignature(entity.path)) {
+          throw const PlatformServiceException(
+            code: 'desktop_sliced_export_invalid',
+            message: 'The sliced export contains an invalid PNG slice.',
+          );
+        }
+        indexed.add((index, entity.path));
+      }
+      indexed.sort((left, right) => left.$1.compareTo(right.$1));
+      if (indexed.isEmpty ||
+          indexed.indexed.any((entry) => entry.$1 != entry.$2.$1)) {
+        throw const PlatformServiceException(
+          code: 'desktop_sliced_export_incomplete',
+          message: 'The sliced export is empty or has a missing slice.',
+        );
+      }
+      return SlicedExportReceipt(
+        collectionReference: sourceDirectory,
+        sliceReferences: [for (final entry in indexed) entry.$2],
+      );
+    } on PlatformServiceException {
+      rethrow;
+    } catch (error) {
+      throw PlatformServiceException(
+        code: 'desktop_sliced_export_validation_failed',
+        message: 'The sliced export could not be validated.',
+        cause: error,
+      );
+    }
+  }
+
+  @override
+  Future<void> discardSlicedEngineOutput(String sourceDirectory) async {
+    // Desktop output is user-owned. Rust removes its own temporary directory.
+  }
+}
+
+String _safeDirectoryName(String suggestedName) {
+  var safe = suggestedName
+      .replaceAll(RegExp(r'[<>:"/\\|?*\x00-\x1F]'), '_')
+      .trim()
+      .replaceAll(RegExp(r'[. ]+$'), '');
+  if (safe.isEmpty ||
+      RegExp(
+        r'^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$',
+        caseSensitive: false,
+      ).hasMatch(safe)) {
+    safe = 'Stitch';
+  }
+  if (safe.length > 80) safe = safe.substring(0, 80).trimRight();
+  return '$safe slices';
+}
+
+Future<bool> _hasPngSignature(String path) async {
+  final file = await File(path).open();
+  try {
+    final bytes = await file.read(8);
+    const signature = [137, 80, 78, 71, 13, 10, 26, 10];
+    if (bytes.length != signature.length) return false;
+    for (var index = 0; index < signature.length; index++) {
+      if (bytes[index] != signature[index]) return false;
+    }
+    return true;
+  } finally {
+    await file.close();
+  }
 }
 
 class DesktopShareService implements ShareService {
@@ -616,11 +669,4 @@ class DesktopOpenLocationService implements OpenLocationService {
       );
     }
   }
-}
-
-String? _mimeTypeFor(String name) {
-  final lower = name.toLowerCase();
-  if (lower.endsWith('.png')) return 'image/png';
-  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
-  return null;
 }

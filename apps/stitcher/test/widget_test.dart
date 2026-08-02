@@ -135,6 +135,8 @@ void main() {
     await _revealExportButton(tester);
     await tester.tap(find.byKey(const Key('export-button')));
     await tester.pump();
+    await tester.pump();
+    expect(engine.exportEvents.hasListener, isTrue);
     engine.exportEvents.add(
       const OperationStatus(
         operationId: 'export-1',
@@ -143,7 +145,18 @@ void main() {
         message: 'Rendering tiles',
       ),
     );
-    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 300));
+    final exportState = ProviderScope.containerOf(
+      tester.element(find.byType(ExportScreen)),
+    ).read(exportControllerProvider);
+    expect(exportState.operation.phase, OperationPhase.running);
+    expect(exportState.operation.progress, 0.42);
+    await tester.scrollUntilVisible(
+      find.text('Rendering export…'),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
     await tester.pump(const Duration(milliseconds: 300));
 
     final progress = tester.widget<LinearProgressIndicator>(
@@ -159,6 +172,56 @@ void main() {
 
     await engine.exportEvents.close();
     await tester.pump();
+  });
+
+  testWidgets('completed export can move eligible originals to trash', (
+    tester,
+  ) async {
+    final engine = _ExportReadyGateway();
+    final deletion = _DeletionService();
+    await _pump(
+      tester,
+      child: ExportScreen(project: project),
+      engine: engine,
+      services: PlatformServiceBundle(
+        platform: StitchPlatform.android,
+        platformLabel: 'Test Android',
+        capabilities: const {PlatformCapability.canDeleteOriginalAssets},
+        exportDestinationService: const _TestDestination(),
+        deleteOriginalAssetsService: deletion,
+      ),
+    );
+    await tester.pumpAndSettle();
+    await _revealExportButton(tester);
+    await tester.tap(find.byKey(const Key('export-button')));
+    await tester.pump();
+    await tester.pump();
+    engine.exportEvents.add(
+      const OperationStatus(
+        operationId: 'export-1',
+        phase: OperationPhase.succeeded,
+        progress: 1,
+        message: 'done',
+      ),
+    );
+    await engine.exportEvents.close();
+    await tester.pumpAndSettle();
+
+    final exportState = ProviderScope.containerOf(
+      tester.element(find.byType(ExportScreen)),
+    ).read(exportControllerProvider);
+    expect(exportState.completed, isTrue);
+    await tester.scrollUntilVisible(
+      find.text('Move original to trash'),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('Move original to trash'), findsOneWidget);
+    await tester.tap(find.text('Move original to trash'));
+    await tester.pumpAndSettle();
+
+    expect(deletion.references, ['content://media/external/images/media/42']);
+    expect(find.text('1 original moved to trash.'), findsOneWidget);
   });
 
   test('manual import creates then analyzes before completing', () async {
@@ -234,6 +297,20 @@ PlatformServiceBundle _services({
     capabilities: const {},
     exportDestinationService: exportDestinationService,
   );
+}
+
+class _DeletionService implements DeleteOriginalAssetsService {
+  List<String> references = const [];
+
+  @override
+  bool canDeleteReference(String originalReference) =>
+      originalReference.startsWith('content://media/');
+
+  @override
+  Future<bool> requestDeletion(List<String> originalReferences) async {
+    references = List.of(originalReferences);
+    return true;
+  }
 }
 
 class _TestDestination implements ExportDestinationService {
@@ -317,9 +394,8 @@ class _MockGateway implements StitchEngineGateway {
   Future<String> requestPreviewPath(
     String projectId, {
     int maxDimension = 4096,
-  }) {
-    throw UnimplementedError();
-  }
+    bool includeAnnotations = true,
+  }) async => '/tmp/preview-$projectId.png';
 
   @override
   Future<ProjectDescriptor> loadProject(String projectId) =>
@@ -328,13 +404,6 @@ class _MockGateway implements StitchEngineGateway {
   @override
   Future<ProjectDescriptor> recoverProject(String projectId) =>
       Future<ProjectDescriptor>.error(UnimplementedError());
-
-  @override
-  Future<String> requestSeamPreview(
-    String projectId,
-    String seamId,
-    PreviewViewport viewport,
-  ) => Future<String>.error(UnimplementedError());
 
   @override
   Future<SeamPreviewDescriptor> requestSelectedSeamPreview(
@@ -367,12 +436,27 @@ class _MockGateway implements StitchEngineGateway {
   }) => Future<ProjectDescriptor>.error(UnimplementedError());
 
   @override
-  Future<ProjectDescriptor> resetSeamToAutomatic(String projectId, String joinId) =>
+  Future<ProjectDescriptor> resetSeamToAutomatic(
+    String projectId,
+    String joinId,
+  ) => Future<ProjectDescriptor>.error(UnimplementedError());
+
+  @override
+  Future<ProjectDescriptor> deleteMasksAt(
+    String projectId,
+    String seamId,
+    List<int> maskIndices,
+  ) => Future<ProjectDescriptor>.error(UnimplementedError());
+
+  @override
+  Future<ProjectDescriptor> clearMasks(String projectId, String seamId) =>
       Future<ProjectDescriptor>.error(UnimplementedError());
 
   @override
-  Future<String> updateAnnotations(String projectId, String annotationsJson) =>
-      Future<String>.error(UnimplementedError());
+  Future<ProjectDescriptor> updateAnnotations(
+    String projectId,
+    String annotationsJson,
+  ) => Future<ProjectDescriptor>.error(UnimplementedError());
 
   @override
   Future<void> setCompositionMode(String projectId, CompositionMode mode) =>
@@ -385,6 +469,26 @@ class _MockGateway implements StitchEngineGateway {
   ) => Future<void>.error(UnimplementedError());
 
   @override
+  Future<ProjectDescriptor> setExportSettings(
+    String projectId,
+    ExportFormat format,
+    ExportOptions options,
+  ) async => ProjectDescriptor(
+    projectId: projectId,
+    projectPath: '/projects/$projectId',
+    sourceCount: 1,
+    stitchCount: 0,
+    annotationCount: 0,
+    canvasWidth: 1000,
+    canvasHeight: 600,
+    schemaVersion: '1',
+    engineVersion: 'test',
+    compositionMode: CompositionMode.smartVertical,
+    floatingControlMode: FloatingControlMode.removeRepeated,
+    joins: [],
+  );
+
+  @override
   Future<FolderWatchHandle> startFolderWatch(List<String> paths) =>
       Future<FolderWatchHandle>.error(UnimplementedError());
 
@@ -395,6 +499,37 @@ class _MockGateway implements StitchEngineGateway {
   @override
   Future<void> stopFolderWatch(String watchId) =>
       Future<void>.error(UnimplementedError());
+}
+
+class _ExportReadyGateway extends _MockGateway {
+  _ExportReadyGateway() : super(EngineAvailability.ready);
+
+  @override
+  Future<ProjectDescriptor> loadProject(String projectId) async =>
+      ProjectDescriptor(
+        projectId: projectId,
+        projectPath: '/projects/$projectId',
+        sourceCount: 1,
+        stitchCount: 0,
+        annotationCount: 0,
+        canvasWidth: 1000,
+        canvasHeight: 600,
+        schemaVersion: '3',
+        engineVersion: 'test',
+        compositionMode: CompositionMode.smartVertical,
+        floatingControlMode: FloatingControlMode.removeRepeated,
+        sources: const [
+          ProjectSourceDescriptor(
+            sourceId: 'source-1',
+            thumbnailPath: '/tmp/source-1.png',
+            width: 1000,
+            height: 600,
+            originalReference: 'content://media/external/images/media/42',
+            sourcePlatform: 'android',
+          ),
+        ],
+        joins: const [],
+      );
 }
 
 class _AnalyzingGateway extends _MockGateway {

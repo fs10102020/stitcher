@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -23,37 +24,60 @@ final exportMaxDimensionProvider = StateProvider.autoDispose<int>((ref) => 0);
 final exportSliceHeightProvider = StateProvider.autoDispose<int>((ref) => 0);
 
 final exportControllerProvider =
-    StateNotifierProvider.autoDispose<ExportController, ExportUiState>((ref) {
+    StateNotifierProvider<ExportController, ExportUiState>((ref) {
       return ExportController(ref.read(processingOperationProvider.notifier));
     });
 
 class ExportUiState {
+  final String? projectId;
   final OperationStatus operation;
   final String? destination;
+  final SlicedExportReceipt? slicedReceipt;
   final String? errorMessage;
+  final bool busy;
+  final bool completed;
+  final bool finalizing;
 
   const ExportUiState({
+    this.projectId,
     this.operation = const OperationStatus(),
     this.destination,
+    this.slicedReceipt,
     this.errorMessage,
+    this.busy = false,
+    this.completed = false,
+    this.finalizing = false,
   });
 
   ExportUiState copyWith({
+    String? projectId,
     OperationStatus? operation,
     String? destination,
+    SlicedExportReceipt? slicedReceipt,
     String? errorMessage,
     bool clearError = false,
+    bool? busy,
+    bool? completed,
+    bool? finalizing,
   }) {
     return ExportUiState(
+      projectId: projectId ?? this.projectId,
       operation: operation ?? this.operation,
       destination: destination ?? this.destination,
+      slicedReceipt: slicedReceipt ?? this.slicedReceipt,
       errorMessage: clearError ? null : errorMessage ?? this.errorMessage,
+      busy: busy ?? this.busy,
+      completed: completed ?? this.completed,
+      finalizing: finalizing ?? this.finalizing,
     );
   }
 }
 
 class ExportController extends StateNotifier<ExportUiState> {
   final ProcessingOperationController _operations;
+  bool _running = false;
+  bool _cancelRequested = false;
+  bool _cancelSent = false;
 
   ExportController([ProcessingOperationController? operations])
     : _operations = operations ?? ProcessingOperationController(),
@@ -64,47 +88,146 @@ class ExportController extends StateNotifier<ExportUiState> {
     state = state.copyWith(operation: status);
   }
 
+  void prepareForProject(String? projectId) {
+    if (!_running && state.projectId != projectId) {
+      state = ExportUiState(projectId: projectId);
+    }
+  }
+
   Future<void> start({
     required ProjectSummary project,
     required ExportFormat format,
     required StitchEngineGateway engine,
-    required ExportDestinationService destinationService,
+    required ExportDestinationService? destinationService,
+    SlicedExportDestinationService? slicedDestinationService,
     required AppLocalizations strings,
     ExportOptions? options,
     bool finalizeToPlatform = false,
   }) async {
-    if (_operations.isBusy) return;
+    if (_running || _operations.isBusy) return;
+    _running = true;
+    _cancelRequested = false;
+    _cancelSent = false;
     _operations.reset();
-    state = state.copyWith(
-      operation: const OperationStatus(),
-      clearError: true,
-    );
+    state = ExportUiState(projectId: project.id, busy: true);
+    String? slicedDirectory;
+    var slicedFinalized = false;
     try {
-      final destination = await destinationService.selectExportPath(
-        suggestedName: project.displayName,
-        extension: _extension(format),
-      );
-      if (destination == null) return;
+      final String? destination;
+      if (format == ExportFormat.slicedPng) {
+        final service = slicedDestinationService;
+        if (service == null) {
+          throw const PlatformServiceException(
+            code: 'sliced_export_unsupported',
+            message: 'Sliced PNG export is not available on this platform.',
+          );
+        }
+        destination = await service.selectSlicedExportDirectory(
+          suggestedName: project.displayName,
+        );
+        slicedDirectory = destination;
+      } else {
+        if (destinationService == null) {
+          throw const PlatformServiceException(
+            code: 'file_export_unsupported',
+            message: 'File export is not available on this platform.',
+          );
+        }
+        destination = await destinationService.selectExportPath(
+          suggestedName: project.displayName,
+          extension: _extension(format),
+        );
+      }
+      if (destination == null) {
+        state = ExportUiState(projectId: project.id);
+        return;
+      }
+      if (_cancelRequested) {
+        _updateOperation(
+          OperationStatus(
+            phase: OperationPhase.cancelled,
+            message: strings.exportOperationCancelled,
+          ),
+        );
+        state = state.copyWith(busy: false);
+        return;
+      }
       _updateOperation(
         OperationStatus(
           phase: OperationPhase.queued,
           message: strings.exportPreparing,
         ),
       );
-      state = state.copyWith(destination: destination);
+      OperationStatus? engineSuccess;
       await for (final update in engine.exportProject(
         project.id,
         destination: destination,
         format: format,
         options: options,
       )) {
-        _updateOperation(update);
+        if (update.phase == OperationPhase.succeeded) {
+          engineSuccess = update;
+        } else {
+          _updateOperation(update);
+        }
+        if (_cancelRequested &&
+            !_cancelSent &&
+            update.canCancel &&
+            update.operationId != null) {
+          _cancelSent = true;
+          await engine.cancelOperation(update.operationId!);
+        }
       }
-      if (_operations.state.phase == OperationPhase.succeeded &&
-          finalizeToPlatform) {
-        final durableDestination = await destinationService
-            .finalizeEngineOutput(destination);
-        state = state.copyWith(destination: durableDestination);
+      // Do not override an engine-emitted success with cancellation status.
+      // Rust guarantees that a succeeded terminal event means the output is
+      // durable. A late cancel-request cannot undo the commit.
+      if (engineSuccess == null) {
+        if (_cancelRequested) {
+          _updateOperation(
+            OperationStatus(
+              phase: OperationPhase.cancelled,
+              message: strings.exportOperationCancelled,
+            ),
+          );
+          state = state.copyWith(busy: false);
+          return;
+        }
+        if (state.operation.phase != OperationPhase.failed &&
+            state.operation.phase != OperationPhase.cancelled) {
+          throw StateError('The export operation ended without a result.');
+        }
+        state = state.copyWith(busy: false);
+        return;
+      }
+
+      if (format == ExportFormat.slicedPng) {
+        _setFinalizing(strings.exportFinalizing);
+        final receipt = await slicedDestinationService!
+            .finalizeSlicedEngineOutput(destination);
+        slicedFinalized = true;
+        _updateOperation(engineSuccess);
+        state = state.copyWith(
+          destination: receipt.collectionReference,
+          slicedReceipt: receipt,
+          busy: false,
+          completed: true,
+          finalizing: false,
+        );
+      } else {
+        var durableDestination = destination;
+        if (finalizeToPlatform) {
+          _setFinalizing(strings.exportFinalizing);
+          durableDestination = await destinationService!.finalizeEngineOutput(
+            destination,
+          );
+        }
+        _updateOperation(engineSuccess);
+        state = state.copyWith(
+          destination: durableDestination,
+          busy: false,
+          completed: true,
+          finalizing: false,
+        );
       }
     } on EngineUnavailableException catch (error) {
       _updateOperation(
@@ -116,6 +239,8 @@ class ExportController extends StateNotifier<ExportUiState> {
       );
       state = state.copyWith(
         errorMessage: strings.exportEngineErrorWithDetail(error.message),
+        busy: false,
+        finalizing: false,
       );
     } on PlatformServiceException catch (error) {
       _updateOperation(
@@ -127,6 +252,8 @@ class ExportController extends StateNotifier<ExportUiState> {
       );
       state = state.copyWith(
         errorMessage: strings.exportDestinationErrorWithDetail(error.message),
+        busy: false,
+        finalizing: false,
       );
     } catch (_) {
       _updateOperation(
@@ -138,12 +265,48 @@ class ExportController extends StateNotifier<ExportUiState> {
       );
       state = state.copyWith(
         errorMessage: strings.exportDestinationNotReplaced,
+        busy: false,
+        finalizing: false,
       );
+    } finally {
+      if (slicedDirectory != null && !slicedFinalized) {
+        try {
+          await slicedDestinationService?.discardSlicedEngineOutput(
+            slicedDirectory,
+          );
+        } catch (_) {
+          // The export result already reports the primary failure.
+        }
+      }
+      _running = false;
+      _cancelRequested = false;
+      _cancelSent = false;
     }
   }
 
+  void _setFinalizing(String message) {
+    _updateOperation(
+      OperationStatus(
+        phase: OperationPhase.running,
+        progress: 1,
+        message: message,
+      ),
+    );
+    state = state.copyWith(finalizing: true);
+  }
+
   Future<void> cancel(StitchEngineGateway engine) async {
-    await _operations.cancel(engine);
+    _cancelRequested = true;
+    final operation = state.operation;
+    final operationId = operation.operationId;
+    if (!operation.canCancel ||
+        operationId == null ||
+        state.finalizing ||
+        _cancelSent) {
+      return;
+    }
+    _cancelSent = true;
+    await engine.cancelOperation(operationId);
   }
 }
 
@@ -160,18 +323,41 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
   String? _previewPath;
   String? _previewError;
   bool _previewLoading = false;
+  ProjectDescriptor? _descriptor;
+  bool _deletingOriginals = false;
+  int? _deletedOriginalCount;
+  late final StitchEngineGateway _engine;
+  late final ExportController _controller;
+  Future<void> _settingsWrites = Future.value();
 
   @override
   void initState() {
     super.initState();
+    _engine = ref.read(stitchEngineProvider);
+    _controller = ref.read(exportControllerProvider.notifier);
+    Future.microtask(() => _controller.prepareForProject(widget.project?.id));
     Future.microtask(_requestPreview);
+    Future.microtask(_restoreExportSettings);
+  }
+
+  @override
+  void dispose() {
+    unawaited(_controller.cancel(_engine));
+    super.dispose();
   }
 
   @override
   void didUpdateWidget(covariant ExportScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.project?.id != widget.project?.id) {
+      Future.microtask(() => _controller.prepareForProject(widget.project?.id));
       Future.microtask(_requestPreview);
+      Future.microtask(_restoreExportSettings);
+      setState(() {
+        _descriptor = null;
+        _deletingOriginals = false;
+        _deletedOriginalCount = null;
+      });
     }
   }
 
@@ -223,6 +409,125 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
     }
   }
 
+  void _persistExportSettings() {
+    final project = widget.project;
+    if (project == null) return;
+    final engine = ref.read(stitchEngineProvider);
+    if (engine.availability != EngineAvailability.ready) return;
+    final format = ref.read(exportFormatProvider);
+    final quality = ref.read(exportQualityProvider);
+    final includeBorders = ref.read(includeBordersProvider);
+    final flattenAnnotations = ref.read(flattenAnnotationsProvider);
+    final maxDimension = ref.read(exportMaxDimensionProvider);
+    final sliceHeight = ref.read(exportSliceHeightProvider);
+    final memoryBudgetMiB = ref.read(memoryBudgetMiBProvider);
+    _settingsWrites = _settingsWrites
+        .then((_) async {
+          await engine.setExportSettings(
+            project.id,
+            format,
+            ExportOptions(
+              quality: quality.round(),
+              includeBorders: includeBorders,
+              flattenAnnotations: flattenAnnotations,
+              memoryBudgetMiB: memoryBudgetMiB,
+              maxDimension: maxDimension == 0 ? null : maxDimension,
+              sliceHeight: sliceHeight == 0 ? null : sliceHeight,
+            ),
+          );
+        })
+        .catchError((_) {});
+  }
+
+  Future<void> _restoreExportSettings() async {
+    final project = widget.project;
+    if (project == null) return;
+    final engine = ref.read(stitchEngineProvider);
+    if (engine.availability != EngineAvailability.ready) return;
+    try {
+      final descriptor = await engine.loadProject(project.id);
+      if (!mounted || widget.project?.id != project.id) return;
+      final supportsSliced = ref
+          .read(platformServicesProvider)
+          .supports(PlatformCapability.canExportSlicedImages);
+      if (descriptor.savedExportFormat != ExportFormat.slicedPng ||
+          supportsSliced) {
+        ref.read(exportFormatProvider.notifier).state =
+            descriptor.savedExportFormat;
+      }
+      ref.read(exportQualityProvider.notifier).state = descriptor
+          .savedExportQuality
+          .toDouble();
+      ref.read(includeBordersProvider.notifier).state =
+          descriptor.savedIncludeBorders;
+      ref.read(exportMaxDimensionProvider.notifier).state =
+          descriptor.savedMaxDimension ?? 0;
+      ref.read(exportSliceHeightProvider.notifier).state =
+          descriptor.savedSliceHeight ?? 0;
+      setState(() => _descriptor = descriptor);
+    } catch (_) {
+      // Export remains available with defaults if saved settings cannot load.
+    }
+  }
+
+  List<String> _deletableOriginalReferences(PlatformServiceBundle services) {
+    final deletion = services.deleteOriginalAssetsService;
+    if (deletion == null) return const [];
+    final references = <String>{};
+    for (final source in _descriptor?.sources ?? const []) {
+      final reference = source.originalReference;
+      if (source.sourcePlatform == services.platform.name &&
+          reference != null &&
+          deletion.canDeleteReference(reference)) {
+        references.add(reference);
+      }
+    }
+    return references.toList(growable: false);
+  }
+
+  Future<void> _deleteOriginals(
+    PlatformServiceBundle services,
+    List<String> references,
+  ) async {
+    if (_deletingOriginals || references.isEmpty) return;
+    setState(() => _deletingOriginals = true);
+    try {
+      final approved = await services.deleteOriginalAssetsService!
+          .requestDeletion(references);
+      if (!mounted || !approved) return;
+      setState(() => _deletedOriginalCount = references.length);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            AppLocalizations.of(
+              context,
+            ).exportOriginalsMovedToTrash(references.length),
+          ),
+        ),
+      );
+    } on PlatformServiceException catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            AppLocalizations.of(
+              context,
+            ).exportDestinationErrorWithDetail(error.message),
+          ),
+        ),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(AppLocalizations.of(context).homePlatformActionFailed),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _deletingOriginals = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final strings = AppLocalizations.of(context);
@@ -235,7 +540,10 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
     final sliceHeight = ref.watch(exportSliceHeightProvider);
     final memoryBudgetMiB = ref.watch(memoryBudgetMiBProvider);
     final exportState = ref.watch(exportControllerProvider);
-    final operation = ref.watch(processingOperationProvider);
+    final sharedOperation = ref.watch(processingOperationProvider);
+    final operation = exportState.projectId == project?.id
+        ? exportState.operation
+        : const OperationStatus();
     final engine = ref.watch(stitchEngineProvider);
     final services = ref.watch(platformServicesProvider);
     final supportedFormats =
@@ -244,10 +552,26 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
         : ExportFormat.values
               .where((format) => format != ExportFormat.slicedPng)
               .toList(growable: false);
+    final hasDestinationService = format == ExportFormat.slicedPng
+        ? services.slicedExportDestinationService != null
+        : services.exportDestinationService != null;
     final canExport =
         project != null &&
         engine.availability == EngineAvailability.ready &&
-        services.exportDestinationService != null;
+        hasDestinationService &&
+        !exportState.busy &&
+        !_deletingOriginals &&
+        !sharedOperation.canCancel;
+    final deletableReferences =
+        exportState.completed &&
+            exportState.projectId == project?.id &&
+            _deletedOriginalCount == null &&
+            services.supports(PlatformCapability.canDeleteOriginalAssets)
+        ? _deletableOriginalReferences(services)
+        : const <String>[];
+    final resultPath = exportState.slicedReceipt == null
+        ? exportState.destination
+        : exportState.slicedReceipt!.sliceReferences.first;
 
     Future<void> runPlatformAction(Future<void> Function() action) async {
       try {
@@ -273,7 +597,7 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
       title: strings.exportTitle,
       body: LayoutBuilder(
         builder: (context, constraints) {
-          final expanded = constraints.maxWidth >= 900;
+          final expanded = constraints.maxWidth >= StitcherBreakpoints.expanded;
           final preview = _ExportPreview(
             path: _previewPath,
             loading: _previewLoading,
@@ -292,21 +616,27 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
             compact: !expanded,
             onFormatChanged: (value) {
               ref.read(exportFormatProvider.notifier).state = value;
+              _persistExportSettings();
             },
             onQualityChanged: (value) {
               ref.read(exportQualityProvider.notifier).state = value;
+              _persistExportSettings();
             },
             onIncludeBordersChanged: (value) {
               ref.read(includeBordersProvider.notifier).state = value;
+              _persistExportSettings();
             },
             onFlattenAnnotationsChanged: (value) {
               ref.read(flattenAnnotationsProvider.notifier).state = value;
+              _persistExportSettings();
             },
             onMaxDimensionChanged: (value) {
               ref.read(exportMaxDimensionProvider.notifier).state = value;
+              _persistExportSettings();
             },
             onSliceHeightChanged: (value) {
               ref.read(exportSliceHeightProvider.notifier).state = value;
+              _persistExportSettings();
             },
           );
 
@@ -322,9 +652,11 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
                         : strings.exportUnavailable,
                     message: project == null
                         ? strings.exportReviewedSelectionNotProject
-                        : _localizedEngineAvailability(
-                            strings,
+                        : EngineStatusLabel.localized(
                             engine.availability,
+                            () => strings.composerEngineReady,
+                            () => strings.composerEngineConnecting,
+                            () => strings.composerEngineUnavailable,
                           ),
                     icon: Icons.download_for_offline_outlined,
                   ),
@@ -357,7 +689,7 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
                 if (operation.phase != OperationPhase.idle)
                   _OperationProgress(
                     status: operation,
-                    onCancel: operation.canCancel
+                    onCancel: operation.canCancel && !exportState.finalizing
                         ? () async {
                             await ref
                                 .read(exportControllerProvider.notifier)
@@ -372,8 +704,9 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
                   spacing: 12,
                   runSpacing: 8,
                   children: [
-                    if (operation.phase == OperationPhase.succeeded)
-                      if (exportState.destination case final String path) ...[
+                    if (exportState.completed &&
+                        exportState.projectId == project?.id)
+                      if (resultPath case final String path) ...[
                         if (services.supports(
                           PlatformCapability.canOpenContainingFolder,
                         ))
@@ -385,13 +718,36 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
                             icon: const Icon(Icons.folder_open_outlined),
                             label: Text(strings.exportShowInFolder),
                           ),
-                        if (services.supports(PlatformCapability.canShareFiles))
+                        if (exportState.slicedReceipt == null &&
+                            services.supports(PlatformCapability.canShareFiles))
                           OutlinedButton.icon(
                             onPressed: () => runPlatformAction(
                               () => services.shareService!.shareFile(path),
                             ),
                             icon: const Icon(Icons.share_outlined),
                             label: Text(strings.exportShare),
+                          ),
+                        if (deletableReferences.isNotEmpty)
+                          TextButton.icon(
+                            onPressed: _deletingOriginals
+                                ? null
+                                : () => _deleteOriginals(
+                                    services,
+                                    deletableReferences,
+                                  ),
+                            icon: _deletingOriginals
+                                ? const SizedBox.square(
+                                    dimension: 18,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(Icons.delete_outline),
+                            label: Text(
+                              strings.exportMoveOriginalsToTrash(
+                                deletableReferences.length,
+                              ),
+                            ),
                           ),
                       ],
                     Tooltip(
@@ -400,7 +756,7 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
                           : strings.exportUnavailableTooltip,
                       child: FilledButton.icon(
                         key: const Key('export-button'),
-                        onPressed: !canExport || operation.canCancel
+                        onPressed: !canExport
                             ? null
                             : () async {
                                 await ref
@@ -410,12 +766,12 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
                                       format: format,
                                       engine: engine,
                                       destinationService:
-                                          services.exportDestinationService!,
+                                          services.exportDestinationService,
+                                      slicedDestinationService: services
+                                          .slicedExportDestinationService,
                                       strings: strings,
                                       options: ExportOptions(
-                                        quality: format == ExportFormat.jpeg
-                                            ? quality.round()
-                                            : null,
+                                        quality: quality.round(),
                                         includeBorders: includeBorders,
                                         flattenAnnotations: flattenAnnotations,
                                         memoryBudgetMiB: memoryBudgetMiB,
@@ -469,17 +825,19 @@ class _ExportPreview extends StatelessWidget {
       content = Image.file(
         File(previewPath),
         fit: BoxFit.contain,
-        errorBuilder: (context, error, stack) => _PreviewMessage(
+        errorBuilder: (context, error, stack) => PreviewMessage.withRetry(
           message: strings.exportPreviewFileUnavailable,
+          retryLabel: strings.commonRetry,
           onRetry: onRetry,
         ),
       );
     } else {
-      content = _PreviewMessage(
+      content = PreviewMessage.withRetry(
         message: loading
             ? strings.exportRenderingPreview
             : error ?? strings.exportBoundedPreviewUnavailable,
         loading: loading,
+        retryLabel: strings.commonRetry,
         onRetry: onRetry,
       );
     }
@@ -508,44 +866,6 @@ class _ExportPreview extends StatelessWidget {
             ),
           ],
         ),
-      ),
-    );
-  }
-}
-
-class _PreviewMessage extends StatelessWidget {
-  final String message;
-  final bool loading;
-  final VoidCallback? onRetry;
-
-  const _PreviewMessage({
-    required this.message,
-    this.loading = false,
-    this.onRetry,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final strings = AppLocalizations.of(context);
-    return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (loading)
-            const SizedBox(
-              width: 28,
-              height: 28,
-              child: CircularProgressIndicator(strokeWidth: 2),
-            )
-          else
-            const Icon(Icons.image_not_supported_outlined, size: 52),
-          const SizedBox(height: 8),
-          Text(message, textAlign: TextAlign.center),
-          if (!loading && onRetry != null) ...[
-            const SizedBox(height: 8),
-            TextButton(onPressed: onRetry, child: Text(strings.commonRetry)),
-          ],
-        ],
       ),
     );
   }
@@ -837,15 +1157,6 @@ String _localizedOperationPhase(
   OperationPhase.succeeded => strings.exportPhaseSucceeded,
   OperationPhase.failed => strings.exportPhaseFailed,
   OperationPhase.cancelled => strings.exportPhaseCancelled,
-};
-
-String _localizedEngineAvailability(
-  AppLocalizations strings,
-  EngineAvailability availability,
-) => switch (availability) {
-  EngineAvailability.ready => strings.composerEngineReady,
-  EngineAvailability.connecting => strings.composerEngineConnecting,
-  EngineAvailability.unavailable => strings.composerEngineUnavailable,
 };
 
 String _extension(ExportFormat format) => switch (format) {

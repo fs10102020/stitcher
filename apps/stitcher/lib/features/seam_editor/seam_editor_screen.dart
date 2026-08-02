@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:stitcher/l10n/app_localizations.dart';
 import 'package:stitcher_domain/stitcher_domain.dart';
 import 'package:stitcher_widgets/stitcher_widgets.dart';
 
@@ -36,12 +38,21 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
   final List<Offset> _stroke = [];
   List<(double, double)> _seamPath = const [];
   List<MaskRegion> _floatingMasks = const [];
+  final Map<String, List<MaskRegion>> _undoMasksByJoin = {};
   int _manualOffsetX = 0;
   int _manualOffsetY = 0;
   bool _enabled = false;
   bool _manualOverride = false;
   FloatingControlMode _floatingMode = FloatingControlMode.removeRepeated;
   MaskType _paintMaskType = MaskType.keep;
+  bool _showAcceptanceAnimation = false;
+  Timer? _acceptanceTimer;
+
+  @override
+  void dispose() {
+    _acceptanceTimer?.cancel();
+    super.dispose();
+  }
 
   @override
   void initState() {
@@ -109,8 +120,7 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
     _manualOffsetX = join?.manualOffsetX ?? 0;
     _manualOffsetY = join?.manualOffsetY ?? 0;
     _enabled = join?.enabled ?? false;
-    _manualOverride =
-        join != null && join.enabled && _isRejectedStatus(join.status);
+    _manualOverride = join != null && join.enabled && join.isRejected;
     _floatingMasks = List<MaskRegion>.unmodifiable(
       join?.floatingMasks ?? const [],
     );
@@ -156,7 +166,7 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
         _seamPath = List<(double, double)>.unmodifiable(preview.seamPath);
         _floatingMasks = List<MaskRegion>.unmodifiable(preview.floatingMasks);
         _busy = false;
-        _notice = 'Selected-pair preview updated.';
+        _notice = AppLocalizations.of(context).seamEditorNoticePreviewUpdated;
       });
     } on StitchEngineException catch (error) {
       if (!mounted) return;
@@ -236,7 +246,16 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
           _floatingMasks = List<MaskRegion>.unmodifiable(masks);
         }
         _busy = false;
-        _notice = result.enabled ? 'Join accepted.' : 'Join rejected.';
+        _notice = result.enabled
+            ? AppLocalizations.of(context).seamEditorNoticeJoinAccepted
+            : AppLocalizations.of(context).seamEditorNoticeJoinRejected;
+        if (result.enabled) {
+          _acceptanceTimer?.cancel();
+          _showAcceptanceAnimation = true;
+          _acceptanceTimer = Timer(const Duration(milliseconds: 800), () {
+            if (mounted) setState(() => _showAcceptanceAnimation = false);
+          });
+        }
       });
       await _requestPreview();
     } on StitchEngineException catch (error) {
@@ -278,7 +297,9 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
       }
       setState(() {
         _busy = false;
-        _notice = 'Floating-control mode saved.';
+        _notice = AppLocalizations.of(
+          context,
+        ).seamEditorNoticeFloatingModeSaved;
       });
       await _requestPreview();
     } on StitchEngineException catch (error) {
@@ -310,7 +331,7 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
       _adoptDescriptor(descriptor, preferredJoinId: join.joinId);
       setState(() {
         _busy = false;
-        _notice = 'Alignment re-run for this join.';
+        _notice = AppLocalizations.of(context).seamEditorNoticeAlignmentRerun;
       });
     } on StitchEngineException catch (error) {
       if (!mounted) return;
@@ -327,28 +348,161 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
     }
   }
 
+  Future<void> _resetSeamToAutomatic() async {
+    final project = widget.project;
+    final join = _selectedJoin;
+    if (project == null || join == null || _busy) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(AppLocalizations.of(context).seamEditorResetSeamTitle),
+        content: Text(AppLocalizations.of(context).seamEditorResetSeamMessage),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(AppLocalizations.of(context).commonCancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(AppLocalizations.of(context).commonReset),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final descriptor = await _engine.resetSeamToAutomatic(
+        project.id,
+        join.joinId,
+      );
+      if (!mounted) return;
+      _adoptDescriptor(descriptor, preferredJoinId: join.joinId);
+      setState(() {
+        _busy = false;
+        _notice = AppLocalizations.of(context).seamEditorNoticeSeamReset;
+      });
+    } on StitchEngineException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _error = error.message;
+      });
+    } on EngineUnavailableException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _error = error.message;
+      });
+    }
+  }
+
+  Future<void> _deleteMaskAt(int index) async {
+    final project = widget.project;
+    final join = _selectedJoin;
+    if (project == null || join == null || _busy) return;
+    if (index < 0 || index >= _floatingMasks.length) return;
+    _undoMasksByJoin[join.joinId] = [..._floatingMasks];
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final descriptor = await _engine.deleteMasksAt(project.id, join.joinId, [
+        index,
+      ]);
+      if (!mounted) return;
+      _adoptDescriptor(descriptor, preferredJoinId: join.joinId);
+      setState(() {
+        _busy = false;
+        _notice = AppLocalizations.of(context).seamEditorNoticeMaskDeleted;
+      });
+      await _requestPreview();
+    } on StitchEngineException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _error = error.message;
+      });
+    } on EngineUnavailableException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _error = error.message;
+      });
+    }
+  }
+
+  Future<void> _clearAllMasks() async {
+    final project = widget.project;
+    final join = _selectedJoin;
+    if (project == null || join == null || _busy) return;
+    if (_floatingMasks.isEmpty) return;
+    _undoMasksByJoin[join.joinId] = [..._floatingMasks];
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final descriptor = await _engine.clearMasks(project.id, join.joinId);
+      if (!mounted) return;
+      _adoptDescriptor(descriptor, preferredJoinId: join.joinId);
+      setState(() {
+        _busy = false;
+        _notice = AppLocalizations.of(context).seamEditorNoticeAllMasksCleared;
+      });
+      await _requestPreview();
+    } on StitchEngineException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _error = error.message;
+      });
+    } on EngineUnavailableException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _error = error.message;
+      });
+    }
+  }
+
+  Future<void> _undoMasksOperation() async {
+    final join = _selectedJoin;
+    if (join == null) return;
+    final restored = _undoMasksByJoin.remove(join.joinId);
+    if (restored == null) return;
+    await _saveSeam(masks: restored);
+  }
+
   Future<void> _acceptSelectedJoin() async {
     final join = _selectedJoin;
     if (join == null || _busy) return;
     var confirmedOverride = _manualOverride;
-    if (_isRejectedStatus(join.status) && !confirmedOverride) {
+    if (join.isRejected && !confirmedOverride) {
       confirmedOverride =
           await showDialog<bool>(
             context: context,
             builder: (context) => AlertDialog(
-              title: const Text('Enable rejected join?'),
-              content: const Text(
-                'The engine rejected this alignment. Enabling it is a manual '
-                'override and may produce an incorrect stitch.',
+              title: Text(
+                AppLocalizations.of(context).seamEditorEnableRejectedTitle,
+              ),
+              content: Text(
+                AppLocalizations.of(context).seamEditorEnableRejectedMessage,
               ),
               actions: [
                 TextButton(
                   onPressed: () => Navigator.pop(context, false),
-                  child: const Text('Cancel'),
+                  child: Text(AppLocalizations.of(context).commonCancel),
                 ),
                 FilledButton(
                   onPressed: () => Navigator.pop(context, true),
-                  child: const Text('Enable rejected join'),
+                  child: Text(
+                    AppLocalizations.of(context).seamEditorEnableRejectedButton,
+                  ),
                 ),
               ],
             ),
@@ -386,7 +540,7 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
       });
       if (path == null) {
         setState(() {
-          _error = 'This preview does not include both overlap edges.';
+          _error = AppLocalizations.of(context).seamEditorErrorMissingEdges;
         });
         return;
       }
@@ -427,6 +581,9 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
       _strokeActive = false;
       _stroke.clear();
     });
+    if (_selectedJoin != null) {
+      _undoMasksByJoin[_selectedJoin!.joinId] = [..._floatingMasks];
+    }
     await _saveSeam(masks: [..._floatingMasks, region]);
   }
 
@@ -504,6 +661,7 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
   }
 
   Widget _buildPreview(BuildContext context) {
+    final strings = AppLocalizations.of(context);
     final descriptor = _descriptor;
     final preview = _preview;
     final unavailable =
@@ -517,8 +675,8 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
             ? Center(
                 child: StatusBanner(
                   title: unavailable
-                      ? 'Seam editor unavailable'
-                      : 'No joins found',
+                      ? strings.seamEditorUnavailable
+                      : strings.seamEditorNoJoins,
                   message: _error ?? _engine.availabilityMessage,
                   icon: Icons.content_cut_outlined,
                   isError: unavailable,
@@ -531,7 +689,7 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
                       child: _error == null
                           ? const CircularProgressIndicator()
                           : StatusBanner(
-                              title: 'Seam operation failed',
+                              title: strings.seamEditorOperationFailed,
                               message: _error!,
                               isError: true,
                               icon: Icons.warning_amber_outlined,
@@ -591,11 +749,12 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
                                     fit: BoxFit.fill,
                                     gaplessPlayback: false,
                                     errorBuilder: (context, error, stack) =>
-                                        const ColoredBox(
+                                        ColoredBox(
                                           color: Colors.black12,
                                           child: Center(
                                             child: Text(
-                                              'Preview file unavailable.',
+                                              strings
+                                                  .seamEditorPreviewFileUnavailable,
                                             ),
                                           ),
                                         ),
@@ -637,7 +796,7 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
                         Align(
                           alignment: Alignment.topCenter,
                           child: StatusBanner(
-                            title: 'Seam operation failed',
+                            title: strings.seamEditorOperationFailed,
                             message: _error!,
                             isError: true,
                             icon: Icons.warning_amber_outlined,
@@ -646,15 +805,37 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
                       else if (_notice != null)
                         Align(
                           alignment: Alignment.topCenter,
-                          child: Material(
-                            color: colors.surfaceContainerHigh,
-                            borderRadius: BorderRadius.circular(8),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 8,
+                          child: AnimatedOpacity(
+                            opacity: _showAcceptanceAnimation ? 1 : 0,
+                            duration: const Duration(milliseconds: 200),
+                            child: Transform.scale(
+                              scale: _showAcceptanceAnimation ? 1.1 : 0.8,
+                              child: Material(
+                                color: colors.surfaceContainerHigh,
+                                borderRadius: BorderRadius.circular(8),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 8,
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        _showAcceptanceAnimation
+                                            ? Icons.check_circle_outline
+                                            : Icons.close_outlined,
+                                        color: _showAcceptanceAnimation
+                                            ? Colors.green
+                                            : colors.error,
+                                        size: 18,
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Text(_notice!),
+                                    ],
+                                  ),
+                                ),
                               ),
-                              child: Text(_notice!),
                             ),
                           ),
                         ),
@@ -667,6 +848,7 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
   }
 
   Widget _buildControls(BuildContext context) {
+    final strings = AppLocalizations.of(context);
     final descriptor = _descriptor;
     final join = _selectedJoin;
     final unavailable =
@@ -676,20 +858,28 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        Text('Join controls', style: Theme.of(context).textTheme.titleMedium),
+        Text(
+          strings.seamEditorJoinControls,
+          style: Theme.of(context).textTheme.titleMedium,
+        ),
         const SizedBox(height: 8),
         if (descriptor != null && descriptor.joins.isNotEmpty)
           DropdownButtonFormField<String>(
             initialValue: _selectedJoinId,
             isExpanded: true,
             onChanged: canEdit ? _selectJoin : null,
-            decoration: const InputDecoration(labelText: 'Join'),
+            decoration: InputDecoration(
+              labelText: strings.seamEditorJoinDropdownLabel,
+            ),
             items: [
               for (var index = 0; index < descriptor.joins.length; index++)
                 DropdownMenuItem(
                   value: descriptor.joins[index].joinId,
                   child: Text(
-                    'Join ${index + 1} · ${_joinStatusLabel(descriptor.joins[index].status)}',
+                    strings.seamEditorJoinDropdownItem(
+                      index + 1,
+                      _joinStatusLabel(descriptor.joins[index].status, strings),
+                    ),
                   ),
                 ),
             ],
@@ -698,21 +888,31 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
           Text(
             unavailable
                 ? _engine.availabilityMessage
-                : 'Analyze a project to create joins.',
+                : strings.seamEditorAnalyzeToCreateJoins,
           ),
         const SizedBox(height: 12),
-        if (join != null)
+        if (join != null) ...[
           Text(
-            'Confidence ${(join.confidence * 100).toStringAsFixed(1)}% · '
-            '${_enabled ? 'enabled' : 'disabled'}',
+            _enabled
+                ? strings.seamEditorConfidenceEnabled(
+                    (join.confidence * 100).toStringAsFixed(1),
+                  )
+                : strings.seamEditorConfidenceDisabled(
+                    (join.confidence * 100).toStringAsFixed(1),
+                  ),
           ),
-        if (_preview != null) ...[
-          const SizedBox(height: 4),
-          Text(
-            'Pair crop ${_preview!.width}×${_preview!.height} · source '
-            '(${_preview!.viewport.x}, ${_preview!.viewport.y})',
-            key: const Key('seam-pair-crop-label'),
-          ),
+          if (_preview != null) ...[
+            const SizedBox(height: 4),
+            Text(
+              strings.seamEditorPairCropLabel(
+                _preview!.width,
+                _preview!.height,
+                _preview!.viewport.x,
+                _preview!.viewport.y,
+              ),
+              key: const Key('seam-pair-crop-label'),
+            ),
+          ],
         ],
         const SizedBox(height: 12),
         Row(
@@ -722,7 +922,7 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
                 key: const Key('accept-join'),
                 onPressed: canEdit ? _acceptSelectedJoin : null,
                 icon: const Icon(Icons.check),
-                label: const Text('Accept'),
+                label: Text(strings.commonAccept),
               ),
             ),
             const SizedBox(width: 12),
@@ -732,7 +932,7 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
                     ? () => _saveSeam(enabled: false, manualOverride: false)
                     : null,
                 icon: const Icon(Icons.close),
-                label: const Text('Reject'),
+                label: Text(strings.commonReject),
               ),
             ),
           ],
@@ -741,19 +941,20 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
         OutlinedButton.icon(
           onPressed: canEdit ? _reanalyze : null,
           icon: const Icon(Icons.auto_fix_high),
-          label: const Text('Re-run alignment'),
+          label: Text(strings.seamEditorReRunAlignment),
         ),
         const Divider(height: 32),
-        Text('Seam path', style: Theme.of(context).textTheme.titleSmall),
+        Text(
+          strings.seamEditorSeamPath,
+          style: Theme.of(context).textTheme.titleSmall,
+        ),
         const SizedBox(height: 8),
         Text(
           _preview == null
-              ? 'Loading source-local seam geometry…'
+              ? strings.seamEditorSeamLoading
               : _previewCoversSeamEdges(_preview!)
-              ? 'Draw from anywhere in the overlap. The editor extends the '
-                    'polyline exactly to both horizontal edges.'
-              : 'This overlap is wider than the bounded preview; path editing '
-                    'is disabled for this crop.',
+              ? strings.seamEditorSeamDrawGuide
+              : strings.seamEditorSeamPathDisabled,
         ),
         const SizedBox(height: 8),
         OutlinedButton.icon(
@@ -769,20 +970,43 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
                 }
               : null,
           icon: Icon(_editingSeam ? Icons.stop_circle_outlined : Icons.gesture),
-          label: Text(_editingSeam ? 'Stop editing seam' : 'Edit seam path'),
+          label: Text(
+            _editingSeam
+                ? strings.seamEditorStopEditingSeam
+                : strings.seamEditorEditSeamPath,
+          ),
+        ),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          key: const Key('reset-seam-automatic'),
+          onPressed:
+              canEdit &&
+                  (_manualOffsetX != 0 ||
+                      _manualOffsetY != 0 ||
+                      _manualOverride ||
+                      _selectedJoin?.seamOrigin == 'manual')
+              ? _resetSeamToAutomatic
+              : null,
+          icon: const Icon(Icons.restart_alt),
+          label: Text(strings.seamEditorResetToAutomatic),
         ),
         const Divider(height: 32),
-        Text('Pixel nudge', style: Theme.of(context).textTheme.titleSmall),
+        Text(
+          strings.seamEditorPixelNudge,
+          style: Theme.of(context).textTheme.titleSmall,
+        ),
         const SizedBox(height: 8),
         Text(
-          'Offset: ${_manualOffsetX >= 0 ? '+' : ''}$_manualOffsetX, '
-          '${_manualOffsetY >= 0 ? '+' : ''}$_manualOffsetY px',
+          strings.seamEditorOffsetLabel(
+            '${_manualOffsetX >= 0 ? '+' : ''}$_manualOffsetX',
+            '${_manualOffsetY >= 0 ? '+' : ''}$_manualOffsetY',
+          ),
         ),
         const SizedBox(height: 8),
         _NudgePad(onNudge: canEdit ? _nudge : null),
         const Divider(height: 32),
         Text(
-          'Floating controls',
+          strings.seamEditorFloatingControls,
           style: Theme.of(context).textTheme.titleSmall,
         ),
         const SizedBox(height: 8),
@@ -790,23 +1014,25 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
           initialValue: _floatingMode,
           isExpanded: true,
           onChanged: canEdit ? _setFloatingMode : null,
-          decoration: const InputDecoration(labelText: 'Reconstruction mode'),
-          items: const [
+          decoration: InputDecoration(
+            labelText: strings.seamEditorReconstructionMode,
+          ),
+          items: [
             DropdownMenuItem(
               value: FloatingControlMode.removeRepeated,
-              child: Text('Remove repeated controls'),
+              child: Text(strings.seamEditorReconstructionRemoveRepeated),
             ),
             DropdownMenuItem(
               value: FloatingControlMode.keepOneRepresentative,
-              child: Text('Keep one representative'),
+              child: Text(strings.seamEditorReconstructionKeepOne),
             ),
             DropdownMenuItem(
               value: FloatingControlMode.preserveEverything,
-              child: Text('Preserve everything'),
+              child: Text(strings.seamEditorReconstructionPreserve),
             ),
             DropdownMenuItem(
               value: FloatingControlMode.manual,
-              child: Text('Manual masks'),
+              child: Text(strings.seamEditorReconstructionManual),
             ),
           ],
         ),
@@ -817,13 +1043,21 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
           onChanged: canEdit
               ? (value) => setState(() => _paintMaskType = value!)
               : null,
-          decoration: const InputDecoration(labelText: 'Paint mask type'),
-          items: const [
-            DropdownMenuItem(value: MaskType.keep, child: Text('Keep')),
-            DropdownMenuItem(value: MaskType.ignore, child: Text('Ignore')),
+          decoration: InputDecoration(
+            labelText: strings.seamEditorPaintMaskType,
+          ),
+          items: [
+            DropdownMenuItem(
+              value: MaskType.keep,
+              child: Text(strings.seamEditorMaskTypeKeep),
+            ),
+            DropdownMenuItem(
+              value: MaskType.ignore,
+              child: Text(strings.seamEditorMaskTypeIgnore),
+            ),
             DropdownMenuItem(
               value: MaskType.floatingControl,
-              child: Text('Floating control'),
+              child: Text(strings.seamEditorMaskTypeFloating),
             ),
           ],
         ),
@@ -841,8 +1075,73 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
           icon: Icon(
             _painting ? Icons.stop_circle_outlined : Icons.brush_outlined,
           ),
-          label: Text(_painting ? 'Stop painting' : 'Paint keep / ignore mask'),
+          label: Text(
+            _painting
+                ? strings.seamEditorStopPainting
+                : strings.seamEditorPaintMaskButton,
+          ),
         ),
+        if (_floatingMasks.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Text(
+                strings.seamEditorMasksLabel(_floatingMasks.length),
+                style: Theme.of(context).textTheme.labelMedium,
+              ),
+              const Spacer(),
+              if (_undoMasksByJoin[_selectedJoin?.joinId] != null)
+                TextButton.icon(
+                  onPressed: canEdit ? _undoMasksOperation : null,
+                  icon: const Icon(Icons.undo, size: 18),
+                  label: Text(strings.commonUndo),
+                ),
+              TextButton(
+                onPressed: canEdit ? _clearAllMasks : null,
+                child: Text(strings.seamEditorClearAll),
+              ),
+            ],
+          ),
+          SizedBox(
+            height: (_floatingMasks.length * 44.0).clamp(44.0, 176.0),
+            child: ListView.builder(
+              itemCount: _floatingMasks.length,
+              itemBuilder: (context, index) {
+                final mask = _floatingMasks[index];
+                final typeLabel = switch (mask.maskType) {
+                  MaskType.keep => strings.seamEditorMaskTypeKeep,
+                  MaskType.ignore => strings.seamEditorMaskTypeIgnore,
+                  MaskType.floatingControl =>
+                    strings.seamEditorMaskListFloating,
+                };
+                return ListTile(
+                  dense: true,
+                  visualDensity: VisualDensity.compact,
+                  leading: Icon(switch (mask.maskType) {
+                    MaskType.keep => Icons.visibility_outlined,
+                    MaskType.ignore => Icons.visibility_off_outlined,
+                    MaskType.floatingControl => Icons.adjust_outlined,
+                  }, size: 20),
+                  title: Text(
+                    strings.seamEditorMaskPosition(
+                      typeLabel,
+                      mask.x,
+                      mask.y,
+                      mask.width,
+                      mask.height,
+                    ),
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                  trailing: IconButton(
+                    icon: const Icon(Icons.close, size: 18),
+                    onPressed: canEdit ? () => _deleteMaskAt(index) : null,
+                    tooltip: strings.seamEditorDeleteMask,
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
         if (_busy)
           const Padding(
             padding: EdgeInsets.only(top: 16),
@@ -887,10 +1186,11 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
         child: Focus(
           autofocus: true,
           child: AppScaffold(
-            title: 'Seam editor',
+            title: AppLocalizations.of(context).seamEditorTitle,
             body: LayoutBuilder(
               builder: (context, constraints) {
-                final expanded = constraints.maxWidth >= 900;
+                final expanded =
+                    constraints.maxWidth >= StitcherBreakpoints.expanded;
                 final preview = _buildPreview(context);
                 final controls = _buildControls(context);
                 if (expanded) {
@@ -1049,9 +1349,10 @@ class _NudgePad extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final strings = AppLocalizations.of(context);
     Widget button(IconData icon, String label, int dx, int dy, int amount) {
       return IconButton.filledTonal(
-        tooltip: '$label by $amount',
+        tooltip: strings.seamEditorNudgeBy(label, amount),
         onPressed: onNudge == null ? null : () => onNudge!(dx, dy, amount),
         icon: Icon(icon),
       );
@@ -1062,27 +1363,69 @@ class _NudgePad extends StatelessWidget {
         Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            button(Icons.keyboard_arrow_up, 'Nudge up', 0, -1, 1),
+            button(
+              Icons.keyboard_arrow_up,
+              strings.seamEditorNudgeUp,
+              0,
+              -1,
+              1,
+            ),
             const SizedBox(width: 8),
-            button(Icons.keyboard_double_arrow_up, 'Nudge up', 0, -1, 10),
+            button(
+              Icons.keyboard_double_arrow_up,
+              strings.seamEditorNudgeUp,
+              0,
+              -1,
+              10,
+            ),
           ],
         ),
         Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            button(Icons.keyboard_arrow_left, 'Nudge left', -1, 0, 1),
+            button(
+              Icons.keyboard_arrow_left,
+              strings.seamEditorNudgeLeft,
+              -1,
+              0,
+              1,
+            ),
             const SizedBox(width: 48, height: 48),
-            button(Icons.keyboard_arrow_right, 'Nudge right', 1, 0, 1),
+            button(
+              Icons.keyboard_arrow_right,
+              strings.seamEditorNudgeRight,
+              1,
+              0,
+              1,
+            ),
           ],
         ),
         Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            button(Icons.keyboard_double_arrow_left, 'Nudge left', -1, 0, 10),
+            button(
+              Icons.keyboard_double_arrow_left,
+              strings.seamEditorNudgeLeft,
+              -1,
+              0,
+              10,
+            ),
             const SizedBox(width: 8),
-            button(Icons.keyboard_arrow_down, 'Nudge down', 0, 1, 1),
+            button(
+              Icons.keyboard_arrow_down,
+              strings.seamEditorNudgeDown,
+              0,
+              1,
+              1,
+            ),
             const SizedBox(width: 8),
-            button(Icons.keyboard_double_arrow_down, 'Nudge down', 0, 1, 10),
+            button(
+              Icons.keyboard_double_arrow_down,
+              strings.seamEditorNudgeDown,
+              0,
+              1,
+              10,
+            ),
           ],
         ),
       ],
@@ -1109,6 +1452,7 @@ JoinDescriptor _copyJoin(
     manualOffsetX: manualOffsetX ?? join.manualOffsetX,
     manualOffsetY: manualOffsetY ?? join.manualOffsetY,
     floatingMasks: floatingMasks ?? join.floatingMasks,
+    seamOrigin: join.seamOrigin,
   );
 }
 
@@ -1145,22 +1489,25 @@ ProjectDescriptor _copyDescriptor(
     crop: descriptor.crop,
     sources: descriptor.sources,
     joins: joins ?? descriptor.joins,
+    annotations: descriptor.annotations,
+    savedExportFormat: descriptor.savedExportFormat,
+    savedExportQuality: descriptor.savedExportQuality,
+    savedIncludeBorders: descriptor.savedIncludeBorders,
+    savedMaxDimension: descriptor.savedMaxDimension,
+    savedSliceHeight: descriptor.savedSliceHeight,
   );
 }
 
-String _joinStatusLabel(JoinStatus status) => switch (status) {
-  JoinStatus.accepted => 'Accepted',
-  JoinStatus.reviewRecommended => 'Review',
-  JoinStatus.rejectedInsufficientOverlap => 'Rejected: overlap',
-  JoinStatus.rejectedAmbiguous => 'Rejected: ambiguous',
-  JoinStatus.rejectedUnrelated => 'Rejected: unrelated',
-  JoinStatus.rejectedUnsupportedGeometry => 'Rejected: geometry',
-};
-
-bool _isRejectedStatus(JoinStatus status) => switch (status) {
-  JoinStatus.accepted || JoinStatus.reviewRecommended => false,
-  JoinStatus.rejectedInsufficientOverlap ||
-  JoinStatus.rejectedAmbiguous ||
-  JoinStatus.rejectedUnrelated ||
-  JoinStatus.rejectedUnsupportedGeometry => true,
+String _joinStatusLabel(
+  JoinStatus status,
+  AppLocalizations strings,
+) => switch (status) {
+  JoinStatus.accepted => strings.seamEditorJoinStatusAccepted,
+  JoinStatus.reviewRecommended => strings.seamEditorJoinStatusReview,
+  JoinStatus.rejectedInsufficientOverlap =>
+    strings.seamEditorJoinStatusRejectedOverlap,
+  JoinStatus.rejectedAmbiguous => strings.seamEditorJoinStatusRejectedAmbiguous,
+  JoinStatus.rejectedUnrelated => strings.seamEditorJoinStatusRejectedUnrelated,
+  JoinStatus.rejectedUnsupportedGeometry =>
+    strings.seamEditorJoinStatusRejectedGeometry,
 };

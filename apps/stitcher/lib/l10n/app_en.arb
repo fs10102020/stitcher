@@ -307,6 +307,7 @@
   },
   "exportTitle": "Export",
   "exportPreparing": "Preparing export…",
+  "exportFinalizing": "Finishing export…",
   "exportUnavailable": "Export unavailable",
   "exportDestinationFailed": "Export destination failed",
   "exportFailed": "Export failed",
@@ -317,6 +318,14 @@
   "exportProblemTitle": "Export problem",
   "exportShowInFolder": "Show in folder",
   "exportShare": "Share",
+  "exportMoveOriginalsToTrash": "{count, plural, =1{Move original to trash} other{Move {count} originals to trash}}",
+  "@exportMoveOriginalsToTrash": {
+    "placeholders": {"count": {"type": "int"}}
+  },
+  "exportOriginalsMovedToTrash": "{count, plural, =1{1 original moved to trash.} other{{count} originals moved to trash.}}",
+  "@exportOriginalsMovedToTrash": {
+    "placeholders": {"count": {"type": "int"}}
+  },
   "exportChooseDestinationTooltip": "Choose destination and export",
   "exportUnavailableTooltip": "Export is unavailable",
   "exportAction": "Export",
@@ -369,5 +378,228 @@
   "exportDestinationErrorWithDetail": "The export destination reported: {detail}",
   "@exportDestinationErrorWithDetail": {
     "placeholders": {"detail": {"type": "String"}}
-  }
+  },
+  "commonAccept": "Accept",
+  "commonReject": "Reject",
+  "commonUndo": "Undo",
+  "commonReset": "Reset",
+  "seamEditorTitle": "Seam editor",
+  "seamEditorUnavailable": "Seam editor unavailable",
+  "seamEditorNoJoins": "No joins found",
+  "seamEditorOperationFailed": "Seam operation failed",
+  "seamEditorPreviewFileUnavailable": "Preview file unavailable.",
+  "seamEditorJoinControls": "Join controls",
+  "seamEditorJoinDropdownLabel": "Join",
+  "seamEditorAnalyzeToCreateJoins": "Analyze a project to create joins.",
+  "seamEditorJoinDropdownItem": "Join {number} · {status}",
+  "seamEditorConfidenceEnabled": "Confidence {confidence}% · enabled",
+  "@seamEditorConfidenceEnabled": {
+    "placeholders": {"confidence": {"type": "String"}}
+  },
+  "seamEditorConfidenceDisabled": "Confidence {confidence}% · disabled",
+  "@seamEditorConfidenceDisabled": {
+    "placeholders": {"confidence": {"type": "String"}}
+  },
+  "seamEditorPairCropLabel": "Pair crop {width}×{height} · source ({x}, {y})",
+  "@seamEditorPairCropLabel": {
+    "placeholders": {
+      "width": {"type": "int"},
+      "height": {"type": "int"},
+      "x": {"type": "int"},
+      "y": {"type": "int"}
+    }
+  },
+  "seamEditorReRunAlignment": "Re-run alignment",
+  "seamEditorSeamPath": "Seam path",
+  "seamEditorSeamLoading": "Loading source-local seam geometry…",
+  "seamEditorSeamDrawGuide": "Draw from anywhere in the overlap. The editor extends the polyline exactly to both horizontal edges.",
+  "seamEditorSeamPathDisabled": "This overlap is wider than the bounded preview; path editing is disabled for this crop.",
+  "seamEditorStopEditingSeam": "Stop editing seam",
+  "seamEditorEditSeamPath": "Edit seam path",
+  "seamEditorResetToAutomatic": "Reset to Automatic",
+  "seamEditorPixelNudge": "Pixel nudge",
+  "seamEditorOffsetLabel": "Offset: {x}, {y} px",
+  "@seamEditorOffsetLabel": {
+    "placeholders": {
+      "x": {"type": "String"},
+      "y": {"type": "String"}
+    }
+  },
+  "seamEditorFloatingControls": "Floating controls",
+  "seamEditorReconstructionMode": "Reconstruction mode",
+  "seamEditorReconstructionRemoveRepeated": "Remove repeated controls",
+  "seamEditorReconstructionKeepOne": "Keep one representative",
+  "seamEditorReconstructionPreserve": "Preserve everything",
+  "seamEditorReconstructionManual": "Manual masks",
+  "seamEditorPaintMaskType": "Paint mask type",
+  "seamEditorMaskTypeKeep": "Keep",
+  "seamEditorMaskTypeIgnore": "Ignore",
+  "seamEditorMaskTypeFloating": "Floating control",
+  "seamEditorStopPainting": "Stop painting",
+  "seamEditorPaintMaskButton": "Paint keep / ignore mask",
+  "seamEditorMasksLabel": "Masks ({count})",
+  "@seamEditorMasksLabel": {
+    "placeholders": {"count": {"type": "int"}}
+  },
+  "seamEditorClearAll": "Clear all",
+  "seamEditorMaskListFloating": "Floating",
+  "seamEditorMaskPosition": "{type} ({x},{y}) {width}x{height}",
+  "@seamEditorMaskPosition": {
+    "placeholders": {
+      "type": {"type": "String"},
+      "x": {"type": "int"},
+      "y": {"type": "int"},
+      "width": {"type": "int"},
+      "height": {"type": "int"}
+    }
+  },
+  "seamEditorDeleteMask": "Delete this mask",
+  "seamEditorNudgeBy": "{label} by {amount}",
+  "@seamEditorNudgeBy": {
+    "placeholders": {
+      "label": {"type": "String"},
+      "amount": {"type": "int"}
+    }
+  },
+  "seamEditorNudgeUp": "Nudge up",
+  "seamEditorNudgeDown": "Nudge down",
+  "seamEditorNudgeLeft": "Nudge left",
+  "seamEditorNudgeRight": "Nudge right",
+  "seamEditorNoticePreviewUpdated": "Selected-pair preview updated.",
+  "seamEditorNoticeJoinAccepted": "Join accepted.",
+  "seamEditorNoticeJoinRejected": "Join rejected.",
+  "seamEditorNoticeFloatingModeSaved": "Floating-control mode saved.",
+  "seamEditorNoticeAlignmentRerun": "Alignment re-run for this join.",
+  "seamEditorNoticeSeamReset": "Seam reset to automatic alignment.",
+  "seamEditorNoticeMaskDeleted": "Mask deleted.",
+  "seamEditorNoticeAllMasksCleared": "All masks cleared.",
+  "seamEditorErrorMissingEdges": "This preview does not include both overlap edges.",
+  "seamEditorResetSeamTitle": "Reset seam?",
+  "seamEditorResetSeamMessage": "This will discard all manual edits and restore the automatically computed seam path and alignment for this join.",
+  "seamEditorEnableRejectedTitle": "Enable rejected join?",
+  "seamEditorEnableRejectedMessage": "The engine rejected this alignment. Enabling it is a manual override and may produce an incorrect stitch.",
+  "seamEditorEnableRejectedButton": "Enable rejected join",
+  "seamEditorJoinStatusAccepted": "Accepted",
+  "seamEditorJoinStatusReview": "Review",
+  "seamEditorJoinStatusRejectedOverlap": "Rejected: overlap",
+  "seamEditorJoinStatusRejectedAmbiguous": "Rejected: ambiguous",
+  "seamEditorJoinStatusRejectedUnrelated": "Rejected: unrelated",
+  "seamEditorJoinStatusRejectedGeometry": "Rejected: geometry",
+  "annotationEditorTitle": "Annotation editor",
+  "annotationUndo": "Undo",
+  "annotationRedo": "Redo",
+  "annotationSave": "Save annotations",
+  "annotationSaveSuccess": "Annotations saved to the project.",
+  "annotationSaveFailed": "Annotations could not be saved.",
+  "annotationImageOverlayUnavailable": "Image overlays are unavailable on this platform.",
+  "annotationImageOverlayCopyFailed": "The image overlay could not be copied into the project.",
+  "annotationImageOverlayAddFailed": "The selected image could not be added to this project.",
+  "annotationCanvasCreateFirst": "Create a project before annotating",
+  "annotationCanvasUnavailable": "Annotation canvas unavailable",
+  "annotationCanvasCreateFirstHint": "Review and create the project before editing bounded annotation geometry.",
+  "annotationPreviewUnavailable": "Preview image unavailable",
+  "annotationPreviewLoadFailed": "The project preview could not be loaded. Annotation geometry remains editable.",
+  "annotationPreviewLoadError": "The project preview could not be loaded.",
+  "annotationToolSelect": "Select",
+  "annotationToolText": "Text",
+  "annotationToolLine": "Line",
+  "annotationToolArrow": "Arrow",
+  "annotationToolRectangle": "Rectangle",
+  "annotationToolEllipse": "Ellipse",
+  "annotationToolFreehand": "Freehand",
+  "annotationToolHighlight": "Highlight",
+  "annotationToolBlur": "Blur",
+  "annotationToolPixelate": "Pixelate",
+  "annotationToolRedact": "Redact",
+  "annotationToolImageOverlay": "Image",
+  "annotationToolWatermark": "Watermark",
+  "annotationToolDisabled": "{tool} requires a loaded project",
+  "@annotationToolDisabled": {
+    "placeholders": {"tool": {"type": "String"}}
+  },
+  "annotationColorButton": "{color} annotation color",
+  "@annotationColorButton": {
+    "placeholders": {"color": {"type": "String"}}
+  },
+  "annotationFillColorLabel": "{color} fill",
+  "@annotationFillColorLabel": {
+    "placeholders": {"color": {"type": "String"}}
+  },
+  "annotationPropertiesTitle": "Properties",
+  "annotationPropertiesSelected": "Selected: {tool}",
+  "@annotationPropertiesSelected": {
+    "placeholders": {"tool": {"type": "String"}}
+  },
+  "annotationPropertiesTool": "Tool: {tool}",
+  "@annotationPropertiesTool": {
+    "placeholders": {"tool": {"type": "String"}}
+  },
+  "annotationWatermarkTextLabel": "Watermark text",
+  "annotationTextContentLabel": "Text content",
+  "annotationTextHint": "Enter the words to render",
+  "annotationFontSizeLabel": "Font size: {size} px",
+  "@annotationFontSizeLabel": {
+    "placeholders": {"size": {"type": "int"}}
+  },
+  "annotationNoOverlayImage": "No overlay image selected.",
+  "annotationProjectAsset": "Project asset: {path}",
+  "@annotationProjectAsset": {
+    "placeholders": {"path": {"type": "String"}}
+  },
+  "annotationChooseImage": "Choose image",
+  "annotationReplaceImage": "Replace image",
+  "annotationFillShape": "Fill shape",
+  "annotationFillShapeDescription": "Uses the selected fill color.",
+  "annotationStrokeWidthLabel": "Stroke width: {width} px",
+  "@annotationStrokeWidthLabel": {
+    "placeholders": {"width": {"type": "int"}}
+  },
+  "annotationOpacityLabel": "Opacity: {percent}%",
+  "@annotationOpacityLabel": {
+    "placeholders": {"percent": {"type": "int"}}
+  },
+  "annotationDragCreateHint": "Drag on the bounded preview to create. Select an annotation to drag it or pull its corner handle to resize.",
+  "annotationLoadProjectHint": "Load a created project to edit annotation geometry.",
+  "annotationGeometryHelp": "Geometry is stored in document pixels and rendered authoritatively by Rust.",
+  "annotationPropertiesToggle": "Annotation properties",
+  "annotationImageUnsupportedFormat": "Image overlays support PNG and JPEG project assets.",
+  "annotationImageNoLongerAvailable": "The selected image is no longer available.",
+  "annotationProjectDirectoryUnavailable": "The project directory is unavailable.",
+  "annotationAssetDirectoryEscapes": "The annotation asset directory escapes the project.",
+  "annotationCopiedAssetEscapes": "The copied annotation asset escapes the project.",
+  "discoveryNoConfidentSequences": "No confident sequences found",
+  "discoveryNoConfidentSequencesMessage": "Rust left these screenshots ungrouped so unrelated images are never combined automatically.",
+  "discoverySuggestedSequences": "Suggested sequences",
+  "discoverySuggestedSequencesHint": "Select one visually ordered sequence to create or review.",
+  "discoverySequenceCardTitle": "Sequence {number} · {count} screenshots",
+  "@discoverySequenceCardTitle": {
+    "placeholders": {
+      "number": {"type": "int"},
+      "count": {"type": "int"}
+    }
+  },
+  "discoveryConfidenceLabel": "{value}% confidence",
+  "@discoveryConfidenceLabel": {
+    "placeholders": {"value": {"type": "int"}}
+  },
+  "discoveryPositionLabel": "Position {order}: {name}",
+  "@discoveryPositionLabel": {
+    "placeholders": {
+      "order": {"type": "int"},
+      "name": {"type": "String"}
+    }
+  },
+  "discoveryNeedsManualReview": "Needs manual review · {count}",
+  "@discoveryNeedsManualReview": {
+    "placeholders": {"count": {"type": "int"}}
+  },
+  "discoveryUngroupedDescription": "These images were ambiguous or unrelated. They are excluded from every automatic project.",
+  "discoveryReviewManually": "Review manually",
+  "projectBrowserIndexStatusFailedTitle": "Recent projects need attention",
+  "projectBrowserIndexStatusFailedMessage": "The recent-project index could not be restored.",
+  "projectBrowserIndexStatusRebuildingTitle": "Rebuilding recent projects",
+  "projectBrowserIndexStatusRebuildingMessage": "The auxiliary index is being recreated from portable project folders. Project data remains unchanged.",
+  "projectBrowserIndexStatusLoadingTitle": "Loading recent projects",
+  "projectBrowserIndexStatusLoadingMessage": "Checking the application index before projects are restored.",
+  "dropImagesToImport": "Drop images to import"
 }

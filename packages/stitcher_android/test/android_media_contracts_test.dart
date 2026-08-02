@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -181,6 +183,106 @@ void main() {
       '/picker/cache/local.mp4',
     );
   });
+
+  test(
+    'sliced export stages locally and preserves SAF receipt order',
+    () async {
+      final root = await Directory.systemTemp.createTemp('android-slices-');
+      addTearDown(() => root.delete(recursive: true));
+      final channel = const MethodChannel('test.sliced.export');
+      final calls = <MethodCall>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            calls.add(call);
+            return switch (call.method) {
+              'selectSlicedExportTree' => <String, Object?>{
+                'treeUri': 'content://provider/tree/root',
+              },
+              'publishSlicedExport' => <String, Object?>{
+                'collectionReference': 'content://provider/document/folder',
+                'sliceReferences': <String>[
+                  'content://provider/document/slice-0',
+                  'content://provider/document/slice-1',
+                ],
+              },
+              _ => throw StateError('Unexpected call ${call.method}'),
+            };
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null),
+      );
+      final service = AndroidSlicedExportDestinationService(
+        AndroidMediaChannel(channel: channel),
+        temporaryDirectory: () async => root,
+      );
+
+      final destination = await service.selectSlicedExportDirectory(
+        suggestedName: 'Conversation',
+      );
+      final receipt = await service.finalizeSlicedEngineOutput(destination!);
+
+      expect(await Directory(destination).exists(), isFalse);
+      expect(receipt.collectionReference, 'content://provider/document/folder');
+      expect(receipt.sliceReferences, [
+        'content://provider/document/slice-0',
+        'content://provider/document/slice-1',
+      ]);
+      expect(calls.map((call) => call.method), [
+        'selectSlicedExportTree',
+        'publishSlicedExport',
+      ]);
+      expect(
+        (calls.last.arguments as Map<Object?, Object?>)['sourceDirectory'],
+        destination,
+      );
+    },
+  );
+
+  test(
+    'original deletion filters references and preserves cancellation',
+    () async {
+      final channel = const MethodChannel('test.original.deletion');
+      MethodCall? received;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            received = call;
+            return <String, Object?>{
+              'approved': false,
+              'action': 'trash',
+              'count': 1,
+            };
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null),
+      );
+      final service = AndroidDeleteOriginalAssetsService(
+        AndroidMediaChannel(channel: channel),
+      );
+
+      expect(
+        service.canDeleteReference('content://media/external/images/media/42'),
+        isTrue,
+      );
+      expect(
+        service.canDeleteReference('content://documents/image/42'),
+        isFalse,
+      );
+      final approved = await service.requestDeletion([
+        'content://media/external/images/media/42',
+        'content://media/external/images/media/42',
+        '/cache/frame.png',
+      ]);
+
+      expect(approved, isFalse);
+      expect(received?.method, 'requestDeleteOriginals');
+      expect(received?.arguments, {
+        'originalReferences': ['content://media/external/images/media/42'],
+        'permanent': false,
+      });
+    },
+  );
 }
 
 Map<String, Object?> _videoFrame(

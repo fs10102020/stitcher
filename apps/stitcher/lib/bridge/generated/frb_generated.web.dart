@@ -50,6 +50,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeExportOptions dco_decode_box_autoadd_bridge_export_options(dynamic raw);
 
   @protected
+  BridgeExportSettingsDescriptor dco_decode_box_autoadd_bridge_export_settings_descriptor(
+    dynamic raw,
+  );
+
+  @protected
   ConfirmedSeamUpdate dco_decode_box_autoadd_confirmed_seam_update(dynamic raw);
 
   @protected
@@ -90,6 +95,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeExportOptions dco_decode_bridge_export_options(dynamic raw);
+
+  @protected
+  BridgeExportSettingsDescriptor dco_decode_bridge_export_settings_descriptor(dynamic raw);
 
   @protected
   BridgeFloatingControlMode dco_decode_bridge_floating_control_mode(dynamic raw);
@@ -167,6 +175,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
 
   @protected
+  Uint64List dco_decode_list_prim_usize_strict(dynamic raw);
+
+  @protected
   List<(double, double)> dco_decode_list_record_f_64_f_64(dynamic raw);
 
   @protected
@@ -192,6 +203,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeError? dco_decode_opt_box_autoadd_bridge_error(dynamic raw);
+
+  @protected
+  BridgeExportSettingsDescriptor? dco_decode_opt_box_autoadd_bridge_export_settings_descriptor(
+    dynamic raw,
+  );
 
   @protected
   double? dco_decode_opt_box_autoadd_f_64(dynamic raw);
@@ -284,6 +300,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeExportOptions sse_decode_box_autoadd_bridge_export_options(SseDeserializer deserializer);
 
   @protected
+  BridgeExportSettingsDescriptor sse_decode_box_autoadd_bridge_export_settings_descriptor(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ConfirmedSeamUpdate sse_decode_box_autoadd_confirmed_seam_update(SseDeserializer deserializer);
 
   @protected
@@ -324,6 +345,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeExportOptions sse_decode_bridge_export_options(SseDeserializer deserializer);
+
+  @protected
+  BridgeExportSettingsDescriptor sse_decode_bridge_export_settings_descriptor(
+    SseDeserializer deserializer,
+  );
 
   @protected
   BridgeFloatingControlMode sse_decode_bridge_floating_control_mode(SseDeserializer deserializer);
@@ -401,6 +427,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
 
   @protected
+  Uint64List sse_decode_list_prim_usize_strict(SseDeserializer deserializer);
+
+  @protected
   List<(double, double)> sse_decode_list_record_f_64_f_64(SseDeserializer deserializer);
 
   @protected
@@ -428,6 +457,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeError? sse_decode_opt_box_autoadd_bridge_error(SseDeserializer deserializer);
+
+  @protected
+  BridgeExportSettingsDescriptor? sse_decode_opt_box_autoadd_bridge_export_settings_descriptor(
+    SseDeserializer deserializer,
+  );
 
   @protected
   double? sse_decode_opt_box_autoadd_f_64(SseDeserializer deserializer);
@@ -526,6 +560,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_bridge_export_settings_descriptor(
+    BridgeExportSettingsDescriptor self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_confirmed_seam_update(
     ConfirmedSeamUpdate self,
     SseSerializer serializer,
@@ -572,6 +612,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_bridge_export_options(BridgeExportOptions self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_bridge_export_settings_descriptor(
+    BridgeExportSettingsDescriptor self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_bridge_floating_control_mode(
@@ -664,6 +710,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_list_prim_u_8_strict(Uint8List self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_prim_usize_strict(Uint64List self, SseSerializer serializer);
+
+  @protected
   void sse_encode_list_record_f_64_f_64(List<(double, double)> self, SseSerializer serializer);
 
   @protected
@@ -692,6 +741,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_box_autoadd_bridge_error(BridgeError? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_bridge_export_settings_descriptor(
+    BridgeExportSettingsDescriptor? self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_opt_box_autoadd_f_64(double? self, SseSerializer serializer);

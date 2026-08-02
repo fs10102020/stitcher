@@ -57,6 +57,36 @@ enum AnnotationTool {
 
 enum EngineAvailability { unavailable, connecting, ready }
 
+enum ImportErrorCode {
+  importUnavailable,
+  selecting,
+  selectionFailed,
+  selectionRetry,
+  clipboardReading,
+  clipboardMissing,
+  clipboardHint,
+  clipboardFailed,
+  creatingProject,
+  analyzingProject,
+  analysisComplete,
+  projectUnavailable,
+  creationFailed,
+  creationNoFilesChanged,
+  analysisFailed,
+  dropHint,
+  unknown,
+}
+
+enum WatchedFolderErrorCode {
+  restoreFailed,
+  folderSelectionFailed,
+  listUpdateFailed,
+  listRollbackFailed,
+  saveFailed,
+  watchUnavailable,
+  unknown,
+}
+
 enum OperationPhase { idle, queued, running, succeeded, failed, cancelled }
 
 enum GroupingPairDecision {
@@ -96,6 +126,7 @@ class AnalyzeOptions {
   final double? confidenceThreshold;
   final int? pyramidLevels;
   final bool? enableFloatingDetection;
+  final int? memoryBudgetMiB;
 
   const AnalyzeOptions({
     this.maxHorizontalShift,
@@ -103,6 +134,7 @@ class AnalyzeOptions {
     this.confidenceThreshold,
     this.pyramidLevels,
     this.enableFloatingDetection,
+    this.memoryBudgetMiB,
   });
 }
 
@@ -232,6 +264,12 @@ class ProjectDescriptor {
   final CropRect? crop;
   final List<ProjectSourceDescriptor> sources;
   final List<JoinDescriptor> joins;
+  final List<Map<String, dynamic>>? annotations;
+  final ExportFormat savedExportFormat;
+  final int savedExportQuality;
+  final bool savedIncludeBorders;
+  final int? savedMaxDimension;
+  final int? savedSliceHeight;
 
   const ProjectDescriptor({
     required this.projectId,
@@ -248,6 +286,12 @@ class ProjectDescriptor {
     this.crop,
     this.sources = const [],
     required this.joins,
+    this.annotations,
+    this.savedExportFormat = ExportFormat.png,
+    this.savedExportQuality = 95,
+    this.savedIncludeBorders = false,
+    this.savedMaxDimension,
+    this.savedSliceHeight,
   });
 }
 
@@ -257,12 +301,16 @@ class ProjectSourceDescriptor {
   final String thumbnailPath;
   final int width;
   final int height;
+  final String? originalReference;
+  final String sourcePlatform;
 
   const ProjectSourceDescriptor({
     required this.sourceId,
     required this.thumbnailPath,
     required this.width,
     required this.height,
+    this.originalReference,
+    required this.sourcePlatform,
   });
 }
 
@@ -278,6 +326,7 @@ class JoinDescriptor {
   final int manualOffsetX;
   final int manualOffsetY;
   final List<MaskRegion> floatingMasks;
+  final String seamOrigin;
 
   const JoinDescriptor({
     required this.joinId,
@@ -291,7 +340,11 @@ class JoinDescriptor {
     required this.manualOffsetX,
     required this.manualOffsetY,
     required this.floatingMasks,
+    this.seamOrigin = 'auto',
   });
+
+  bool get isRejected =>
+      status != JoinStatus.accepted && status != JoinStatus.reviewRecommended;
 }
 
 class FolderWatchHandle {
@@ -803,6 +856,7 @@ abstract interface class StitchEngineGateway {
   Future<String> requestPreviewPath(
     String projectId, {
     int maxDimension = 4096,
+    bool includeAnnotations = true,
   });
 
   Stream<OperationStatus> analyzeProject(
@@ -819,14 +873,6 @@ abstract interface class StitchEngineGateway {
       Future<ProjectDescriptor>.error(
         const EngineUnavailableException('Project recovery is unavailable.'),
       );
-
-  Future<String> requestSeamPreview(
-    String projectId,
-    String seamId,
-    PreviewViewport viewport,
-  ) => Future<String>.error(
-    const EngineUnavailableException('Seam previews are unavailable.'),
-  );
 
   /// Groups portable image paths in Rust. The terminal successful update owns
   /// the detailed result; queued/running updates expose an operation ID that
@@ -896,10 +942,25 @@ abstract interface class StitchEngineGateway {
     const EngineUnavailableException('Seam reset is unavailable.'),
   );
 
-  Future<String> updateAnnotations(String projectId, String annotationsJson) =>
-      Future<String>.error(
-        const EngineUnavailableException('Annotation updates are unavailable.'),
+  Future<ProjectDescriptor> deleteMasksAt(
+    String projectId,
+    String seamId,
+    List<int> maskIndices,
+  ) => Future<ProjectDescriptor>.error(
+    const EngineUnavailableException('Mask deletion is unavailable.'),
+  );
+
+  Future<ProjectDescriptor> clearMasks(String projectId, String seamId) =>
+      Future<ProjectDescriptor>.error(
+        const EngineUnavailableException('Mask clearing is unavailable.'),
       );
+
+  Future<ProjectDescriptor> updateAnnotations(
+    String projectId,
+    String annotationsJson,
+  ) => Future<ProjectDescriptor>.error(
+    const EngineUnavailableException('Annotation updates are unavailable.'),
+  );
 
   Future<void> setCompositionMode(String projectId, CompositionMode mode) =>
       Future<void>.error(
@@ -914,6 +975,16 @@ abstract interface class StitchEngineGateway {
   ) => Future<void>.error(
     const EngineUnavailableException(
       'Floating-control mode updates are unavailable.',
+    ),
+  );
+
+  Future<ProjectDescriptor> setExportSettings(
+    String projectId,
+    ExportFormat format,
+    ExportOptions options,
+  ) => Future<ProjectDescriptor>.error(
+    const EngineUnavailableException(
+      'Export settings persistence is unavailable.',
     ),
   );
 

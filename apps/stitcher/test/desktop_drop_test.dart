@@ -1,4 +1,3 @@
-import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -15,6 +14,7 @@ void main() {
   ) async {
     final engine = _DropGateway();
     final importer = _DropImporter();
+    final dropTarget = _DropTarget();
     final project = ProjectSummary(
       id: 'project-id',
       displayName: 'Drop test',
@@ -27,6 +27,7 @@ void main() {
       platformLabel: 'Test Linux',
       capabilities: const {PlatformCapability.canImportDroppedFiles},
       externalFileImportService: importer,
+      fileDropTargetService: dropTarget,
     );
 
     await tester.pumpWidget(
@@ -49,14 +50,7 @@ void main() {
     );
     await tester.pump();
 
-    final target = tester.widget<DropTarget>(find.byType(DropTarget));
-    target.onDragDone!(
-      DropDoneDetails(
-        files: [DropItemFile('/incoming/new-shot.png')],
-        localPosition: Offset.zero,
-        globalPosition: Offset.zero,
-      ),
-    );
+    dropTarget.drop(['/incoming/new-shot.png']);
     await tester.pumpAndSettle();
 
     expect(importer.paths, ['/incoming/new-shot.png']);
@@ -155,6 +149,22 @@ void main() {
   });
 }
 
+class _DropTarget implements FileDropTargetService {
+  void Function(List<String> paths)? _onPathsDropped;
+
+  @override
+  Widget buildDropTarget({
+    required Widget child,
+    required void Function(bool active) onDragActiveChanged,
+    required void Function(List<String> paths) onPathsDropped,
+  }) {
+    _onPathsDropped = onPathsDropped;
+    return child;
+  }
+
+  void drop(List<String> paths) => _onPathsDropped!(paths);
+}
+
 class _DropImporter implements ExternalFileImportService {
   List<String> paths = const [];
 
@@ -218,6 +228,7 @@ class _DropGateway extends UnavailableStitchEngineGateway {
   Future<String> requestPreviewPath(
     String projectId, {
     int maxDimension = 4096,
+    bool includeAnnotations = true,
   }) => Future<String>.error(StateError('No fixture preview'));
 
   @override
@@ -287,12 +298,14 @@ const _descriptor = ProjectDescriptor(
       thumbnailPath: '',
       width: 100,
       height: 100,
+      sourcePlatform: 'linux',
     ),
     ProjectSourceDescriptor(
       sourceId: 'source-b',
       thumbnailPath: '',
       width: 100,
       height: 100,
+      sourcePlatform: 'linux',
     ),
   ],
   joins: [],

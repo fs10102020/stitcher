@@ -9,6 +9,8 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:stitcher_platform_api/platform_storage_helpers.dart'
+    as storage_helpers;
 import 'package:stitcher_platform_api/stitcher_platform_api.dart';
 import 'package:uuid/uuid.dart';
 
@@ -30,7 +32,8 @@ Future<PlatformServiceBundle> createAndroidPlatformServices({
     platformLabel: 'Android',
     capabilities: {
       PlatformCapability.hasConstrainedMemory,
-      PlatformCapability.requiresExportFinalization,
+      if (nativeCapabilities['canSaveToMediaStore'] == true)
+        PlatformCapability.requiresExportFinalization,
       if (nativeCapabilities['canDiscoverScreenshots'] == true)
         PlatformCapability.canDiscoverScreenshots,
       if (nativeCapabilities['canReceiveSharedImages'] == true)
@@ -39,11 +42,20 @@ Future<PlatformServiceBundle> createAndroidPlatformServices({
         PlatformCapability.canShareFiles,
       if (nativeCapabilities['canDeleteOriginalAssets'] == true)
         PlatformCapability.canDeleteOriginalAssets,
+      if (nativeCapabilities['canExportSlicedImages'] == true)
+        PlatformCapability.canExportSlicedImages,
       if (nativeCapabilities['canImportVideo'] == true)
         PlatformCapability.canImportVideo,
     },
     importService: AndroidImportService(media),
-    exportDestinationService: AndroidExportDestinationService(media),
+    exportDestinationService:
+        nativeCapabilities['canSaveToMediaStore'] == true
+        ? AndroidExportDestinationService(media)
+        : null,
+    slicedExportDestinationService:
+        nativeCapabilities['canExportSlicedImages'] == true
+        ? AndroidSlicedExportDestinationService(media)
+        : null,
     mediaDiscoveryService: AndroidMediaDiscoveryService(media),
     shareService: AndroidShareService(media),
     deleteOriginalAssetsService: AndroidDeleteOriginalAssetsService(media),
@@ -194,7 +206,7 @@ class AndroidApplicationIndexStorageService
 
   @override
   Future<ApplicationIndexQuarantine> quarantineApplicationIndex() =>
-      _quarantineApplicationIndex(
+      storage_helpers.quarantineApplicationIndex(
         documentsDirectory: _documentsDirectory,
         databaseName: _databaseName,
       );
@@ -238,109 +250,8 @@ class AndroidProjectStorageService implements ProjectStorageService {
 
   @override
   Future<List<ManagedProjectDirectory>> listManagedProjectDirectories() async {
-    return _listManagedProjectDirectories(await _projectsRoot());
+    return storage_helpers.listManagedProjectDirectories(await _projectsRoot());
   }
-}
-
-Future<ApplicationIndexQuarantine> _quarantineApplicationIndex({
-  required Future<Directory> Function() documentsDirectory,
-  required String databaseName,
-}) async {
-  final createdAt = DateTime.now().toUtc();
-  final root = await documentsDirectory();
-  final paths = <String>[];
-  final moved = <(File, File)>[];
-  final sources = <File>[];
-  for (final suffix in const ['', '-wal', '-shm']) {
-    final source = File(p.join(root.path, '$databaseName.sqlite$suffix'));
-    if (await source.exists()) sources.add(source);
-  }
-  final tokenBase = createdAt.microsecondsSinceEpoch.toString();
-  var token = tokenBase;
-  var collision = 0;
-  while (await _hasQuarantineCollision(sources, token)) {
-    collision += 1;
-    token = '$tokenBase-$collision';
-  }
-
-  try {
-    for (final source in sources) {
-      final quarantine = File('${source.path}.quarantine-$token');
-      await source.rename(quarantine.path);
-      moved.add((source, quarantine));
-      paths.add(quarantine.path);
-    }
-  } catch (error) {
-    for (final (source, quarantine) in moved.reversed) {
-      try {
-        if (await quarantine.exists() && !await source.exists()) {
-          await quarantine.rename(source.path);
-        }
-      } catch (_) {
-        // Keep the original error. A timestamped file remains recoverable if
-        // the best-effort rollback itself cannot complete.
-      }
-    }
-    throw PlatformServiceException(
-      code: 'application_index_quarantine_failed',
-      message: 'The damaged application index could not be quarantined.',
-      cause: error,
-    );
-  }
-
-  return ApplicationIndexQuarantine(
-    createdAtUtc: createdAt,
-    quarantinedPaths: paths,
-  );
-}
-
-Future<bool> _hasQuarantineCollision(List<File> sources, String token) async {
-  for (final source in sources) {
-    if (await File('${source.path}.quarantine-$token').exists()) return true;
-  }
-  return false;
-}
-
-Future<List<ManagedProjectDirectory>> _listManagedProjectDirectories(
-  Directory root,
-) async {
-  final projects = <ManagedProjectDirectory>[];
-  await for (final entity in root.list(followLinks: false)) {
-    if (entity is! Directory) continue;
-    try {
-      final primary = File(p.join(entity.path, 'project.json'));
-      final recovery = File(p.join(entity.path, 'project.json.recovery'));
-      final hasPrimary = await primary.exists();
-      final hasRecovery = await recovery.exists();
-      if (!hasPrimary && !hasRecovery) continue;
-
-      final modified = <DateTime>[];
-      if (hasPrimary) modified.add((await primary.stat()).modified.toUtc());
-      if (hasRecovery) modified.add((await recovery.stat()).modified.toUtc());
-      modified.sort();
-      projects.add(
-        ManagedProjectDirectory(
-          projectId: p.basename(entity.path),
-          path: entity.absolute.path,
-          lastModifiedAtUtc: modified.last,
-          hasPrimaryDocument: hasPrimary,
-          hasRecoveryDocument: hasRecovery,
-        ),
-      );
-    } on FileSystemException {
-      // A project can be moved between enumeration and stat. Keep scanning
-      // other portable projects; a later retry can discover it again.
-    }
-  }
-  projects.sort((left, right) {
-    final byModified = right.lastModifiedAtUtc.compareTo(
-      left.lastModifiedAtUtc,
-    );
-    return byModified != 0
-        ? byModified
-        : left.projectId.compareTo(right.projectId);
-  });
-  return List.unmodifiable(projects);
 }
 
 class AndroidImportService implements ImportService {
@@ -389,7 +300,7 @@ class AndroidImportService implements ImportService {
                   ? result.files[index].identifier!
                   : path,
               byteLength: result.files[index].size,
-              mimeType: _mimeTypeFor(result.files[index].name),
+              mimeType: storage_helpers.mimeTypeFor(result.files[index].name),
               sourcePlatform: StitchPlatform.android,
               isTemporary: true,
             ),
@@ -531,7 +442,7 @@ class AndroidExportDestinationService implements ExportDestinationService {
     return _saveToMediaStore(
       sourcePath,
       displayName: p.basename(destination),
-      mimeType: _mimeTypeFor(destination),
+      mimeType: storage_helpers.mimeTypeFor(destination),
     );
   }
 
@@ -540,7 +451,7 @@ class AndroidExportDestinationService implements ExportDestinationService {
     return _saveToMediaStore(
       sourcePath,
       displayName: p.basename(sourcePath),
-      mimeType: _mimeTypeFor(sourcePath),
+      mimeType: storage_helpers.mimeTypeFor(sourcePath),
     );
   }
 
@@ -559,14 +470,113 @@ class AndroidExportDestinationService implements ExportDestinationService {
             : 'Download/Stitcher',
       }),
     );
-    final durableReference = result['uri'] as String? ?? sourcePath;
+    final uri = result['uri'];
+    if (uri is! String || uri.isEmpty) {
+      throw PlatformServiceException(
+        code: AndroidMediaErrorCode.androidMediaContractMismatch.wireName,
+        message: 'The native export did not return a valid durable reference.',
+      );
+    }
     try {
       await File(sourcePath).delete();
     } on FileSystemException {
       // MediaStore already owns the durable copy; cache cleanup is best-effort.
     }
-    return durableReference;
+    return uri;
   }
+}
+
+class AndroidSlicedExportDestinationService
+    implements SlicedExportDestinationService {
+  final AndroidMediaChannel _media;
+  final Future<Directory> Function() _temporaryDirectory;
+  final Map<String, _AndroidSlicedExportTarget> _targets = {};
+
+  AndroidSlicedExportDestinationService(
+    this._media, {
+    Future<Directory> Function()? temporaryDirectory,
+  }) : _temporaryDirectory = temporaryDirectory ?? getTemporaryDirectory;
+
+  @override
+  Future<String?> selectSlicedExportDirectory({
+    required String suggestedName,
+  }) async {
+    final selection = await _media.invoke<Object?>('selectSlicedExportTree');
+    if (selection == null) return null;
+    final treeUri = _objectMap(selection)['treeUri'];
+    if (treeUri is! String || !treeUri.startsWith('content://')) {
+      throw PlatformServiceException(
+        code: AndroidMediaErrorCode.androidMediaContractMismatch.wireName,
+        message: 'Android returned an invalid sliced export destination.',
+      );
+    }
+    final temporary = await _temporaryDirectory();
+    final jobDirectory = Directory(
+      p.join(temporary.path, 'stitcher_sliced_exports', const Uuid().v4()),
+    );
+    await jobDirectory.create(recursive: true);
+    final destination = p.join(jobDirectory.path, 'output');
+    _targets[destination] = _AndroidSlicedExportTarget(
+      treeUri: treeUri,
+      collectionName: '$suggestedName slices',
+    );
+    return destination;
+  }
+
+  @override
+  Future<SlicedExportReceipt> finalizeSlicedEngineOutput(
+    String sourceDirectory,
+  ) async {
+    final target = _targets[sourceDirectory];
+    if (target == null) {
+      throw const PlatformServiceException(
+        code: 'android_sliced_export_destination_missing',
+        message: 'The selected Android export destination is no longer active.',
+      );
+    }
+    final result = _objectMap(
+      await _media.invoke<Object?>('publishSlicedExport', {
+        'sourceDirectory': sourceDirectory,
+        'treeUri': target.treeUri,
+        'collectionName': target.collectionName,
+      }),
+    );
+    final collectionReference = result['collectionReference'];
+    final rawSlices = result['sliceReferences'];
+    if (collectionReference is! String ||
+        collectionReference.isEmpty ||
+        rawSlices is! List ||
+        rawSlices.isEmpty ||
+        rawSlices.any((slice) => slice is! String || slice.isEmpty)) {
+      throw PlatformServiceException(
+        code: AndroidMediaErrorCode.androidMediaContractMismatch.wireName,
+        message: 'Android returned an invalid sliced export receipt.',
+      );
+    }
+    _targets.remove(sourceDirectory);
+    return SlicedExportReceipt(
+      collectionReference: collectionReference,
+      sliceReferences: rawSlices.cast<String>(),
+    );
+  }
+
+  @override
+  Future<void> discardSlicedEngineOutput(String sourceDirectory) async {
+    await _media.invoke<Object?>('discardSlicedExport', {
+      'sourceDirectory': sourceDirectory,
+    });
+    _targets.remove(sourceDirectory);
+  }
+}
+
+class _AndroidSlicedExportTarget {
+  final String treeUri;
+  final String collectionName;
+
+  const _AndroidSlicedExportTarget({
+    required this.treeUri,
+    required this.collectionName,
+  });
 }
 
 class AndroidShareService implements ShareService {
@@ -590,12 +600,36 @@ class AndroidDeleteOriginalAssetsService
   const AndroidDeleteOriginalAssetsService(this._media);
 
   @override
-  Future<void> requestDeletion(List<String> originalReferences) async {
-    if (originalReferences.isEmpty) return;
-    await _media.invoke<Object?>('requestDeleteOriginals', {
-      'originalReferences': originalReferences,
-      'permanent': false,
-    });
+  bool canDeleteReference(String originalReference) {
+    final uri = Uri.tryParse(originalReference);
+    return uri?.scheme == 'content' &&
+        uri?.host == 'media' &&
+        uri!.pathSegments.isNotEmpty &&
+        int.tryParse(uri.pathSegments.last) != null;
+  }
+
+  @override
+  Future<bool> requestDeletion(List<String> originalReferences) async {
+    final references = originalReferences
+        .where(canDeleteReference)
+        .toSet()
+        .toList(growable: false);
+    if (references.isEmpty) return false;
+    final result = _objectMap(
+      await _media.invoke<Object?>('requestDeleteOriginals', {
+        'originalReferences': references,
+        'permanent': false,
+      }),
+    );
+    if (result['approved'] is! bool ||
+        result['action'] != 'trash' ||
+        result['count'] != references.length) {
+      throw PlatformServiceException(
+        code: AndroidMediaErrorCode.androidMediaContractMismatch.wireName,
+        message: 'Android returned an invalid original-deletion result.',
+      );
+    }
+    return result['approved'] as bool;
   }
 }
 
@@ -756,12 +790,4 @@ Map<String, Object?> _objectMap(Object? value) {
     for (final entry in value.entries)
       if (entry.key is String) entry.key as String: entry.value,
   };
-}
-
-String? _mimeTypeFor(String name) {
-  final lower = name.toLowerCase();
-  if (lower.endsWith('.png')) return 'image/png';
-  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
-  if (lower.endsWith('.pdf')) return 'application/pdf';
-  return null;
 }

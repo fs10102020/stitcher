@@ -678,7 +678,7 @@ fn schema_version_number(value: &str) -> Result<u32, StitchError> {
     Ok(if major == 0 { 1 } else { major })
 }
 
-fn atomic_write(path: &Path, data: &[u8]) -> Result<(), StitchError> {
+pub fn atomic_write(path: &Path, data: &[u8]) -> Result<(), StitchError> {
     let parent = path.parent().ok_or_else(|| {
         StitchError::InvalidProject(format!("path has no parent: {}", path.display()))
     })?;
@@ -845,15 +845,7 @@ pub fn reorder_sources(doc: &mut ProjectDocument, new_order: &[usize]) -> Result
 }
 
 fn ensure_project_layout(project_dir: &Path) -> Result<(), StitchError> {
-    for relative in [
-        "sources",
-        "thumbnails",
-        "analysis",
-        "analysis/descriptors",
-        "analysis/masks",
-        "previews",
-        "exports",
-    ] {
+    for relative in ["sources", "thumbnails", "analysis", "previews"] {
         fs::create_dir_all(project_dir.join(relative))?;
     }
     Ok(())
@@ -880,22 +872,26 @@ fn ingest_single(
         )));
     }
 
-    let data = fs::read(&source_path)?;
-    let mut hasher = Sha256::new();
-    hasher.update(&data);
-    let hash = format!("sha256:{:x}", hasher.finalize());
-
-    let ext = source_path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("png");
-    // Decode the original before copying so EXIF metadata and capture time are
-    // not lost to filesystem copy semantics. The decoder also normalizes the
-    // pixels exactly once according to EXIF orientation.
+    // Decode the original before hashing so EXIF orientation and metadata are
+    // applied exactly once. Content-addressed storage hashes normalized RGBA
+    // bytes together with the image dimensions so that images with identical
+    // pixel sequences but different geometry (e.g. 1×2 vs 2×1) never alias.
     let decoded = crate::decode::decode_image_with_metadata(&source_path)
         .map_err(StitchError::ImageDecode)?;
-    let content_name = format!("{}.{}", &hash[7..23], ext);
-    let thumbnail_path = source_thumbnail_path_for_hash(project_dir, &hash);
+
+    let width = decoded.image.width();
+    let height = decoded.image.height();
+    let normalized_rgba = decoded.image.to_rgba8();
+    let mut hasher = Sha256::new();
+    hasher.update(&width.to_le_bytes());
+    hasher.update(&height.to_le_bytes());
+    hasher.update(normalized_rgba.as_raw());
+    let digest = format!("{:x}", hasher.finalize());
+
+    // Managed copies are always stored as lossless PNG so that re-decoding a
+    // stored source always produces pixels that match the original hash.
+    let content_name = format!("{digest}.png");
+    let thumbnail_path = source_thumbnail_path_for_hash(project_dir, &digest);
     if !thumbnail_path.exists() {
         decoded
             .image
@@ -906,14 +902,11 @@ fn ingest_single(
     let (_image_path, local_path) = if copy_sources_into_project {
         let destination = project_dir.join("sources").join(&content_name);
         if !destination.exists() {
-            fs::copy(&source_path, &destination)?;
-        }
-        // Managed project sources are normalized so downstream readers that do
-        // not inspect EXIF cannot rotate them a second time.
-        if decoded.metadata.orientation != 1 {
+            // Store the normalized pixels as lossless PNG so downstream
+            // readers always decode pixels that match the content hash.
             decoded
                 .image
-                .save_with_format(&destination, decoded.format)
+                .save_with_format(&destination, image::ImageFormat::Png)
                 .map_err(|error| StitchError::ImageDecode(error.to_string()))?;
         }
         (destination, format!("sources/{content_name}"))
@@ -925,13 +918,17 @@ fn ingest_single(
 
     Ok(SourceAsset {
         id: Uuid::new_v4(),
-        content_hash: hash,
+        content_hash: format!("sha256:{digest}"),
         local_path,
         original_reference: source.original_reference.clone(),
         captured_at_utc: source.captured_at_utc.or(decoded.metadata.captured_at_utc),
         width: decoded.image.width(),
         height: decoded.image.height(),
-        orientation: decoded.metadata.orientation,
+        orientation: if copy_sources_into_project {
+            1
+        } else {
+            decoded.metadata.orientation
+        },
         mime_type: decoded.metadata.mime_type,
         source_platform: source.source_platform.clone(),
     })
@@ -956,20 +953,7 @@ pub fn source_thumbnail_path(project_dir: &Path, source: &SourceAsset) -> PathBu
     source_thumbnail_path_for_hash(project_dir, &source.content_hash)
 }
 
-pub fn compute_source_positions(doc: &ProjectDocument) -> Vec<(Uuid, i32, i32)> {
-    compute_source_positions_i64(doc)
-        .into_iter()
-        .map(|(id, x, y)| {
-            (
-                id,
-                x.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
-                y.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
-            )
-        })
-        .collect()
-}
-
-/// Signed, non-truncating source positions for new callers.
+/// Signed, non-truncating source positions.
 pub fn compute_source_positions_i64(doc: &ProjectDocument) -> Vec<(Uuid, i64, i64)> {
     doc.resolved_source_placements()
         .into_iter()
@@ -1573,6 +1557,102 @@ mod tests {
             vec![(0.0, 10.0), (14.0, 10.0)]
         );
         assert!(!loaded.stitches[0].manual_override);
+    }
+
+    #[test]
+    fn v1_migration_sets_seam_origin_to_auto_and_passes_validation() {
+        let mut document = ProjectDocument::empty();
+        let above = source("above", 100, 180);
+        let below = source("below", 100, 180);
+        document
+            .stitches
+            .push(accepted_stitch(above.id, below.id, 2, 50));
+        document.sources = vec![above, below];
+        let mut value = serde_json::to_value(&document).unwrap();
+        let object = value.as_object_mut().unwrap();
+        object["version"] = "0.1.0".into();
+        object.remove("compositionMode");
+        object.remove("floatingControlMode");
+        object.remove("sourcePlacements");
+        object["stitches"].as_array_mut().unwrap()[0]
+            .as_object_mut()
+            .unwrap()
+            .remove("seamOrigin");
+        let v1_json = serde_json::to_vec_pretty(&value).unwrap();
+
+        let (migrated, was_migrated) = read_document_bytes(&v1_json).unwrap();
+
+        assert!(was_migrated);
+        assert_eq!(migrated.version, PROJECT_SCHEMA_VERSION);
+        assert_eq!(migrated.stitches[0].seam_origin, SeamOrigin::Auto);
+        assert_eq!(migrated.source_placements.len(), 2);
+        validate_project(&migrated).unwrap();
+    }
+
+    #[test]
+    fn v1_migration_sets_seam_origin_to_auto_for_schema_1_text() {
+        let mut document = ProjectDocument::empty();
+        let above = source("above", 100, 180);
+        let below = source("below", 100, 180);
+        document
+            .stitches
+            .push(accepted_stitch(above.id, below.id, 2, 50));
+        document.sources = vec![above, below];
+        let mut value = serde_json::to_value(&document).unwrap();
+        let object = value.as_object_mut().unwrap();
+        object["version"] = "1".into();
+        object.remove("compositionMode");
+        object.remove("floatingControlMode");
+        object.remove("sourcePlacements");
+        object["stitches"].as_array_mut().unwrap()[0]
+            .as_object_mut()
+            .unwrap()
+            .remove("seamOrigin");
+        let v1_json = serde_json::to_vec_pretty(&value).unwrap();
+
+        let (migrated, was_migrated) = read_document_bytes(&v1_json).unwrap();
+
+        assert!(was_migrated);
+        assert_eq!(migrated.stitches[0].seam_origin, SeamOrigin::Auto);
+    }
+
+    #[test]
+    fn v2_migration_preserves_manual_edits() {
+        let directory = tempdir().unwrap();
+        let mut document = ProjectDocument::empty();
+        let above = source("above", 20, 40);
+        let below = source("below", 20, 40);
+        let mut stitch = accepted_stitch(above.id, below.id, -5, 10);
+        stitch.alignment.overlap_height = 30;
+        stitch.seam_origin = SeamOrigin::Manual;
+        stitch.manual_offset_adjustment = (3, -2);
+        stitch.manual_override = true;
+        // effective offset = (-5+3, 10-2) = (-2, 8). min_x = -2, min_y = 0.
+        // v2 doc coords = above-local + above.x - min_x = above-local + 2.
+        // Above-local x=0..17 → v2 x=2..19.
+        stitch.seam_path = vec![(2.0, 10.0), (19.0, 10.0)];
+        document.sources = vec![above, below];
+        document.stitches.push(stitch);
+        document.rebuild_source_placements();
+        let mut value = serde_json::to_value(&document).unwrap();
+        value["version"] = "2".into();
+        fs::write(
+            directory.path().join(PROJECT_FILE),
+            serde_json::to_vec_pretty(&value).unwrap(),
+        )
+        .unwrap();
+
+        let loaded = load_project(directory.path()).unwrap();
+
+        assert_eq!(loaded.version, PROJECT_SCHEMA_VERSION);
+        assert_eq!(loaded.stitches[0].seam_origin, SeamOrigin::Manual);
+        assert_eq!(loaded.stitches[0].manual_offset_adjustment, (3, -2));
+        assert!(loaded.stitches[0].manual_override);
+        // Migration: local = v2 + min_x - above_x = v2 - 2
+        assert_eq!(
+            loaded.stitches[0].seam_path,
+            vec![(0.0, 10.0), (17.0, 10.0)]
+        );
     }
 
     #[test]

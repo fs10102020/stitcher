@@ -478,7 +478,6 @@ abstract interface class ImportService {}
 abstract interface class ExportDestinationService {}
 abstract interface class ShareService {}
 abstract interface class FolderWatchService {}
-abstract interface class CaptureService {}
 abstract interface class OpenLocationService {}
 abstract interface class PlatformCapabilities {}
 
@@ -490,7 +489,7 @@ canWatchFolders
 canReceiveSharedImages
 canShareFiles
 canOpenContainingFolder
-canCaptureScreen
+canOpenContainingFolder
 canDeleteOriginalAssets
 
 ```

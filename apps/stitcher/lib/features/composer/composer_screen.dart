@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 
@@ -49,6 +50,7 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
   bool _sourceOrderBusy = false;
   String? _sourceOrderError;
   int _previewRevision = 0;
+  StreamSubscription<OperationStatus>? _analysisSubscription;
 
   @override
   void initState() {
@@ -62,6 +64,7 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
   @override
   void dispose() {
     _transformController.dispose();
+    _analysisSubscription?.cancel();
     super.dispose();
   }
 
@@ -191,17 +194,62 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
 
       if (_mode == CompositionMode.smartVertical &&
           descriptor.sources.length > 1) {
-        await for (final status
-            in ref.read(stitchEngineProvider).analyzeProject(project.id)) {
-          operations.update(status);
-          if (status.phase == OperationPhase.failed ||
-              status.phase == OperationPhase.cancelled) {
-            throw StitchEngineException(
-              code: status.failureCode ?? 'reorder_analysis_failed',
-              message: strings.composerReorderAnalysisFailed,
-              recoverable: true,
+        final completer = Completer<void>();
+        var reorderAnalysisSucceeded = false;
+        final memoryBudgetMb = ref.read(memoryBudgetMiBProvider);
+        final enableFloatingDetection = ref.read(
+          floatingUiRemovalEnabledProvider,
+        );
+        _analysisSubscription = ref
+            .read(stitchEngineProvider)
+            .analyzeProject(
+              project.id,
+              options: AnalyzeOptions(
+                memoryBudgetMiB: memoryBudgetMb,
+                enableFloatingDetection: enableFloatingDetection,
+              ),
+            )
+            .listen(
+              (status) {
+                operations.update(status);
+                if (status.phase == OperationPhase.succeeded) {
+                  reorderAnalysisSucceeded = true;
+                }
+                if (status.phase == OperationPhase.failed ||
+                    status.phase == OperationPhase.cancelled) {
+                  completer.completeError(
+                    StitchEngineException(
+                      code: status.failureCode ?? 'reorder_analysis_failed',
+                      message: strings.composerReorderAnalysisFailed,
+                      recoverable: true,
+                    ),
+                  );
+                }
+              },
+              onError: (Object error) {
+                if (!completer.isCompleted) completer.completeError(error);
+              },
+              onDone: () {
+                if (!completer.isCompleted) {
+                  if (reorderAnalysisSucceeded) {
+                    completer.complete();
+                  } else {
+                    completer.completeError(
+                      const StitchEngineException(
+                        code: 'reorder_analysis_incomplete',
+                        message: 'Source reorder analysis ended without a result.',
+                        recoverable: true,
+                      ),
+                    );
+                  }
+                }
+              },
+              cancelOnError: true,
             );
-          }
+        try {
+          await completer.future;
+        } finally {
+          _analysisSubscription = null;
         }
         descriptor = await ref
             .read(stitchEngineProvider)
@@ -337,7 +385,17 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
         for (final asset in assets) _sourceDraft(asset),
       ], copySourcesIntoProject: copySources);
       final operations = ref.read(processingOperationProvider.notifier);
-      await for (final status in engine.analyzeProject(project.id)) {
+      final memoryBudgetMb = ref.read(memoryBudgetMiBProvider);
+      final enableFloatingDetection = ref.read(
+        floatingUiRemovalEnabledProvider,
+      );
+      await for (final status in engine.analyzeProject(
+        project.id,
+        options: AnalyzeOptions(
+          memoryBudgetMiB: memoryBudgetMb,
+          enableFloatingDetection: enableFloatingDetection,
+        ),
+      )) {
         operations.update(status);
         if (status.phase == OperationPhase.failed ||
             status.phase == OperationPhase.cancelled) {
@@ -408,6 +466,7 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
       enabled:
           services.supports(PlatformCapability.canImportDroppedFiles) &&
           !_dropBusy,
+      dropTargetService: services.fileDropTargetService,
       onPaths: _importDroppedPaths,
       child: Column(
         children: [
@@ -687,15 +746,6 @@ String _composerPlatformError(
 ) => switch (error.code) {
   'dropped_images_missing' => strings.importDropHint,
   _ => strings.composerPlatformActionFailedWithDetail(error.message),
-};
-
-String _localizedEngineAvailability(
-  AppLocalizations strings,
-  EngineAvailability availability,
-) => switch (availability) {
-  EngineAvailability.ready => strings.composerEngineReady,
-  EngineAvailability.connecting => strings.composerEngineConnecting,
-  EngineAvailability.unavailable => strings.composerEngineUnavailable,
 };
 
 class _CropSelection {
@@ -1244,8 +1294,13 @@ class _PreviewCanvasState extends State<_PreviewCanvas> {
           widget.project == null &&
               widget.engine.availability == EngineAvailability.ready
           ? strings.composerCreateForPreview
-          : _localizedEngineAvailability(strings, widget.engine.availability);
-      return _PreviewMessage(
+          : EngineStatusLabel.localized(
+              widget.engine.availability,
+              () => strings.composerEngineReady,
+              () => strings.composerEngineConnecting,
+              () => strings.composerEngineUnavailable,
+            );
+      return PreviewMessage(
         title: strings.composerPreviewUnavailableTitle,
         message: message,
       );
@@ -1275,9 +1330,10 @@ class _PreviewCanvasState extends State<_PreviewCanvas> {
             _ => strings.composerPreviewRenderFailed,
           };
           contentKey = const ValueKey('preview-error');
-          content = _PreviewMessage(
+          content = PreviewMessage.withRefresh(
             title: strings.composerPreviewFailedTitle,
             message: message,
+            refreshLabel: strings.composerRefreshPreview,
             onRefresh: _refreshPreview,
           );
         } else {
@@ -1286,11 +1342,13 @@ class _PreviewCanvasState extends State<_PreviewCanvas> {
           content = Image.file(
             File(path),
             fit: BoxFit.contain,
-            errorBuilder: (context, error, stackTrace) => _PreviewMessage(
-              title: strings.composerPreviewFailedTitle,
-              message: strings.composerPreviewFileOpenFailed,
-              onRefresh: _refreshPreview,
-            ),
+            errorBuilder: (context, error, stackTrace) =>
+                PreviewMessage.withRefresh(
+                  title: strings.composerPreviewFailedTitle,
+                  message: strings.composerPreviewFileOpenFailed,
+                  refreshLabel: strings.composerRefreshPreview,
+                  onRefresh: _refreshPreview,
+                ),
           );
         }
         return AnimatedSwitcher(
@@ -1300,46 +1358,6 @@ class _PreviewCanvasState extends State<_PreviewCanvas> {
           child: KeyedSubtree(key: contentKey, child: content),
         );
       },
-    );
-  }
-}
-
-class _PreviewMessage extends StatelessWidget {
-  final String title;
-  final String message;
-  final VoidCallback? onRefresh;
-
-  const _PreviewMessage({
-    required this.title,
-    required this.message,
-    this.onRefresh,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final strings = AppLocalizations.of(context);
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.image_not_supported_outlined, size: 52),
-            const SizedBox(height: 12),
-            Text(title, style: Theme.of(context).textTheme.titleMedium),
-            const SizedBox(height: 6),
-            Text(message, textAlign: TextAlign.center),
-            if (onRefresh != null) ...[
-              const SizedBox(height: 12),
-              OutlinedButton.icon(
-                onPressed: onRefresh,
-                icon: const Icon(Icons.refresh),
-                label: Text(strings.composerRefreshPreview),
-              ),
-            ],
-          ],
-        ),
-      ),
     );
   }
 }
@@ -1413,7 +1431,12 @@ class _PropertiesPanel extends StatelessWidget {
         const Divider(height: 32),
         StatusBanner(
           title: strings.composerEngineStatusTitle,
-          message: _localizedEngineAvailability(strings, engine.availability),
+          message: EngineStatusLabel.localized(
+            engine.availability,
+            () => strings.composerEngineReady,
+            () => strings.composerEngineConnecting,
+            () => strings.composerEngineUnavailable,
+          ),
           icon: Icons.build_circle_outlined,
         ),
       ],
@@ -1435,13 +1458,7 @@ class _JoinSummary extends StatelessWidget {
     final review = descriptor.joins
         .where((join) => join.status == JoinStatus.reviewRecommended)
         .length;
-    final rejected = descriptor.joins
-        .where(
-          (join) =>
-              join.status != JoinStatus.accepted &&
-              join.status != JoinStatus.reviewRecommended,
-        )
-        .length;
+    final rejected = descriptor.joins.where((join) => join.isRejected).length;
     return Card(
       margin: const EdgeInsets.only(top: 12),
       child: Padding(

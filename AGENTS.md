@@ -1,118 +1,101 @@
-# AGENTS.md — Cross-Platform Stitch
+# Cross-Platform Stitch Agent Notes
 
-## Architecture
+## Boundaries
 
-```
-Flutter (UI/product) ← JSON bridge → Rust (all full-resolution image ops)
-stitch_cli (CLI)     ← Rust engine (same crates, no bridge)
-```
+- Flutter owns product UI and bounded previews. Rust owns decoding, alignment, project documents, full-resolution rendering, annotations, and export; full-resolution buffers never cross FRB.
+- `stitch_core` must not know about Flutter, Android, dialogs, or shell objects. Only `stitch_bridge` may depend on `flutter_rust_bridge`.
+- Rust may persist `originalReference` as opaque metadata, but must never dereference Android content URIs. Platform adapters resolve MediaStore, SAF, XDG, file-picker, and drag/drop behavior.
+- Feature code consumes `PlatformServiceBundle` capabilities. Keep platform checks in `apps/stitcher/lib/main.dart` and implementations in `packages/stitcher_android` or `packages/stitcher_desktop`; do not add `Platform.isAndroid` branches to features.
+- Project path resolution (`stitch_engine_gateway.dart:_resolveProjectPath`) always calls `ProjectStorageService.projectDirectoryForId` for the authoritative path. The disposable Drift index must never route Rust outside managed storage. Bootstrap garbage-collects indexed rows whose path does not match any managed directory.
+- Flutter reaches Rust only through `apps/stitcher/lib/bridge/stitch_engine_gateway.dart`. Generated FRB sources are committed; do not call generated APIs directly from features.
+- Rust crate ownership: `stitch_core` algorithms/schema, `stitch_formats` codecs/PDF, `stitch_render` composition/previews, `stitch_bridge` FRB, `stitch_cli` CLI. CLI command logic is in `crates/stitch_cli/src/main.rs`, not a `commands/` tree.
 
-- **Rust owns all image data.** Full-resolution buffers never cross Dart/Rust boundary.
-- **Flutter only renders previews** (bounded to 4096px max dimension).
-- **Platform adapters** handle MediaStore / XDG / file dialogs — no `Platform.isAndroid` checks in feature code.
-- **CLI is a first-class app** — develop the engine without Flutter.
+## Project Data
 
-## Key boundary rules
+- `project.json` is the authoritative portable document. `project.json.recovery` is the previous valid save; writes are atomic. Drift stores only the disposable recent-project/settings/watched-folder index.
+- Rust types in `stitch_core::types` are the schema source of truth. Project JSON is `camelCase` and schema changes require migration/round-trip tests.
+- Managed sources apply EXIF orientation before storage and hash normalized RGBA pixels together with image dimensions, not original file bytes. Managed copies are always stored as lossless PNG so re-decoding produces pixels matching the hash. Android projects always use managed copies.
+- `AnnotationStyle` and `AnnotationGeometry` contain floats and have manual `PartialEq`/`Eq`; update those implementations when adding fields.
+- Use `AlignmentStatus::is_rejected()` in Rust and `JoinDescriptor.isRejected` in Dart. `JoinDescriptor.seamOrigin` distinguishes automatic from any manually edited seam state.
 
-- Rust crates never call Flutter, never receive Android content URIs or Windows shell objects.
-- `stitch_core` has no knowledge of Flutter, Android, or file dialogs.
-- `stitch_bridge` is the only crate that may depend on `flutter_rust_bridge`.
-- Flutter reaches it through `apps/stitcher/lib/bridge/stitch_engine_gateway.dart`; generated Dart and Rust bridge sources are committed.
+## Tooling
 
-## Commands
+- CI uses Flutter `3.44.7`; FRB is pinned to `2.12.0`. Repository-local tools, when provisioned, are `.tooling/flutter-sdk/flutter/bin/flutter` and `.tooling/frb-codegen/bin/flutter_rust_bridge_codegen`; `.tooling` is ignored and is not guaranteed in a clean checkout.
+- Put the local Flutter SDK on `PATH` before Flutter or FRB commands: `export PATH="$PWD/.tooling/flutter-sdk/flutter/bin:$PATH"` from the repository root.
+- Bound every Cargo build/test phase: `CARGO_BUILD_JOBS=2 RAYON_NUM_THREADS=2`; Rust tests also use `--test-threads=2`.
+- After build/test phases, inspect `pgrep -af 'cargo|rustc|flutter|dart|gradle|chromium|ffmpeg'` and terminate leaked repo-owned jobs. Do not kill the user's unrelated Chromium session.
+- **Do not upgrade AGP or Gradle.** The app requires AGP `8.11.1` with Gradle `8.14.3` because three Cargokit copies (local `rust_builder`, `irondash_engine_context 0.5.5`, `super_native_extensions 0.9.1`) call Gradle's removed `Project.exec`. Flutter's own plugin compiles against AGP `8.11.1`. The `gradlew`, `gradlew.bat`, and `gradle-wrapper.jar` are committed so release CI works from a clean checkout. Also keep `android.newDsl=false` and `android.builtInKotlin=false` in `gradle.properties` while on Flutter 3.44.
+
+## Verification
+
+Run from the repository root:
 
 ```bash
-cargo build --workspace          # builds all 5 Rust crates + CLI
-cargo test --workspace           # 130 tests
-cargo run --bin stitch-cli -- --help
-
-# Useful CLI subcommands
-stitch-cli inspect shot-01.png shot-02.png
-stitch-cli group screenshots/
-stitch-cli stitch screenshots/ --output result.png
-stitch-cli align above.png below.png --json
-stitch-cli sweep above.png below.png --json
-stitch-cli render my_project --output result.png
-stitch-cli project create *.png --output my_project
-stitch-cli project load my_project
-stitch-cli project info my_project
-stitch-cli project validate my_project
-stitch-cli project recover my_project
-stitch-cli benchmark fixtures/
-stitch-cli compare actual.png expected.png
+cargo fmt --all -- --check
+CARGO_BUILD_JOBS=2 RAYON_NUM_THREADS=2 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+CARGO_BUILD_JOBS=2 RAYON_NUM_THREADS=2 cargo build --workspace --all-targets --all-features --locked
+CARGO_BUILD_JOBS=2 RAYON_NUM_THREADS=2 cargo test --workspace --all-features --locked -- --test-threads=2
+cargo run --locked --bin stitch-cli -- --help
 ```
 
-Flutter is wired to Rust through `FrbStitchEngineGateway`. The CLI remains the fastest path for engine development, while Flutter analysis, tests, and Linux/Windows/Android builds run in CI.
+Focused Rust test:
 
-## Crate map
-
-| Crate | Purpose | Depends on |
-|-------|---------|------------|
-| `stitch_core` | Alignment, grouping, seams, floating UI detection, project document | `image`, `rustfft`, `rayon` |
-| `stitch_formats` | Image decode, streaming PDF, sliced export | `image`, `png`, `stitch_core` |
-| `stitch_render` | Tiled compositing, annotation rendering (tiny-skia), previews | `stitch_core`, `stitch_formats`, `tiny-skia` |
-| `stitch_bridge` | JSON bridge for Flutter FFI | `stitch_core`, `stitch_formats`, `stitch_render` |
-| `stitch_cli` | CLI with clap | all above |
-
-`stitch_cli` has all command logic in `src/main.rs` — no `commands/` module exists.
-
-## Project format
-
-```
-projects/{id}/
-├── project.json           # Serde, authoritative. Atomically written (tmp → rename).
-├── project.json.recovery  # Auto-copied on every save.
-├── sources/               # Content-hash-named copies of originals
-├── thumbnails/
-├── analysis/
-│   ├── descriptors/
-│   ├── masks/
-│   └── joins.json
-├── previews/
-└── exports/
+```bash
+CARGO_BUILD_JOBS=2 RAYON_NUM_THREADS=2 cargo test -p stitch_core <test_filter> -- --test-threads=2
 ```
 
-- `project.json` is the portable format — readable by both Dart and Rust.
-- Drift/SQLite is only for the app index (recent projects, settings, watched folders), never project data.
-- Image content is sha256-hashed; source filenames are `sha256:{hex[:16]}.{ext}`.
+Run Flutter commands from `apps/stitcher/`:
 
-## Serialization conventions
-
-- All JSON uses `camelCase` via `#[serde(rename_all = "camelCase")]`.
-- Rust types in `stitch_core::types` are the single source of truth for the project schema.
-- `AnnotationStyle` and `AnnotationGeometry` have manual `PartialEq`/`Eq` impls because they contain `f64` fields (Rust doesn't auto-derive those for floats). If you add new float fields, update these impls.
-
-## Testing
-
-- Rust: `cargo test --workspace` (130 tests across the workspace).
-- The FFT-based `phase_correlation` is slow on first run (planner initialization) — tests use small images (32×32 to 128×256). Don't panic on timeouts.
-- NCC tests must use non-uniform images; constant-value images have zero variance (division by zero).
-- Flutter: generated bridge sources and the lockfile are committed; CI runs `flutter analyze`, `flutter test`, and platform builds. Use the repository-pinned SDK/tooling locally when available.
-- Fixtures are deterministic synthetic image sequences; committed into `fixtures/` by category.
-
-## Dependencies
-
-- `notify` uses its cross-platform default backend set; Linux, Windows, and macOS support are selected by the crate for each target.
-- `opencv` is intentionally absent. The pure-Rust alignment pipeline is validated directly.
-- `image` crate is pinned to `features = ["png", "jpeg"]` — default codecs (gif, tiff, avif, etc.) are not enabled.
-
-## Gotchas
-
-- `stitch_render::annotations` uses `tiny-skia` for vector rendering. `tiny-skia` works with premultiplied alpha — pixel data is converted back/forth from `image::RgbaImage`.
-- `TiledCanvas` uses a bounded LRU source cache while rendering stripes; preserve its memory-budget accounting when changing decode paths.
-- PDF export is streamed via `stitch_formats::multipage_pdf_stream`. The zlib writer produces uncompressed DEFLATE store blocks — viewers may recompress.
-- `AlignmentStatus` has an `is_rejected()` method on `stitch_core::types`. Use it instead of writing a match on the four rejected variants.
-- `stitch_bridge::operation` runs long engine work on dedicated threads with cancellation tokens and a 256-entry event deque polled from Flutter. Progress reporting and cancellation flow through this module.
-- The `floating_detection` module (`stitch_core::floating`) drives floating-control classification and reconstruction. `classify_tiles` produces masks, `expand_masks_edge_aware` grows them, `reconstruct_obscured_regions` substitutes unobstructed pixels. `FloatingMaskPolicy` applies `FloatingControlMode` at render time — detected masks stay `FloatingControl` in stored projects (never rewritten to `Keep`), so mode switches take effect without reanalysis.
-
-## Repository layout
-
+```bash
+flutter pub get --enforce-lockfile
+flutter analyze --fatal-infos --fatal-warnings
+flutter test
+flutter test test/export_controller_test.dart --plain-name '<test name>'
+flutter test ../../packages/stitcher_android/test
+flutter test ../../packages/stitcher_desktop/test
+flutter test ../../packages/stitcher_platform_api/test
+flutter build linux --debug
 ```
-Cargo.toml          # workspace root (Rust)
-crates/             # 5 Rust crates
-apps/stitcher/      # Flutter application
-packages/           # Flutter packages (domain, platform_api, adapters)
-fixtures/           # deterministic fixture suite
-.github/workflows/  # CI: checks, android, linux, windows
-PLAN.md             # Full product spec
+
+- Android host tests run from `apps/stitcher/android/`: `./gradlew :app:testDebugUnitTest --no-daemon --stacktrace`.
+- Fixture behavior is checked with `cargo run --locked --bin stitch-cli -- benchmark fixtures/`. CI also compares `fixtures/baseline.json` with tolerance `0.15`; this includes wall-clock timings and can be noisy locally.
+- Release metadata checks are `python3 packaging/verify_release_version.py <version>` then `python3 packaging/validate_distribution.py <version>`.
+
+## Generated Files
+
+- FRB inputs are `crate::api`, `crate::operation`, and `crate::watch` per `flutter_rust_bridge.yaml`. After any exported function, type, enum, field, or signature change, run from root:
+
+```bash
+export PATH="$PWD/.tooling/flutter-sdk/flutter/bin:$PATH"
+.tooling/frb-codegen/bin/flutter_rust_bridge_codegen generate
 ```
+
+- After ARB changes, run `flutter gen-l10n` from `apps/stitcher/`; generated localization Dart files are committed.
+- After Drift schema/query changes, run `dart run build_runner build --delete-conflicting-outputs` from `apps/stitcher/`; `app_index_database.g.dart` is committed.
+- After dependency changes, run `flutter pub get`, then `flutter pub get --enforce-lockfile`; commit `apps/stitcher/pubspec.lock`. Package-level lockfiles are not authoritative.
+- Never hand-edit generated FRB, localization, Drift, or plugin registrant output.
+
+## Testing Traps
+
+- Flutter widget tests use `FakeAsync`; real `dart:io` futures do not complete unless wrapped in `tester.runAsync(...)`. Keep filesystem-heavy adapter checks as ordinary tests where possible.
+- Adapter tests are intentionally invoked from `apps/stitcher/` using `../../packages/.../test` so they use the committed app lockfile.
+- FFT `phase_correlation` can be slow on first planner initialization. NCC fixtures must be non-uniform; constant images have zero variance.
+- `image` enables only PNG and JPEG. Do not assume GIF, TIFF, AVIF, or other default codecs exist.
+- All PNG streaming decoders (core region decode, tiled canvas, preview) require `EXPAND | ALPHA | STRIP_16`; omitting `EXPAND` corrupts indexed/palette PNGs.
+- Alignment preprocessing uses Rec.709 luminance. CLI grouping prefilter and seam computation intentionally use Rec.601; do not normalize them accidentally.
+
+## Runtime Traps
+
+- `stitch_bridge::operation` owns long-running worker threads, cancellation tokens, and the polled event queue. In Flutter, cancellable streams use `StreamSubscription.listen()` plus `Completer`, not `await for`, so disposal can cancel the subscription and trigger bridge cleanup.
+- Operation stream consumers must observe exactly one `succeeded` terminal event before treating an operation as success. A stream that closes without a terminal event is a stable failure (`analysis_incomplete` / `reorder_analysis_incomplete`), not success.
+- Export follows a commit-wins contract: Rust guarantees the output is durable when a `succeeded` terminal event is emitted. Flutter must not override this with a late cancellation request.
+- FRB's `Uint64List` conflicts with `dart:typed_data`; import `flutter_rust_bridge_for_generated.dart` with `show Uint64List` for calls such as mask deletion.
+- Annotation editor previews must pass `includeAnnotations: false`; Flutter paints live annotations over an annotation-free Rust preview.
+- `tiny-skia` annotation pixels are premultiplied alpha. Convert explicitly when moving between it and `image::RgbaImage`.
+- `TiledCanvas` has a bounded LRU source cache and streamed PDF/sliced export paths. Preserve memory-budget accounting and avoid whole-canvas buffers. PDF page spools are registered for cleanup before rendering; cancellation or mid-page errors never leak spool files.
+- Desktop sliced export selects an existing parent but gives Rust a non-existing child directory. Android renders only to app cache, then the adapter publishes validated slices through SAF; tree URIs never enter Rust and publication is not resumed after process death.
+- Original deletion is offered only after durable export. Eligibility belongs to `DeleteOriginalAssetsService.canDeleteReference`; Android accepts item-level MediaStore URIs and returns whether system consent was approved.
+- When copying `JoinDescriptor` or `ProjectDescriptor`, preserve every field — especially `seamOrigin` (which defaults to `'auto'` if omitted) and saved export settings (`savedExportFormat`, `savedExportQuality`, etc.).
+- `AppIndexRepository.writeSetting` validates values are scalar (null, bool, num, String). Do not persist lists or maps in the Drift settings table.
+- Shared index quarantine/project enumeration/MIME helpers live in `package:stitcher_platform_api/platform_storage_helpers.dart`. Only `stitcher_desktop` imports `desktop_drop`; features receive paths through `FileDropTargetService`.
+- Android export destination services (`ExportDestinationService`, `SlicedExportDestinationService`, `requiresExportFinalization`) are installed only after the native host confirms `canSaveToMediaStore == true`. `_saveToMediaStore` requires a non-empty `uri` in the native response.

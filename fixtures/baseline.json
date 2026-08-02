@@ -1,0 +1,193 @@
+{
+  "fixtureCount": 18,
+  "categoryCount": 6,
+  "totalMillis": 28674.268371000002,
+  "categories": [
+    {
+      "category": "floating-controls",
+      "sourceCount": 3,
+      "groupCount": 1,
+      "expectedGroupCount": 1,
+      "groupOrder": [
+        [
+          0,
+          1,
+          2
+        ]
+      ],
+      "statuses": [
+        "accepted",
+        "accepted"
+      ],
+      "offsetsY": [
+        48,
+        48
+      ],
+      "seamHashes": [
+        "sha256:0881396cd5f7d7c3d22ac8aa941cbb18072b6d5c4f3eeaa617e288a8b656f4fa",
+        "sha256:0881396cd5f7d7c3d22ac8aa941cbb18072b6d5c4f3eeaa617e288a8b656f4fa"
+      ],
+      "decodeMillis": 8.005553,
+      "groupingMillis": 2121.3595330000003,
+      "alignmentMillis": 1351.395686,
+      "stitchMillis": 1418.9656889999999,
+      "totalMillis": 4899.874323999999,
+      "expectedMatch": true
+    },
+    {
+      "category": "liquid-glass",
+      "sourceCount": 3,
+      "groupCount": 1,
+      "expectedGroupCount": 1,
+      "groupOrder": [
+        [
+          0,
+          1,
+          2
+        ]
+      ],
+      "statuses": [
+        "accepted",
+        "accepted"
+      ],
+      "offsetsY": [
+        48,
+        48
+      ],
+      "seamHashes": [
+        "sha256:3178e2fa762a7c4fae713dd8c38c51ae9f70757f80a080e57e2b23e40ec6a95e",
+        "sha256:fcc998802a65ef1ecc513177fc438cb9ddc0bf33b14ec76fee71c98e9fbee33e"
+      ],
+      "decodeMillis": 7.682054,
+      "groupingMillis": 2132.9327519999997,
+      "alignmentMillis": 1278.968071,
+      "stitchMillis": 1337.7778039999998,
+      "totalMillis": 4757.463561,
+      "expectedMatch": true
+    },
+    {
+      "category": "ordinary-scrolls/dark",
+      "sourceCount": 3,
+      "groupCount": 1,
+      "expectedGroupCount": 1,
+      "groupOrder": [
+        [
+          0,
+          1,
+          2
+        ]
+      ],
+      "statuses": [
+        "accepted",
+        "accepted"
+      ],
+      "offsetsY": [
+        48,
+        48
+      ],
+      "seamHashes": [
+        "sha256:0881396cd5f7d7c3d22ac8aa941cbb18072b6d5c4f3eeaa617e288a8b656f4fa",
+        "sha256:0881396cd5f7d7c3d22ac8aa941cbb18072b6d5c4f3eeaa617e288a8b656f4fa"
+      ],
+      "decodeMillis": 7.233594,
+      "groupingMillis": 1921.910296,
+      "alignmentMillis": 1310.6321699999999,
+      "stitchMillis": 1368.350205,
+      "totalMillis": 4608.2257389999995,
+      "expectedMatch": true
+    },
+    {
+      "category": "ordinary-scrolls/light",
+      "sourceCount": 3,
+      "groupCount": 1,
+      "expectedGroupCount": 1,
+      "groupOrder": [
+        [
+          0,
+          1,
+          2
+        ]
+      ],
+      "statuses": [
+        "accepted",
+        "accepted"
+      ],
+      "offsetsY": [
+        48,
+        48
+      ],
+      "seamHashes": [
+        "sha256:0881396cd5f7d7c3d22ac8aa941cbb18072b6d5c4f3eeaa617e288a8b656f4fa",
+        "sha256:0881396cd5f7d7c3d22ac8aa941cbb18072b6d5c4f3eeaa617e288a8b656f4fa"
+      ],
+      "decodeMillis": 7.092421,
+      "groupingMillis": 2030.896789,
+      "alignmentMillis": 1254.770775,
+      "stitchMillis": 1320.233145,
+      "totalMillis": 4613.094878,
+      "expectedMatch": true
+    },
+    {
+      "category": "patterned-backgrounds",
+      "sourceCount": 3,
+      "groupCount": 1,
+      "expectedGroupCount": 1,
+      "groupOrder": [
+        [
+          2,
+          0,
+          1
+        ]
+      ],
+      "statuses": [
+        "accepted",
+        "accepted"
+      ],
+      "offsetsY": [
+        48,
+        48
+      ],
+      "seamHashes": [
+        "sha256:0881396cd5f7d7c3d22ac8aa941cbb18072b6d5c4f3eeaa617e288a8b656f4fa",
+        "sha256:78e0e3d92204480d7642c571239e071e0170b636cc1fce2f01f237255861da1e"
+      ],
+      "decodeMillis": 7.3891599999999995,
+      "groupingMillis": 2074.769614,
+      "alignmentMillis": 1257.882016,
+      "stitchMillis": 1307.580114,
+      "totalMillis": 4647.724993,
+      "expectedMatch": true
+    },
+    {
+      "category": "repeated-content",
+      "sourceCount": 3,
+      "groupCount": 1,
+      "expectedGroupCount": 1,
+      "groupOrder": [
+        [
+          0,
+          1,
+          2
+        ]
+      ],
+      "statuses": [
+        "reviewRecommended",
+        "reviewRecommended"
+      ],
+      "offsetsY": [
+        56,
+        56
+      ],
+      "seamHashes": [
+        "sha256:cb43ec0272a16ea6e924ba33602271ff7a952b9dfd6bf433a5cdc3f15351c846",
+        "sha256:cb43ec0272a16ea6e924ba33602271ff7a952b9dfd6bf433a5cdc3f15351c846"
+      ],
+      "decodeMillis": 7.75589,
+      "groupingMillis": 2403.700733,
+      "alignmentMillis": 1329.186961,
+      "stitchMillis": 1406.69707,
+      "totalMillis": 5147.44079,
+      "expectedMatch": true
+    }
+  ]
+}

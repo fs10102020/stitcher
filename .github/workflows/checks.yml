@@ -48,15 +48,24 @@ jobs:
 
       - name: Build all Rust targets
         run: cargo build --workspace --all-targets --all-features --locked
+        env:
+          CARGO_BUILD_JOBS: 2
+          RAYON_NUM_THREADS: 2
 
       - name: Test all Rust targets
-        run: cargo test --workspace --all-features --locked
+        run: cargo test --workspace --all-features --locked -- --test-threads=2
+        env:
+          CARGO_BUILD_JOBS: 2
+          RAYON_NUM_THREADS: 2
 
       - name: Exercise the first-class CLI
         run: |
           cargo run --locked --bin stitch-cli -- --help
           cargo run --locked --bin stitch-cli -- inspect --help
-          cargo run --locked --bin stitch-cli -- benchmark fixtures/
+
+      - name: Benchmark fixtures against committed baseline
+        run: |
+          cargo run --locked --bin stitch-cli -- benchmark fixtures/ --baseline compare --baseline-path fixtures/baseline.json --baseline-tolerance 0.15
 
   flutter-linux:
     name: Flutter codegen, analysis, tests, and Linux build
@@ -115,6 +124,7 @@ jobs:
         run: |
           flutter test ../../packages/stitcher_android/test
           flutter test ../../packages/stitcher_desktop/test
+          flutter test ../../packages/stitcher_platform_api/test
 
       - name: Build the Linux app with the Rust native asset
         working-directory: apps/stitcher

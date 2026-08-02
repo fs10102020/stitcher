@@ -248,6 +248,8 @@ class _DiscoveryError extends StatelessWidget {
   }
 }
 
+var _autoPresentedThisSession = false;
+
 class _DiscoveryResults extends StatefulWidget {
   final RecentScreenshotDiscovery discovery;
   final Future<void> Function(List<PlatformAsset>) onCreate;
@@ -267,6 +269,24 @@ class _DiscoveryResults extends StatefulWidget {
 
 class _DiscoveryResultsState extends State<_DiscoveryResults> {
   int _selectedGroup = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    if (!_autoPresentedThisSession) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _autoPresentedThisSession = true;
+        final mediaQuery = MediaQuery.of(context);
+        final compact = mediaQuery.size.width < StitcherBreakpoints.expanded;
+        final groups = widget.discovery.grouping.groups;
+        if (compact && groups.isNotEmpty && groups.first.confidence >= 0.5) {
+          final assets = widget.discovery.assetsFor(groups.first);
+          widget.onReview(assets);
+        }
+      });
+    }
+  }
 
   @override
   void didUpdateWidget(covariant _DiscoveryResults oldWidget) {
@@ -346,21 +366,19 @@ class _DiscoveryResultsState extends State<_DiscoveryResults> {
           ),
           const SizedBox(height: 12),
           if (groups.isEmpty)
-            const StatusBanner(
-              title: 'No confident sequences found',
-              message:
-                  'Rust left these screenshots ungrouped so unrelated images '
-                  'are never combined automatically.',
+            StatusBanner(
+              title: strings.discoveryNoConfidentSequences,
+              message: strings.discoveryNoConfidentSequencesMessage,
               icon: Icons.rule_folder_outlined,
             )
           else ...[
             Text(
-              'Suggested sequences',
+              strings.discoverySuggestedSequences,
               style: Theme.of(context).textTheme.titleLarge,
             ),
             const SizedBox(height: 4),
             Text(
-              'Select one visually ordered sequence to create or review.',
+              strings.discoverySuggestedSequencesHint,
               style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
               ),
@@ -407,6 +425,7 @@ class _ScreenshotGroupCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final strings = AppLocalizations.of(context);
     final colorScheme = Theme.of(context).colorScheme;
     return Card(
       clipBehavior: Clip.antiAlias,
@@ -429,11 +448,18 @@ class _ScreenshotGroupCard extends StatelessWidget {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'Sequence $groupNumber · ${assets.length} screenshots',
+                      strings.discoverySequenceCardTitle(
+                        groupNumber,
+                        assets.length,
+                      ),
                       style: Theme.of(context).textTheme.titleMedium,
                     ),
                   ),
-                  Text('${(confidence * 100).round()}% confidence'),
+                  Text(
+                    strings.discoveryConfidenceLabel(
+                      (confidence * 100).round(),
+                    ),
+                  ),
                 ],
               ),
               const SizedBox(height: 10),
@@ -480,8 +506,9 @@ class _OrderedAssetTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final strings = AppLocalizations.of(context);
     return Semantics(
-      label: 'Position $order: ${asset.displayName}',
+      label: strings.discoveryPositionLabel(order, asset.displayName),
       child: SizedBox(
         width: 96,
         child: Column(
@@ -544,6 +571,7 @@ class _UngroupedAssetsCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final strings = AppLocalizations.of(context);
     return Card(
       key: const ValueKey('discovery-ungrouped-section'),
       child: Padding(
@@ -552,13 +580,12 @@ class _UngroupedAssetsCard extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              'Needs manual review · ${assets.length}',
+              strings.discoveryNeedsManualReview(assets.length),
               style: Theme.of(context).textTheme.titleMedium,
             ),
             const SizedBox(height: 4),
             Text(
-              'These images were ambiguous or unrelated. They are excluded '
-              'from every automatic project.',
+              strings.discoveryUngroupedDescription,
               style: Theme.of(context).textTheme.bodyMedium,
             ),
             const SizedBox(height: 8),
@@ -582,7 +609,7 @@ class _UngroupedAssetsCard extends StatelessWidget {
                 ),
                 title: Text(asset.displayName),
                 subtitle: asset.width != null && asset.height != null
-                    ? Text('${asset.width} × ${asset.height}')
+                    ? Text('${asset.width} \u00d7 ${asset.height}')
                     : null,
               ),
             const SizedBox(height: 8),
@@ -590,7 +617,7 @@ class _UngroupedAssetsCard extends StatelessWidget {
               key: const ValueKey('discovery-review-ungrouped'),
               onPressed: onReview,
               icon: const Icon(Icons.rule_folder_outlined),
-              label: const Text('Review manually'),
+              label: Text(strings.discoveryReviewManually),
             ),
           ],
         ),

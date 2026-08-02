@@ -155,11 +155,12 @@ class _ProjectBrowserBody extends StatelessWidget {
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-          child: _ProjectIndexStatus(
-            state: indexBootstrap,
-            retryLabel: strings.commonRetry,
-            onRetry: onRetryIndex,
-          ),
+            child: _ProjectIndexStatus(
+              state: indexBootstrap,
+              strings: strings,
+              retryLabel: strings.commonRetry,
+              onRetry: onRetryIndex,
+            ),
         ),
         Expanded(child: content),
       ],
@@ -169,11 +170,13 @@ class _ProjectBrowserBody extends StatelessWidget {
 
 class _ProjectIndexStatus extends StatelessWidget {
   final ProjectIndexBootstrapState state;
+  final AppLocalizations strings;
   final String retryLabel;
   final VoidCallback onRetry;
 
   const _ProjectIndexStatus({
     required this.state,
+    required this.strings,
     required this.retryLabel,
     required this.onRetry,
   });
@@ -184,17 +187,16 @@ class _ProjectIndexStatus extends StatelessWidget {
     final rebuilding = state.phase == ProjectIndexBootstrapPhase.rebuilding;
     return StatusBanner(
       title: failed
-          ? 'Recent projects need attention'
+          ? strings.projectBrowserIndexStatusFailedTitle
           : rebuilding
-          ? 'Rebuilding recent projects'
-          : 'Loading recent projects',
+          ? strings.projectBrowserIndexStatusRebuildingTitle
+          : strings.projectBrowserIndexStatusLoadingTitle,
       message: failed
           ? state.errorMessage ??
-                'The recent-project index could not be restored.'
+                strings.projectBrowserIndexStatusFailedMessage
           : rebuilding
-          ? 'The auxiliary index is being recreated from portable project '
-                'folders. Project data remains unchanged.'
-          : 'Checking the application index before projects are restored.',
+          ? strings.projectBrowserIndexStatusRebuildingMessage
+          : strings.projectBrowserIndexStatusLoadingMessage,
       icon: failed
           ? Icons.error_outline
           : rebuilding

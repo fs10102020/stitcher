@@ -9,10 +9,10 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  desktop_drop: ^0.7.1
   drift_flutter: ^0.3.1
   stitcher_platform_api:
     path: ../stitcher_platform_api
-  cross_file: ^0.3.4+2
   file_picker: ^8.1.7
   path: ^1.9.1
   path_provider: ^2.1.6

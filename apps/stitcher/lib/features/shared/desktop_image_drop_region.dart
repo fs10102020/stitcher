@@ -1,17 +1,20 @@
 import 'dart:async';
 
-import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
+import 'package:stitcher/l10n/app_localizations.dart';
+import 'package:stitcher_platform_api/stitcher_platform_api.dart';
 
 /// Capability-gated desktop drop surface that forwards only local paths.
 class DesktopImageDropRegion extends StatefulWidget {
   final bool enabled;
+  final FileDropTargetService? dropTargetService;
   final Widget child;
   final Future<void> Function(List<String> paths) onPaths;
 
   const DesktopImageDropRegion({
     super.key,
     required this.enabled,
+    required this.dropTargetService,
     required this.child,
     required this.onPaths,
   });
@@ -25,16 +28,13 @@ class _DesktopImageDropRegionState extends State<DesktopImageDropRegion> {
 
   @override
   Widget build(BuildContext context) {
-    if (!widget.enabled) return widget.child;
-    return DropTarget(
-      onDragEntered: (_) => setState(() => _dragging = true),
-      onDragExited: (_) => setState(() => _dragging = false),
-      onDragDone: (details) {
-        setState(() => _dragging = false);
-        unawaited(
-          widget.onPaths([for (final file in details.files) file.path]),
-        );
+    final dropTargetService = widget.dropTargetService;
+    if (!widget.enabled || dropTargetService == null) return widget.child;
+    return dropTargetService.buildDropTarget(
+      onDragActiveChanged: (active) {
+        if (mounted && _dragging != active) setState(() => _dragging = active);
       },
+      onPathsDropped: (paths) => unawaited(widget.onPaths(paths)),
       child: Stack(
         fit: StackFit.expand,
         children: [
@@ -49,7 +49,7 @@ class _DesktopImageDropRegionState extends State<DesktopImageDropRegion> {
                   child: Semantics(
                     liveRegion: true,
                     child: Text(
-                      'Drop images to import',
+                      AppLocalizations.of(context).dropImagesToImport,
                       style: Theme.of(context).textTheme.headlineSmall,
                     ),
                   ),

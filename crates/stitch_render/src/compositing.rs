@@ -8,7 +8,6 @@ pub struct CompositeOptions {
     pub enable_annotations: bool,
     pub border_width: u32,
     pub border_color: [u8; 4],
-    pub device_frame: Option<String>,
     pub background_color: [u8; 4],
 }
 
@@ -23,7 +22,6 @@ impl Default for CompositeOptions {
             enable_annotations: true,
             border_width: 0,
             border_color: [0, 0, 0, 255],
-            device_frame: None,
             background_color: [255, 255, 255, 255],
         }
     }

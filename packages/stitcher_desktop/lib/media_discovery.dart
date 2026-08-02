@@ -1,6 +1,8 @@
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
+import 'package:stitcher_platform_api/platform_storage_helpers.dart'
+    as storage_helpers;
 import 'package:stitcher_platform_api/stitcher_platform_api.dart';
 
 /// Resolves the directories a desktop host uses for screenshots.
@@ -254,7 +256,7 @@ class DesktopMediaDiscoveryService implements MediaDiscoveryService {
       originalReference: path,
       capturedAtUtc: stat.modified.toUtc(),
       byteLength: stat.size,
-      mimeType: _mimeTypeFor(path),
+      mimeType: storage_helpers.mimeTypeFor(path),
       sourcePlatform: pathAdapter.platform,
     );
   }
@@ -276,18 +278,6 @@ int _compareScreenshotFiles(_ScreenshotFile left, _ScreenshotFile right) {
 bool _isSupportedImage(String path) {
   final extension = p.extension(path).toLowerCase();
   return extension == '.png' || extension == '.jpg' || extension == '.jpeg';
-}
-
-String? _mimeTypeFor(String path) {
-  switch (p.extension(path).toLowerCase()) {
-    case '.png':
-      return 'image/png';
-    case '.jpg':
-    case '.jpeg':
-      return 'image/jpeg';
-    default:
-      return null;
-  }
 }
 
 String _absoluteOrFallback(String? value, String fallback) {

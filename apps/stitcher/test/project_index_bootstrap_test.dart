@@ -258,6 +258,7 @@ class _BootstrapGateway implements StitchEngineGateway {
           thumbnailPath: '/managed/projects/$projectId/thumbnails/first.png',
           width: 100,
           height: 100,
+          sourcePlatform: 'linux',
         ),
       ],
       joins: const [],

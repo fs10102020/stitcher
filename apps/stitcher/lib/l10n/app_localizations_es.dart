@@ -813,6 +813,9 @@ class AppLocalizationsEs extends AppLocalizations {
   String get exportPreparing => 'Preparando la exportación…';
 
   @override
+  String get exportFinalizing => 'Finalizando la exportación…';
+
+  @override
   String get exportUnavailable => 'Exportación no disponible';
 
   @override
@@ -845,6 +848,28 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get exportShare => 'Compartir';
+
+  @override
+  String exportMoveOriginalsToTrash(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Mover $count originales a la papelera',
+      one: 'Mover original a la papelera',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String exportOriginalsMovedToTrash(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Se movieron $count originales a la papelera.',
+      one: 'Se movió 1 original a la papelera.',
+    );
+    return '$_temp0';
+  }
 
   @override
   String get exportChooseDestinationTooltip => 'Elegir destino y exportar';
@@ -984,4 +1009,514 @@ class AppLocalizationsEs extends AppLocalizations {
   String exportDestinationErrorWithDetail(String detail) {
     return 'El destino de exportación informó: $detail';
   }
+
+  @override
+  String get commonAccept => 'Aceptar';
+
+  @override
+  String get commonReject => 'Rechazar';
+
+  @override
+  String get commonUndo => 'Deshacer';
+
+  @override
+  String get commonReset => 'Restablecer';
+
+  @override
+  String get seamEditorTitle => 'Editor de uniones';
+
+  @override
+  String get seamEditorUnavailable => 'Editor de uniones no disponible';
+
+  @override
+  String get seamEditorNoJoins => 'No se encontraron uniones';
+
+  @override
+  String get seamEditorOperationFailed => 'La operación de unión falló';
+
+  @override
+  String get seamEditorPreviewFileUnavailable =>
+      'Archivo de vista previa no disponible.';
+
+  @override
+  String get seamEditorJoinControls => 'Controles de unión';
+
+  @override
+  String get seamEditorJoinDropdownLabel => 'Unión';
+
+  @override
+  String get seamEditorAnalyzeToCreateJoins =>
+      'Analiza un proyecto para crear uniones.';
+
+  @override
+  String seamEditorJoinDropdownItem(Object number, Object status) {
+    return 'Unión $number · $status';
+  }
+
+  @override
+  String seamEditorConfidenceEnabled(String confidence) {
+    return 'Confianza $confidence% · activada';
+  }
+
+  @override
+  String seamEditorConfidenceDisabled(String confidence) {
+    return 'Confianza $confidence% · desactivada';
+  }
+
+  @override
+  String seamEditorPairCropLabel(int width, int height, int x, int y) {
+    return 'Recorte del par $width×$height · origen ($x, $y)';
+  }
+
+  @override
+  String get seamEditorReRunAlignment => 'Re-ejecutar alineación';
+
+  @override
+  String get seamEditorSeamPath => 'Trazado de unión';
+
+  @override
+  String get seamEditorSeamLoading => 'Cargando geometría de unión local…';
+
+  @override
+  String get seamEditorSeamDrawGuide =>
+      'Dibuja desde cualquier punto de la superposición. El editor extiende la polilínea exactamente hasta ambos bordes horizontales.';
+
+  @override
+  String get seamEditorSeamPathDisabled =>
+      'Esta superposición es más ancha que la vista previa limitada; la edición del trazado está desactivada para este recorte.';
+
+  @override
+  String get seamEditorStopEditingSeam => 'Dejar de editar unión';
+
+  @override
+  String get seamEditorEditSeamPath => 'Editar trazado de unión';
+
+  @override
+  String get seamEditorResetToAutomatic => 'Restablecer a automático';
+
+  @override
+  String get seamEditorPixelNudge => 'Ajuste por píxeles';
+
+  @override
+  String seamEditorOffsetLabel(String x, String y) {
+    return 'Desplazamiento: $x, $y px';
+  }
+
+  @override
+  String get seamEditorFloatingControls => 'Controles flotantes';
+
+  @override
+  String get seamEditorReconstructionMode => 'Modo de reconstrucción';
+
+  @override
+  String get seamEditorReconstructionRemoveRepeated =>
+      'Eliminar controles repetidos';
+
+  @override
+  String get seamEditorReconstructionKeepOne => 'Conservar un representante';
+
+  @override
+  String get seamEditorReconstructionPreserve => 'Conservar todo';
+
+  @override
+  String get seamEditorReconstructionManual => 'Máscaras manuales';
+
+  @override
+  String get seamEditorPaintMaskType => 'Tipo de máscara al pintar';
+
+  @override
+  String get seamEditorMaskTypeKeep => 'Conservar';
+
+  @override
+  String get seamEditorMaskTypeIgnore => 'Ignorar';
+
+  @override
+  String get seamEditorMaskTypeFloating => 'Control flotante';
+
+  @override
+  String get seamEditorStopPainting => 'Dejar de pintar';
+
+  @override
+  String get seamEditorPaintMaskButton => 'Pintar máscara conservar / ignorar';
+
+  @override
+  String seamEditorMasksLabel(int count) {
+    return 'Máscaras ($count)';
+  }
+
+  @override
+  String get seamEditorClearAll => 'Limpiar todo';
+
+  @override
+  String get seamEditorMaskListFloating => 'Flotante';
+
+  @override
+  String seamEditorMaskPosition(
+    String type,
+    int x,
+    int y,
+    int width,
+    int height,
+  ) {
+    return '$type ($x,$y) ${width}x$height';
+  }
+
+  @override
+  String get seamEditorDeleteMask => 'Eliminar esta máscara';
+
+  @override
+  String seamEditorNudgeBy(String label, int amount) {
+    return '$label de $amount';
+  }
+
+  @override
+  String get seamEditorNudgeUp => 'Subir';
+
+  @override
+  String get seamEditorNudgeDown => 'Bajar';
+
+  @override
+  String get seamEditorNudgeLeft => 'Izquierda';
+
+  @override
+  String get seamEditorNudgeRight => 'Derecha';
+
+  @override
+  String get seamEditorNoticePreviewUpdated =>
+      'Vista previa del par seleccionado actualizada.';
+
+  @override
+  String get seamEditorNoticeJoinAccepted => 'Unión aceptada.';
+
+  @override
+  String get seamEditorNoticeJoinRejected => 'Unión rechazada.';
+
+  @override
+  String get seamEditorNoticeFloatingModeSaved =>
+      'Modo de controles flotantes guardado.';
+
+  @override
+  String get seamEditorNoticeAlignmentRerun =>
+      'Alineación re-ejecutada para esta unión.';
+
+  @override
+  String get seamEditorNoticeSeamReset =>
+      'Unión restablecida a la alineación automática.';
+
+  @override
+  String get seamEditorNoticeMaskDeleted => 'Máscara eliminada.';
+
+  @override
+  String get seamEditorNoticeAllMasksCleared =>
+      'Todas las máscaras eliminadas.';
+
+  @override
+  String get seamEditorErrorMissingEdges =>
+      'Esta vista previa no incluye ambos bordes de superposición.';
+
+  @override
+  String get seamEditorResetSeamTitle => '¿Restablecer la unión?';
+
+  @override
+  String get seamEditorResetSeamMessage =>
+      'Esto descartará todas las ediciones manuales y restaurará el trazado y la alineación automáticos para esta unión.';
+
+  @override
+  String get seamEditorEnableRejectedTitle => '¿Activar unión rechazada?';
+
+  @override
+  String get seamEditorEnableRejectedMessage =>
+      'El motor rechazó esta alineación. Activarla es una anulación manual y puede producir una unión incorrecta.';
+
+  @override
+  String get seamEditorEnableRejectedButton => 'Activar unión rechazada';
+
+  @override
+  String get seamEditorJoinStatusAccepted => 'Aceptada';
+
+  @override
+  String get seamEditorJoinStatusReview => 'Revisar';
+
+  @override
+  String get seamEditorJoinStatusRejectedOverlap => 'Rechazada: superposición';
+
+  @override
+  String get seamEditorJoinStatusRejectedAmbiguous => 'Rechazada: ambigua';
+
+  @override
+  String get seamEditorJoinStatusRejectedUnrelated =>
+      'Rechazada: no relacionada';
+
+  @override
+  String get seamEditorJoinStatusRejectedGeometry => 'Rechazada: geometría';
+
+  @override
+  String get annotationEditorTitle => 'Editor de anotaciones';
+
+  @override
+  String get annotationUndo => 'Deshacer';
+
+  @override
+  String get annotationRedo => 'Rehacer';
+
+  @override
+  String get annotationSave => 'Guardar anotaciones';
+
+  @override
+  String get annotationSaveSuccess => 'Anotaciones guardadas en el proyecto.';
+
+  @override
+  String get annotationSaveFailed => 'No se pudieron guardar las anotaciones.';
+
+  @override
+  String get annotationImageOverlayUnavailable =>
+      'Las superposiciones de imagen no están disponibles en esta plataforma.';
+
+  @override
+  String get annotationImageOverlayCopyFailed =>
+      'No se pudo copiar la superposición de imagen al proyecto.';
+
+  @override
+  String get annotationImageOverlayAddFailed =>
+      'La imagen seleccionada no se pudo añadir a este proyecto.';
+
+  @override
+  String get annotationCanvasCreateFirst => 'Crea un proyecto antes de anotar';
+
+  @override
+  String get annotationCanvasUnavailable =>
+      'Lienzo de anotaciones no disponible';
+
+  @override
+  String get annotationCanvasCreateFirstHint =>
+      'Revisa y crea el proyecto antes de editar la geometría de anotación limitada.';
+
+  @override
+  String get annotationPreviewUnavailable =>
+      'Imagen de vista previa no disponible';
+
+  @override
+  String get annotationPreviewLoadFailed =>
+      'No se pudo cargar la vista previa del proyecto. La geometría de anotación sigue siendo editable.';
+
+  @override
+  String get annotationPreviewLoadError =>
+      'No se pudo cargar la vista previa del proyecto.';
+
+  @override
+  String get annotationToolSelect => 'Seleccionar';
+
+  @override
+  String get annotationToolText => 'Texto';
+
+  @override
+  String get annotationToolLine => 'Línea';
+
+  @override
+  String get annotationToolArrow => 'Flecha';
+
+  @override
+  String get annotationToolRectangle => 'Rectángulo';
+
+  @override
+  String get annotationToolEllipse => 'Elipse';
+
+  @override
+  String get annotationToolFreehand => 'Mano alzada';
+
+  @override
+  String get annotationToolHighlight => 'Resaltar';
+
+  @override
+  String get annotationToolBlur => 'Desenfocar';
+
+  @override
+  String get annotationToolPixelate => 'Pixelar';
+
+  @override
+  String get annotationToolRedact => 'Tachar';
+
+  @override
+  String get annotationToolImageOverlay => 'Imagen';
+
+  @override
+  String get annotationToolWatermark => 'Marca de agua';
+
+  @override
+  String annotationToolDisabled(String tool) {
+    return '$tool requiere un proyecto cargado';
+  }
+
+  @override
+  String annotationColorButton(String color) {
+    return 'Color de anotación $color';
+  }
+
+  @override
+  String annotationFillColorLabel(String color) {
+    return 'Relleno $color';
+  }
+
+  @override
+  String get annotationPropertiesTitle => 'Propiedades';
+
+  @override
+  String annotationPropertiesSelected(String tool) {
+    return 'Seleccionado: $tool';
+  }
+
+  @override
+  String annotationPropertiesTool(String tool) {
+    return 'Herramienta: $tool';
+  }
+
+  @override
+  String get annotationWatermarkTextLabel => 'Texto de marca de agua';
+
+  @override
+  String get annotationTextContentLabel => 'Contenido de texto';
+
+  @override
+  String get annotationTextHint => 'Escribe las palabras a renderizar';
+
+  @override
+  String annotationFontSizeLabel(int size) {
+    return 'Tamaño de fuente: $size px';
+  }
+
+  @override
+  String get annotationNoOverlayImage =>
+      'No se ha seleccionado imagen de superposición.';
+
+  @override
+  String annotationProjectAsset(String path) {
+    return 'Recurso del proyecto: $path';
+  }
+
+  @override
+  String get annotationChooseImage => 'Elegir imagen';
+
+  @override
+  String get annotationReplaceImage => 'Reemplazar imagen';
+
+  @override
+  String get annotationFillShape => 'Rellenar forma';
+
+  @override
+  String get annotationFillShapeDescription =>
+      'Usa el color de relleno seleccionado.';
+
+  @override
+  String annotationStrokeWidthLabel(int width) {
+    return 'Grosor del trazo: $width px';
+  }
+
+  @override
+  String annotationOpacityLabel(int percent) {
+    return 'Opacidad: $percent%';
+  }
+
+  @override
+  String get annotationDragCreateHint =>
+      'Arrastra sobre la vista previa limitada para crear. Selecciona una anotación para arrastrarla o tira de su esquina para redimensionar.';
+
+  @override
+  String get annotationLoadProjectHint =>
+      'Carga un proyecto creado para editar la geometría de anotación.';
+
+  @override
+  String get annotationGeometryHelp =>
+      'La geometría se almacena en píxeles del documento y Rust la renderiza de forma autoritativa.';
+
+  @override
+  String get annotationPropertiesToggle => 'Propiedades de anotación';
+
+  @override
+  String get annotationImageUnsupportedFormat =>
+      'Las superposiciones de imagen solo admiten PNG y JPEG como recursos del proyecto.';
+
+  @override
+  String get annotationImageNoLongerAvailable =>
+      'La imagen seleccionada ya no está disponible.';
+
+  @override
+  String get annotationProjectDirectoryUnavailable =>
+      'El directorio del proyecto no está disponible.';
+
+  @override
+  String get annotationAssetDirectoryEscapes =>
+      'El directorio de recursos de anotación se sale del proyecto.';
+
+  @override
+  String get annotationCopiedAssetEscapes =>
+      'El recurso de anotación copiado se sale del proyecto.';
+
+  @override
+  String get discoveryNoConfidentSequences =>
+      'No se encontraron secuencias fiables';
+
+  @override
+  String get discoveryNoConfidentSequencesMessage =>
+      'Rust dejó estas capturas sin agrupar para que las imágenes no relacionadas nunca se combinen automáticamente.';
+
+  @override
+  String get discoverySuggestedSequences => 'Secuencias sugeridas';
+
+  @override
+  String get discoverySuggestedSequencesHint =>
+      'Selecciona una secuencia visualmente ordenada para crear o revisar.';
+
+  @override
+  String discoverySequenceCardTitle(int number, int count) {
+    return 'Secuencia $number · $count capturas';
+  }
+
+  @override
+  String discoveryConfidenceLabel(int value) {
+    return '$value% de confianza';
+  }
+
+  @override
+  String discoveryPositionLabel(int order, String name) {
+    return 'Posición $order: $name';
+  }
+
+  @override
+  String discoveryNeedsManualReview(int count) {
+    return 'Necesita revisión manual · $count';
+  }
+
+  @override
+  String get discoveryUngroupedDescription =>
+      'Estas imágenes eran ambiguas o no estaban relacionadas. Se excluyen de todos los proyectos automáticos.';
+
+  @override
+  String get discoveryReviewManually => 'Revisar manualmente';
+
+  @override
+  String get projectBrowserIndexStatusFailedTitle =>
+      'Los proyectos recientes necesitan atención';
+
+  @override
+  String get projectBrowserIndexStatusFailedMessage =>
+      'No se pudo restaurar el índice de proyectos recientes.';
+
+  @override
+  String get projectBrowserIndexStatusRebuildingTitle =>
+      'Reconstruyendo proyectos recientes';
+
+  @override
+  String get projectBrowserIndexStatusRebuildingMessage =>
+      'El índice auxiliar se está recreando desde las carpetas de proyecto portátiles. Los datos del proyecto no se modifican.';
+
+  @override
+  String get projectBrowserIndexStatusLoadingTitle =>
+      'Cargando proyectos recientes';
+
+  @override
+  String get projectBrowserIndexStatusLoadingMessage =>
+      'Comprobando el índice de la aplicación antes de restaurar los proyectos.';
+
+  @override
+  String get dropImagesToImport => 'Suelta imágenes para importar';
 }

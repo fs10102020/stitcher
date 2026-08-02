@@ -1,6 +1,7 @@
 library;
 
 import 'package:flutter/material.dart';
+import 'package:stitcher_domain/stitcher_domain.dart';
 
 abstract final class StitcherBreakpoints {
   static const double compact = 600;
@@ -89,6 +90,116 @@ class StatusBanner extends StatelessWidget {
               ],
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+abstract final class EngineStatusLabel {
+  static String localized(
+    EngineAvailability availability,
+    String Function() ready,
+    String Function() connecting,
+    String Function() unavailable,
+  ) => switch (availability) {
+    EngineAvailability.ready => ready(),
+    EngineAvailability.connecting => connecting(),
+    EngineAvailability.unavailable => unavailable(),
+  };
+}
+
+class PreviewMessage extends StatelessWidget {
+  final String title;
+  final String message;
+  final bool loading;
+  final VoidCallback? onRefresh;
+  final VoidCallback? onRetry;
+  final String? retryLabel;
+  final String? refreshLabel;
+
+  const PreviewMessage({
+    super.key,
+    required this.title,
+    required this.message,
+    this.loading = false,
+    this.onRefresh,
+    this.onRetry,
+    this.retryLabel,
+    this.refreshLabel,
+  }) : assert(onRefresh == null || refreshLabel != null),
+       assert(onRetry == null || retryLabel != null);
+
+  factory PreviewMessage.withRefresh({
+    Key? key,
+    required String title,
+    required String message,
+    required String refreshLabel,
+    VoidCallback? onRefresh,
+  }) {
+    return PreviewMessage(
+      key: key,
+      title: title,
+      message: message,
+      onRefresh: onRefresh,
+      refreshLabel: refreshLabel,
+    );
+  }
+
+  factory PreviewMessage.withRetry({
+    Key? key,
+    required String message,
+    bool loading = false,
+    required String retryLabel,
+    VoidCallback? onRetry,
+  }) {
+    return PreviewMessage(
+      key: key,
+      title: '',
+      message: message,
+      loading: loading,
+      onRetry: onRetry,
+      retryLabel: retryLabel,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (loading)
+              const SizedBox(
+                width: 28,
+                height: 28,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            else
+              const Icon(Icons.image_not_supported_outlined, size: 52),
+            if (title.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Text(title, style: Theme.of(context).textTheme.titleMedium),
+            ],
+            if (message.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(message, textAlign: TextAlign.center),
+            ],
+            if (onRefresh != null && refreshLabel != null) ...[
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                onPressed: onRefresh,
+                icon: const Icon(Icons.refresh),
+                label: Text(refreshLabel!),
+              ),
+            ],
+            if (onRetry != null && retryLabel != null) ...[
+              const SizedBox(height: 8),
+              TextButton(onPressed: onRetry, child: Text(retryLabel!)),
+            ],
+          ],
         ),
       ),
     );

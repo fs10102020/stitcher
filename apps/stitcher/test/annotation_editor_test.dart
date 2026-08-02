@@ -3,12 +3,27 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:stitcher/l10n/app_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:stitcher/application/providers.dart';
 import 'package:stitcher/features/annotation_editor/annotation_editor_screen.dart';
 import 'package:stitcher_domain/stitcher_domain.dart';
 import 'package:stitcher_platform_api/stitcher_platform_api.dart';
+
+Widget _wrapApp(Widget child) {
+  return MaterialApp(
+    localizationsDelegates: const [
+      AppLocalizations.delegate,
+      GlobalMaterialLocalizations.delegate,
+      GlobalWidgetsLocalizations.delegate,
+      GlobalCupertinoLocalizations.delegate,
+    ],
+    supportedLocales: AppLocalizations.supportedLocales,
+    home: child,
+  );
+}
 
 void main() {
   final project = ProjectSummary(
@@ -26,7 +41,7 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [stitchEngineProvider.overrideWithValue(gateway)],
-        child: MaterialApp(home: AnnotationEditorScreen(project: project)),
+        child: _wrapApp(AnnotationEditorScreen(project: project)),
       ),
     );
     await tester.pump();
@@ -53,7 +68,7 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [stitchEngineProvider.overrideWithValue(gateway)],
-        child: MaterialApp(home: AnnotationEditorScreen(project: project)),
+        child: _wrapApp(AnnotationEditorScreen(project: project)),
       ),
     );
     await tester.pump();
@@ -129,7 +144,9 @@ void main() {
     await tester.tap(find.byTooltip('Rectangle'));
     await tester.pump();
     await tester.tap(find.byKey(const Key('annotation-fill-enabled')));
-    await tester.tap(find.byTooltip('Blue fill'));
+    // Two Blue tooltips exist: stroke color in toolbar and fill color in properties.
+    // Use last to match the fill color button (built after the toolbar).
+    await tester.tap(find.byTooltip('Blue').last);
     final stroke = tester.widget<Slider>(
       find.byKey(const Key('annotation-stroke-width')),
     );
@@ -254,7 +271,7 @@ Future<void> _pumpEditor(
         if (services != null)
           platformServicesProvider.overrideWithValue(services),
       ],
-      child: MaterialApp(home: AnnotationEditorScreen(project: project)),
+      child: _wrapApp(AnnotationEditorScreen(project: project)),
     ),
   );
   await tester.pump();
@@ -315,6 +332,7 @@ class _AnnotationGateway extends UnavailableStitchEngineGateway {
   Future<String> requestPreviewPath(
     String projectId, {
     int maxDimension = 4096,
+    bool includeAnnotations = true,
   }) =>
       preview?.future ??
       Future.value('/tmp/annotation-preview-does-not-exist.png');
@@ -347,12 +365,25 @@ class _AnnotationGateway extends UnavailableStitchEngineGateway {
       );
 
   @override
-  Future<String> updateAnnotations(
+  Future<ProjectDescriptor> updateAnnotations(
     String projectId,
     String annotationsJson,
   ) async {
     savedJson = annotationsJson;
-    return 'revision-1';
+    return const ProjectDescriptor(
+      projectId: '',
+      projectPath: '',
+      sourceCount: 0,
+      stitchCount: 0,
+      annotationCount: 0,
+      canvasWidth: 0,
+      canvasHeight: 0,
+      schemaVersion: '',
+      engineVersion: '',
+      compositionMode: CompositionMode.smartVertical,
+      floatingControlMode: FloatingControlMode.keepOneRepresentative,
+      joins: [],
+    );
   }
 
   @override
@@ -374,6 +405,13 @@ class _AnnotationGateway extends UnavailableStitchEngineGateway {
   Future<void> setFloatingControlMode(
     String projectId,
     FloatingControlMode mode,
+  ) => throw UnimplementedError();
+
+  @override
+  Future<ProjectDescriptor> setExportSettings(
+    String projectId,
+    ExportFormat format,
+    ExportOptions options,
   ) => throw UnimplementedError();
 
   @override

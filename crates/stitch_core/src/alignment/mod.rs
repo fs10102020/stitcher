@@ -66,8 +66,8 @@ pub fn align_pair(
     // Alignment operates on copies with the fixed status/navigation bars
     // neutralized. The rendered pixels remain untouched; this only prevents
     // viewport chrome from becoming a false correspondence.
-    let above_gray = preprocess_alignment_gray(&above.to_luma8());
-    let below_gray = preprocess_alignment_gray(&below.to_luma8());
+    let above_gray = preprocess_alignment_gray(above);
+    let below_gray = preprocess_alignment_gray(below);
     let above_gradient = gradient_domain(&above_gray);
     let below_gradient = gradient_domain(&below_gray);
     let pyramid_levels = effective_pyramid_levels(
@@ -286,12 +286,25 @@ const NAVIGATION_BAR_FRACTION: f64 = 0.06;
 
 /// Neutralize viewport chrome in a matching copy while retaining image
 /// dimensions and all pixels used by rendering/export.
-fn preprocess_alignment_gray(image: &GrayImage) -> GrayImage {
+/// Converts to Rec.709 (sRGB) luminance: R*0.2126 + G*0.7152 + B*0.0722.
+fn preprocess_alignment_gray(image: &DynamicImage) -> GrayImage {
     let width = image.width();
     let height = image.height();
     if width == 0 || height == 0 {
-        return image.clone();
+        return GrayImage::new(width, height);
     }
+    let rgba = image.to_rgba8();
+    let mut gray = GrayImage::new(width, height);
+    for y in 0..height {
+        for x in 0..width {
+            let p = rgba.get_pixel(x, y);
+            let luma =
+                (f64::from(p[0]) * 0.2126 + f64::from(p[1]) * 0.7152 + f64::from(p[2]) * 0.0722)
+                    .round() as u8;
+            gray.put_pixel(x, y, image::Luma([luma]));
+        }
+    }
+
     let top = ((f64::from(height) * STATUS_BAR_FRACTION).round() as u32)
         .max(1)
         .min(height / 4);
@@ -300,30 +313,29 @@ fn preprocess_alignment_gray(image: &GrayImage) -> GrayImage {
         .min(height / 4);
     let mask_end = height.saturating_sub(bottom);
     if top >= mask_end {
-        return image.clone();
+        return gray;
     }
 
-    let mut output = image.clone();
     let mut sum = 0u64;
     let mut count = 0u64;
     for y in top..mask_end {
         for x in 0..width {
-            sum += u64::from(image.get_pixel(x, y)[0]);
+            sum += u64::from(gray.get_pixel(x, y)[0]);
             count += 1;
         }
     }
     let fill = (sum / count.max(1)) as u8;
     for y in 0..top {
         for x in 0..width {
-            output.put_pixel(x, y, image::Luma([fill]));
+            gray.put_pixel(x, y, image::Luma([fill]));
         }
     }
     for y in mask_end..height {
         for x in 0..width {
-            output.put_pixel(x, y, image::Luma([fill]));
+            gray.put_pixel(x, y, image::Luma([fill]));
         }
     }
-    output
+    gray
 }
 
 /// Build a compact Sobel-like magnitude image for coarse phase correlation.

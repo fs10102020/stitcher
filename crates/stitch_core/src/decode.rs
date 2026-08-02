@@ -6,11 +6,12 @@
 //! project schema); `stitch_formats` re-exports this API for other crates.
 
 use std::fs;
+use std::io::{BufReader, Read};
 use std::path::Path;
 
 use chrono::{DateTime, NaiveDateTime, Utc};
 use image::metadata::Orientation;
-use image::{DynamicImage, ImageFormat, ImageReader};
+use image::{DynamicImage, ImageFormat, ImageReader, Rgba, RgbaImage};
 
 #[derive(Debug, Clone)]
 pub struct ImageMetadata {
@@ -83,6 +84,145 @@ fn apply_orientation(image: &mut DynamicImage, value: u8) {
         7 => image.apply_orientation(Orientation::Rotate270FlipH),
         8 => image.apply_orientation(Orientation::Rotate270),
         _ => {}
+    }
+}
+
+/// Decode a rectangular region from a PNG file without loading the entire
+/// image into memory. The region is clipped to the image bounds and
+/// non-PNG files fall back to a full decode + crop.
+pub fn decode_image_region(
+    path: &Path,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+) -> Result<RgbaImage, String> {
+    if width == 0 || height == 0 {
+        return Ok(RgbaImage::new(width, height));
+    }
+
+    let file = fs::File::open(path)
+        .map_err(|error| format!("failed to open {}: {error}", path.display()))?;
+    let signature = read_signature(&file)?;
+
+    if signature.as_slice() != [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'] {
+        let full = decode_image_with_metadata(path)?.image.into_rgba8();
+        let fx = x.min(full.width());
+        let fy = y.min(full.height());
+        let fw = width.min(full.width().saturating_sub(fx));
+        let fh = height.min(full.height().saturating_sub(fy));
+        return Ok(image::imageops::crop_imm(&full, fx, fy, fw, fh).to_image());
+    }
+
+    let mut decoder = png::Decoder::new(BufReader::new(
+        fs::File::open(path)
+            .map_err(|error| format!("failed to open {}: {error}", path.display()))?,
+    ));
+    decoder.set_transformations(
+        png::Transformations::ALPHA | png::Transformations::STRIP_16 | png::Transformations::EXPAND,
+    );
+    let mut reader = decoder
+        .read_info()
+        .map_err(|error| format!("failed to read PNG header {}: {error}", path.display()))?;
+    let img_width = reader.info().width;
+    let img_height = reader.info().height;
+    let (color_type, bit_depth) = reader.output_color_type();
+    if bit_depth != png::BitDepth::Eight {
+        return Err(format!("PNG {} is not 8-bit", path.display()));
+    }
+    let x = x.min(img_width);
+    let y = y.min(img_height);
+    let width = width.min(img_width.saturating_sub(x));
+    let height = height.min(img_height.saturating_sub(y));
+
+    let mut output = RgbaImage::new(width, height);
+    for source_y in 0..img_height {
+        let row = reader
+            .next_row()
+            .map_err(|error| format!("failed to read PNG row {}: {error}", path.display()))?
+            .ok_or_else(|| format!("PNG {} ended early", path.display()))?;
+        if source_y < y || source_y >= y.saturating_add(height) {
+            continue;
+        }
+        let out_y = source_y - y;
+        let samples = row.data();
+        for out_x in 0..width {
+            let rgba = png_row_pixel_region(samples, color_type, (x + out_x) as usize)?;
+            output.put_pixel(out_x, out_y, rgba);
+        }
+    }
+    Ok(output)
+}
+
+fn read_signature(mut file: &fs::File) -> Result<Vec<u8>, String> {
+    let mut buffer = [0u8; 8];
+    file.read_exact(&mut buffer)
+        .map_err(|error| format!("failed to read file signature: {error}"))?;
+    Ok(buffer.to_vec())
+}
+
+fn png_row_pixel_region(
+    samples: &[u8],
+    color_type: png::ColorType,
+    index: usize,
+) -> Result<Rgba<u8>, String> {
+    match color_type {
+        png::ColorType::Rgba => {
+            let offset = index
+                .checked_mul(4)
+                .ok_or_else(|| "PNG pixel index overflow".to_string())?;
+            if offset + 4 > samples.len() {
+                return Err("PNG row buffer exhausted".to_string());
+            }
+            Ok(Rgba([
+                samples[offset],
+                samples[offset + 1],
+                samples[offset + 2],
+                samples[offset + 3],
+            ]))
+        }
+        png::ColorType::Rgb => {
+            let offset = index
+                .checked_mul(3)
+                .ok_or_else(|| "PNG pixel index overflow".to_string())?;
+            if offset + 3 > samples.len() {
+                return Err("PNG row buffer exhausted".to_string());
+            }
+            Ok(Rgba([
+                samples[offset],
+                samples[offset + 1],
+                samples[offset + 2],
+                255,
+            ]))
+        }
+        png::ColorType::Grayscale => {
+            if index >= samples.len() {
+                return Err("PNG row buffer exhausted".to_string());
+            }
+            let value = samples[index];
+            Ok(Rgba([value, value, value, 255]))
+        }
+        png::ColorType::GrayscaleAlpha => {
+            let offset = index
+                .checked_mul(2)
+                .ok_or_else(|| "PNG pixel index overflow".to_string())?;
+            if offset + 2 > samples.len() {
+                return Err("PNG row buffer exhausted".to_string());
+            }
+            Ok(Rgba([
+                samples[offset],
+                samples[offset],
+                samples[offset],
+                samples[offset + 1],
+            ]))
+        }
+        png::ColorType::Indexed => {
+            unreachable!(
+                "palette PNG should have been expanded to RGBA by EXPAND; \
+                 the decoder reported Indexed but EXPAND+ALPHA normalization \
+                 must produce Rgba/Rgb/GrayscaleAlpha/Grayscale only"
+            );
+        }
     }
 }
 
@@ -307,5 +447,43 @@ mod tests {
         assert_eq!(decoded.metadata.mime_type, "image/png");
         assert_eq!(decoded.metadata.orientation, 1);
         assert!(decoded.metadata.captured_at_utc.is_some());
+    }
+
+    #[test]
+    fn decodes_indexed_palette_png_expanded_to_rgb() {
+        use png::{BitDepth, ColorType, Encoder};
+        use std::io::BufWriter;
+
+        let directory = tempdir().expect("tempdir");
+        let path = directory.path().join("palette.png");
+
+        // 4x2 palette PNG: palette=[black, red, green, blue], pixels=[0,1,2,3; 3,2,1,0]
+        let image_data: Vec<u8> = vec![0, 1, 2, 3, 3, 2, 1, 0];
+        let palette: Vec<u8> = vec![0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255];
+        {
+            let file = fs::File::create(&path).expect("create");
+            let mut encoder = Encoder::new(BufWriter::new(file), 4, 2);
+            encoder.set_color(ColorType::Indexed);
+            encoder.set_depth(BitDepth::Eight);
+            encoder.set_palette(palette);
+            let mut writer = encoder.write_header().expect("write header");
+            writer.write_image_data(&image_data).expect("write data");
+        }
+
+        let region = decode_image_region(&path, 0, 0, 4, 2).expect("decode");
+        assert_eq!(region.dimensions(), (4, 2));
+
+        // (0,0) = palette index 0 = black
+        let p = region.get_pixel(0, 0);
+        assert_eq!((p[0], p[1], p[2], p[3]), (0, 0, 0, 255));
+        // (1,0) = palette index 1 = red
+        let p = region.get_pixel(1, 0);
+        assert_eq!((p[0], p[1], p[2], p[3]), (255, 0, 0, 255));
+        // (2,0) = palette index 2 = green
+        let p = region.get_pixel(2, 0);
+        assert_eq!((p[0], p[1], p[2], p[3]), (0, 255, 0, 255));
+        // (3,0) = palette index 3 = blue
+        let p = region.get_pixel(3, 0);
+        assert_eq!((p[0], p[1], p[2], p[3]), (0, 0, 255, 255));
     }
 }

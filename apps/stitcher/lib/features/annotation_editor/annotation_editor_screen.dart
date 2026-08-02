@@ -5,6 +5,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:stitcher/l10n/app_localizations.dart';
 import 'package:stitcher_domain/stitcher_domain.dart';
 import 'package:stitcher_platform_api/stitcher_platform_api.dart';
 import 'package:stitcher_widgets/stitcher_widgets.dart';
@@ -69,7 +70,9 @@ class _AnnotationEditorScreenState
       await _finishAssetChanges(canvas.imageAssetPaths());
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Annotations saved to the project.')),
+        SnackBar(
+          content: Text(AppLocalizations.of(context).annotationSaveSuccess),
+        ),
       );
     } on StitchEngineException catch (error) {
       if (!mounted) return;
@@ -84,7 +87,9 @@ class _AnnotationEditorScreenState
     } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Annotations could not be saved.')),
+        SnackBar(
+          content: Text(AppLocalizations.of(context).annotationSaveFailed),
+        ),
       );
     } finally {
       if (!saved && !mounted) {
@@ -129,8 +134,10 @@ class _AnnotationEditorScreenState
     if (project == null || importer == null || _pickingImage) {
       if (importer == null && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Image overlays are unavailable on this platform.'),
+          SnackBar(
+            content: Text(
+              AppLocalizations.of(context).annotationImageOverlayUnavailable,
+            ),
           ),
         );
       }
@@ -175,7 +182,9 @@ class _AnnotationEditorScreenState
           SnackBar(
             content: Text(
               error.message.isEmpty
-                  ? 'The image overlay could not be copied into the project.'
+                  ? AppLocalizations.of(
+                      context,
+                    ).annotationImageOverlayCopyFailed
                   : error.message,
             ),
           ),
@@ -184,9 +193,9 @@ class _AnnotationEditorScreenState
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
+          SnackBar(
             content: Text(
-              'The selected image could not be added to this project.',
+              AppLocalizations.of(context).annotationImageOverlayAddFailed,
             ),
           ),
         );
@@ -240,6 +249,7 @@ class _AnnotationEditorScreenState
   @override
   Widget build(BuildContext context) {
     final engine = ref.watch(stitchEngineProvider);
+    final strings = AppLocalizations.of(context);
     final activeTool = ref.watch(annotationToolProvider);
     final activeColor = ref.watch(annotationColorProvider);
     final strokeWidth = ref.watch(annotationStrokeWidthProvider);
@@ -256,20 +266,20 @@ class _AnnotationEditorScreenState
     final propertiesText = selected?.text ?? _toolText[propertiesTool] ?? '';
 
     return AppScaffold(
-      title: 'Annotation editor',
+      title: strings.annotationEditorTitle,
       actions: [
         IconButton(
-          tooltip: 'Undo',
+          tooltip: strings.annotationUndo,
           onPressed: enabled ? () => _canvasKey.currentState?.undo() : null,
           icon: const Icon(Icons.undo),
         ),
         IconButton(
-          tooltip: 'Redo',
+          tooltip: strings.annotationRedo,
           onPressed: enabled ? () => _canvasKey.currentState?.redo() : null,
           icon: const Icon(Icons.redo),
         ),
         IconButton(
-          tooltip: 'Save annotations',
+          tooltip: strings.annotationSave,
           onPressed: enabled && !_saving ? () => _save(engine) : null,
           icon: _saving
               ? const SizedBox.square(
@@ -312,6 +322,9 @@ class _AnnotationEditorScreenState
                       _imageAssetPath
                 : null,
             pickingImage: _pickingImage,
+            onDelete: enabled && selected != null
+                ? () => _canvasKey.currentState?.removeSelected()
+                : null,
             onStrokeWidthChanged: (value) {
               if (selected != null) {
                 _canvasKey.currentState?.updateSelectedStrokeWidth(value);
@@ -414,6 +427,14 @@ class _AnnotationToolbar extends StatelessWidget {
   final ValueChanged<AnnotationTool> onToolSelected;
   final ValueChanged<Color> onColorSelected;
 
+  static const _annotationColors = [
+    (Colors.red, 'Red'),
+    (Colors.blue, 'Blue'),
+    (Colors.green, 'Green'),
+    (Colors.orange, 'Orange'),
+    (Colors.black, 'Black'),
+  ];
+
   const _AnnotationToolbar({
     required this.activeTool,
     required this.activeColor,
@@ -424,6 +445,7 @@ class _AnnotationToolbar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final strings = AppLocalizations.of(context);
     return Material(
       color: Theme.of(context).colorScheme.surfaceContainer,
       child: SingleChildScrollView(
@@ -441,16 +463,11 @@ class _AnnotationToolbar extends StatelessWidget {
             const SizedBox(width: 8),
             const SizedBox(height: 44, child: VerticalDivider()),
             const SizedBox(width: 8),
-            for (final option in const [
-              (Colors.red, 'Red'),
-              (Colors.blue, 'Blue'),
-              (Colors.green, 'Green'),
-              (Colors.orange, 'Orange'),
-              (Colors.black, 'Black'),
-            ])
+            for (final option in _annotationColors)
               _ColorButton(
                 color: option.$1,
                 label: option.$2,
+                semanticsLabel: strings.annotationColorButton(option.$2),
                 selected: activeColor == option.$1,
                 enabled: enabled,
                 onPressed: () => onColorSelected(option.$1),
@@ -477,11 +494,12 @@ class _ToolButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final label = _toolLabel(tool);
+    final strings = AppLocalizations.of(context);
+    final label = _toolLabel(tool, strings);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 2),
       child: Tooltip(
-        message: enabled ? label : '$label requires a loaded project',
+        message: enabled ? label : strings.annotationToolDisabled(label),
         child: Semantics(
           button: true,
           selected: selected,
@@ -532,6 +550,7 @@ class _ToolButton extends StatelessWidget {
 class _ColorButton extends StatelessWidget {
   final Color color;
   final String label;
+  final String semanticsLabel;
   final bool selected;
   final bool enabled;
   final VoidCallback onPressed;
@@ -539,6 +558,7 @@ class _ColorButton extends StatelessWidget {
   const _ColorButton({
     required this.color,
     required this.label,
+    required this.semanticsLabel,
     required this.selected,
     required this.enabled,
     required this.onPressed,
@@ -550,7 +570,7 @@ class _ColorButton extends StatelessWidget {
       button: true,
       selected: selected,
       enabled: enabled,
-      label: '$label annotation color',
+      label: semanticsLabel,
       child: Tooltip(
         message: label,
         child: InkWell(
@@ -679,11 +699,15 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
       if (!mounted) return;
       setState(() => _descriptor = descriptor);
 
-      final annotationsFuture = _readExistingAnnotations(project.projectPath);
+      if (descriptor.annotations != null) {
+        final annotations = _decodeAnnotations(descriptor.annotations!);
+        if (mounted) setState(() => _annotations = annotations);
+      }
       try {
         final preview = await widget.engine.requestPreviewPath(
           project.id,
           maxDimension: 4096,
+          includeAnnotations: false,
         );
         if (mounted) setState(() => _previewPath = preview);
       } on StitchEngineException catch (error) {
@@ -693,20 +717,22 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
       } catch (_) {
         if (mounted) {
           setState(
-            () => _previewError =
-                'The project preview could not be loaded. Annotation geometry remains editable.',
+            () => _previewError = AppLocalizations.of(
+              context,
+            ).annotationPreviewLoadFailed,
           );
         }
       }
-      final annotations = await annotationsFuture;
-      if (mounted) setState(() => _annotations = annotations);
     } on StitchEngineException catch (error) {
       if (mounted) setState(() => _error = error.message);
     } on EngineUnavailableException catch (error) {
       if (mounted) setState(() => _error = error.message);
     } catch (_) {
       if (mounted) {
-        setState(() => _error = 'The project preview could not be loaded.');
+        setState(
+          () =>
+              _error = AppLocalizations.of(context).annotationPreviewLoadError,
+        );
       }
     }
   }
@@ -743,6 +769,21 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
 
   void updateSelectedFillColor(Color? value) =>
       _editSelected((annotation) => annotation.fillColor = value);
+
+  void removeSelected() {
+    final selectedId = _selectedId;
+    if (selectedId == null) return;
+    final selected = _findById(selectedId);
+    if (selected == null) return;
+    final before = _cloneList(_annotations);
+    setState(() {
+      _annotations = _annotations.where((a) => a.id != selectedId).toList();
+      _undoStack = [..._undoStack, before];
+      _redoStack = [];
+      _selectedId = null;
+    });
+    widget.onSelectionChanged(null);
+  }
 
   void _editSelected(void Function(_EditorAnnotation annotation) edit) {
     final selectedId = _selectedId;
@@ -940,29 +981,18 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
   String _snapshotJson(List<_EditorAnnotation> source) =>
       jsonEncode([for (final annotation in source) annotation.toJson()]);
 
-  Future<List<_EditorAnnotation>> _readExistingAnnotations(
-    String projectPath,
-  ) async {
-    try {
-      final file = File('$projectPath/project.json');
-      if (!await file.exists()) return [];
-      final decoded = jsonDecode(await file.readAsString());
-      final raw = decoded is Map ? decoded['annotations'] : null;
-      if (raw is! List) return [];
-      return [
-        for (final value in raw)
-          if (value is Map)
-            if (_EditorAnnotation.fromJson(value)
-                case final _EditorAnnotation annotation)
-              annotation,
-      ];
-    } catch (_) {
-      return [];
-    }
+  List<_EditorAnnotation> _decodeAnnotations(List<Map<String, dynamic>> raw) {
+    return [
+      for (final value in raw)
+        if (_EditorAnnotation.fromJson(value)
+            case final _EditorAnnotation annotation)
+          annotation,
+    ];
   }
 
   @override
   Widget build(BuildContext context) {
+    final strings = AppLocalizations.of(context);
     if (!_ready) {
       return ColoredBox(
         color: Theme.of(context).colorScheme.surfaceContainerLowest,
@@ -970,15 +1000,15 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
           child: _error == null
               ? StatusBanner(
                   title: widget.project == null
-                      ? 'Create a project before annotating'
-                      : 'Annotation canvas unavailable',
+                      ? strings.annotationCanvasCreateFirst
+                      : strings.annotationCanvasUnavailable,
                   message: widget.project == null
-                      ? 'Review and create the project before editing bounded annotation geometry.'
+                      ? strings.annotationCanvasCreateFirstHint
                       : widget.engine.availabilityMessage,
                   icon: Icons.edit_off_outlined,
                 )
               : StatusBanner(
-                  title: 'Annotation canvas unavailable',
+                  title: strings.annotationCanvasUnavailable,
                   message: _error!,
                   icon: Icons.error_outline,
                   isError: true,
@@ -1025,10 +1055,12 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
                         File(previewPath),
                         fit: BoxFit.fill,
                         errorBuilder: (context, error, stackTrace) =>
-                            const ColoredBox(
+                            ColoredBox(
                               color: Colors.black12,
                               child: Center(
-                                child: Text('Preview image unavailable'),
+                                child: Text(
+                                  strings.annotationPreviewUnavailable,
+                                ),
                               ),
                             ),
                       )
@@ -1092,6 +1124,16 @@ class _AnnotationProperties extends StatelessWidget {
   final ValueChanged<Color> onFillColorChanged;
   final ValueChanged<String> onTextChanged;
   final Future<void> Function() onChooseImage;
+  final VoidCallback? onDelete;
+
+  static const _fillColors = [
+    (Colors.red, 'Red'),
+    (Colors.blue, 'Blue'),
+    (Colors.green, 'Green'),
+    (Colors.orange, 'Orange'),
+    (Colors.black, 'Black'),
+    (Colors.white, 'White'),
+  ];
 
   const _AnnotationProperties({
     required this.activeTool,
@@ -1113,16 +1155,40 @@ class _AnnotationProperties extends StatelessWidget {
     required this.onFillColorChanged,
     required this.onTextChanged,
     required this.onChooseImage,
+    this.onDelete,
   });
 
   @override
   Widget build(BuildContext context) {
+    final strings = AppLocalizations.of(context);
+    final toolLabel = _toolLabel(activeTool, strings);
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        Text('Properties', style: Theme.of(context).textTheme.titleMedium),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                strings.annotationPropertiesTitle,
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            ),
+            if (isSelection && onDelete != null)
+              IconButton(
+                key: const Key('annotation-delete'),
+                tooltip: strings.seamEditorDeleteMask,
+                onPressed: enabled ? onDelete : null,
+                icon: const Icon(Icons.delete_outline),
+                color: Theme.of(context).colorScheme.error,
+              ),
+          ],
+        ),
         const SizedBox(height: 12),
-        Text('${isSelection ? 'Selected' : 'Tool'}: ${_toolLabel(activeTool)}'),
+        Text(
+          isSelection
+              ? strings.annotationPropertiesSelected(toolLabel)
+              : strings.annotationPropertiesTool(toolLabel),
+        ),
         if (_supportsText(activeTool)) ...[
           const SizedBox(height: 16),
           TextFormField(
@@ -1136,13 +1202,13 @@ class _AnnotationProperties extends StatelessWidget {
             maxLines: activeTool == AnnotationTool.watermark ? 2 : 4,
             decoration: InputDecoration(
               labelText: activeTool == AnnotationTool.watermark
-                  ? 'Watermark text'
-                  : 'Text content',
-              hintText: 'Enter the words to render',
+                  ? strings.annotationWatermarkTextLabel
+                  : strings.annotationTextContentLabel,
+              hintText: strings.annotationTextHint,
             ),
             onChanged: onTextChanged,
           ),
-          Text('Font size: ${fontSize.round()} px'),
+          Text(strings.annotationFontSizeLabel(fontSize.round())),
           Slider(
             key: const Key('annotation-font-size'),
             value: fontSize.clamp(8, 144).toDouble(),
@@ -1157,8 +1223,8 @@ class _AnnotationProperties extends StatelessWidget {
           const SizedBox(height: 16),
           Text(
             imageAssetPath == null
-                ? 'No overlay image selected.'
-                : 'Project asset: $imageAssetPath',
+                ? strings.annotationNoOverlayImage
+                : strings.annotationProjectAsset(imageAssetPath!),
             key: const Key('annotation-image-asset-path'),
           ),
           const SizedBox(height: 8),
@@ -1172,7 +1238,9 @@ class _AnnotationProperties extends StatelessWidget {
                   )
                 : const Icon(Icons.add_photo_alternate_outlined),
             label: Text(
-              imageAssetPath == null ? 'Choose image' : 'Replace image',
+              imageAssetPath == null
+                  ? strings.annotationChooseImage
+                  : strings.annotationReplaceImage,
             ),
           ),
         ],
@@ -1181,25 +1249,19 @@ class _AnnotationProperties extends StatelessWidget {
           SwitchListTile(
             key: const Key('annotation-fill-enabled'),
             contentPadding: EdgeInsets.zero,
-            title: const Text('Fill shape'),
-            subtitle: const Text('Uses the selected fill color.'),
+            title: Text(strings.annotationFillShape),
+            subtitle: Text(strings.annotationFillShapeDescription),
             value: fillEnabled,
             onChanged: enabled ? onFillEnabledChanged : null,
           ),
           Wrap(
             spacing: 4,
             children: [
-              for (final option in const [
-                (Colors.red, 'Red'),
-                (Colors.blue, 'Blue'),
-                (Colors.green, 'Green'),
-                (Colors.orange, 'Orange'),
-                (Colors.black, 'Black'),
-                (Colors.white, 'White'),
-              ])
+              for (final option in _fillColors)
                 _ColorButton(
                   color: option.$1,
-                  label: '${option.$2} fill',
+                  label: option.$2,
+                  semanticsLabel: strings.annotationFillColorLabel(option.$2),
                   selected: fillEnabled && fillColor == option.$1,
                   enabled: enabled,
                   onPressed: () => onFillColorChanged(option.$1),
@@ -1209,7 +1271,7 @@ class _AnnotationProperties extends StatelessWidget {
         ],
         if (_supportsStroke(activeTool)) ...[
           const SizedBox(height: 8),
-          Text('Stroke width: ${strokeWidth.round()} px'),
+          Text(strings.annotationStrokeWidthLabel(strokeWidth.round())),
           Slider(
             key: const Key('annotation-stroke-width'),
             value: strokeWidth.clamp(1, 64).toDouble(),
@@ -1221,7 +1283,7 @@ class _AnnotationProperties extends StatelessWidget {
           ),
         ],
         const SizedBox(height: 8),
-        Text('Opacity: ${(opacity * 100).round()}%'),
+        Text(strings.annotationOpacityLabel((opacity * 100).round())),
         Slider(
           key: const Key('annotation-opacity'),
           value: opacity.clamp(0.05, 1).toDouble(),
@@ -1233,13 +1295,11 @@ class _AnnotationProperties extends StatelessWidget {
         ),
         Text(
           enabled
-              ? 'Drag on the bounded preview to create. Select an annotation to drag it or pull its corner handle to resize.'
-              : 'Load a created project to edit annotation geometry.',
+              ? strings.annotationDragCreateHint
+              : strings.annotationLoadProjectHint,
         ),
         const SizedBox(height: 8),
-        const Text(
-          'Geometry is stored in document pixels and rendered authoritatively by Rust.',
-        ),
+        Text(strings.annotationGeometryHelp),
       ],
     );
   }
@@ -1256,13 +1316,14 @@ class _CompactAnnotationProperties extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final strings = AppLocalizations.of(context);
     return Material(
       color: Theme.of(context).colorScheme.surfaceContainerLow,
       child: ExpansionTile(
         key: const Key('annotation-properties-toggle'),
         enabled: enabled,
         leading: const Icon(Icons.tune),
-        title: const Text('Annotation properties'),
+        title: Text(strings.annotationPropertiesToggle),
         children: [SizedBox(height: 320, child: child)],
       ),
     );
@@ -1342,9 +1403,9 @@ class _AnnotationPainter extends CustomPainter {
       case AnnotationTool.highlight:
         canvas.drawRect(rect, fill);
       case AnnotationTool.blur:
+        _paintBlurOverlay(canvas, rect, color);
       case AnnotationTool.pixelate:
-        canvas.drawRect(rect, fill);
-        canvas.drawRect(rect, stroke);
+        _paintPixelateOverlay(canvas, rect, color);
       case AnnotationTool.solidRedaction:
         canvas.drawRect(
           rect,
@@ -1357,7 +1418,7 @@ class _AnnotationPainter extends CustomPainter {
         canvas.drawRect(rect, stroke);
         _paintText(canvas, annotation.copy(text: 'Image overlay'), color);
       case AnnotationTool.watermark:
-        _paintText(canvas, annotation, color);
+        _paintWatermark(canvas, annotation, color);
       case AnnotationTool.none:
         break;
     }
@@ -1368,11 +1429,56 @@ class _AnnotationPainter extends CustomPainter {
     final painter = TextPainter(
       text: TextSpan(
         text: annotation.text,
-        style: TextStyle(color: color, fontSize: annotation.fontSize),
+        style: TextStyle(
+          color: color,
+          fontSize: annotation.fontSize,
+          fontFamily: 'NotoSans',
+        ),
       ),
       textDirection: TextDirection.ltr,
     )..layout(maxWidth: annotation.geometry.width.max(1));
     painter.paint(canvas, annotation.geometry.topLeft);
+  }
+
+  void _paintWatermark(
+    Canvas canvas,
+    _EditorAnnotation annotation,
+    Color color,
+  ) {
+    if (annotation.text.isEmpty) return;
+    final opacityColor = color.withAlpha(
+      (annotation.opacity.clamp(0, 1) * 0.65 * 255).round(),
+    );
+    final fontSize = math.max(annotation.fontSize, 1.0);
+    final painter = TextPainter(
+      text: TextSpan(
+        text: annotation.text,
+        style: TextStyle(
+          color: opacityColor,
+          fontSize: fontSize,
+          fontFamily: 'NotoSans',
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout(maxWidth: math.max(annotation.geometry.width, 1.0));
+    final horizontalStep =
+        (fontSize *
+                (math.max(annotation.text.characters.length, 1) * 0.7 + 2.0))
+            .clamp(1, double.infinity);
+    final verticalStep = (fontSize * 3.0).clamp(1, double.infinity);
+    final rect = annotation.geometry;
+    var row = 0;
+    var y = rect.top;
+    while (y < rect.bottom) {
+      final x = rect.left - (row.isEven ? 0.0 : horizontalStep / 2.0);
+      var tileX = x;
+      while (tileX < rect.right) {
+        painter.paint(canvas, Offset(tileX, y));
+        tileX += horizontalStep;
+      }
+      y += verticalStep;
+      row += 1;
+    }
   }
 
   void _paintArrowHead(Canvas canvas, List<Offset> points, Paint paint) {
@@ -1413,6 +1519,63 @@ class _AnnotationPainter extends CustomPainter {
     canvas.drawCircle(annotation.geometry.bottomRight, 7, handleBorder);
   }
 
+  void _paintBlurOverlay(Canvas canvas, Rect rect, Color annotationColor) {
+    final overlay = Paint()
+      ..color = const Color(0x440088FF)
+      ..style = PaintingStyle.fill;
+    canvas.drawRect(rect, overlay);
+    final border = Paint()
+      ..color = Colors.blueAccent.withValues(alpha: 0.7)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2;
+    final dashed = Path()..addRect(rect);
+    canvas.drawPath(_dashPath(dashed, 6, 4), border);
+  }
+
+  void _paintPixelateOverlay(Canvas canvas, Rect rect, Color annotationColor) {
+    const blockSize = 8.0;
+    final blockPaint = Paint()..style = PaintingStyle.fill;
+    final rng = math.Random(42);
+    var x = rect.left;
+    while (x < rect.right) {
+      var y = rect.top;
+      final clampedW = (rect.right - x).clamp(0.0, blockSize).toDouble();
+      while (y < rect.bottom) {
+        final clampedH = (rect.bottom - y).clamp(0.0, blockSize).toDouble();
+        final shade = 128 + rng.nextInt(96);
+        blockPaint.color = Color.fromARGB(180, shade ~/ 3, shade ~/ 2, shade);
+        canvas.drawRect(Rect.fromLTWH(x, y, clampedW, clampedH), blockPaint);
+        y += blockSize;
+      }
+      x += blockSize;
+    }
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..color = Colors.grey.withValues(alpha: 0.4)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.5,
+    );
+  }
+
+  Path _dashPath(Path source, double dash, double gap) {
+    final result = Path();
+    for (final metric in source.computeMetrics()) {
+      var distance = 0.0;
+      var draw = true;
+      while (distance < metric.length) {
+        final length = draw ? dash : gap;
+        final end = (distance + length).clamp(0.0, metric.length).toDouble();
+        if (draw) {
+          result.addPath(metric.extractPath(distance, end), Offset.zero);
+        }
+        distance = end;
+        draw = !draw;
+      }
+    }
+    return result;
+  }
+
   @override
   bool shouldRepaint(covariant _AnnotationPainter oldDelegate) => true;
 }
@@ -1430,6 +1593,7 @@ class _EditorAnnotation {
   String text;
   int zOrder;
   bool visible;
+  double rotation;
 
   _EditorAnnotation({
     required this.id,
@@ -1444,6 +1608,7 @@ class _EditorAnnotation {
     required this.zOrder,
     this.opacity = 1,
     this.visible = true,
+    this.rotation = 0,
   });
 
   _EditorAnnotation copy({String? text}) => _EditorAnnotation(
@@ -1459,6 +1624,7 @@ class _EditorAnnotation {
     text: text ?? this.text,
     zOrder: zOrder,
     visible: visible,
+    rotation: rotation,
   );
 
   static _EditorAnnotation? fromJson(Map<dynamic, dynamic> raw) {
@@ -1502,6 +1668,7 @@ class _EditorAnnotation {
       text: raw['text'] is String ? raw['text'] as String : '',
       zOrder: raw['zOrder'] is num ? (raw['zOrder'] as num).toInt() : 0,
       visible: raw['visible'] is bool ? raw['visible'] as bool : true,
+      rotation: _number(geometry['rotation']) ?? 0,
     );
   }
 
@@ -1518,7 +1685,7 @@ class _EditorAnnotation {
           : [
               for (final point in points!) [point.dx, point.dy],
             ],
-      'rotation': 0,
+      'rotation': rotation,
     },
     'style': {
       'color': _colorHex(color),
@@ -1737,7 +1904,7 @@ String _colorHex(Color color) {
       '${blue.toRadixString(16).padLeft(2, '0')}';
 }
 
-String _annotationType(AnnotationTool tool) => switch (tool) {
+String? _annotationType(AnnotationTool tool) => switch (tool) {
   AnnotationTool.text => 'text',
   AnnotationTool.line => 'line',
   AnnotationTool.arrow => 'arrow',
@@ -1750,24 +1917,25 @@ String _annotationType(AnnotationTool tool) => switch (tool) {
   AnnotationTool.solidRedaction => 'solidRedaction',
   AnnotationTool.imageOverlay => 'imageOverlay',
   AnnotationTool.watermark => 'watermark',
-  AnnotationTool.none => 'rectangle',
+  AnnotationTool.none => null,
 };
 
-String _toolLabel(AnnotationTool tool) => switch (tool) {
-  AnnotationTool.none => 'Select',
-  AnnotationTool.text => 'Text',
-  AnnotationTool.line => 'Line',
-  AnnotationTool.arrow => 'Arrow',
-  AnnotationTool.rectangle => 'Rectangle',
-  AnnotationTool.ellipse => 'Ellipse',
-  AnnotationTool.freehand => 'Freehand',
-  AnnotationTool.highlight => 'Highlight',
-  AnnotationTool.blur => 'Blur',
-  AnnotationTool.pixelate => 'Pixelate',
-  AnnotationTool.solidRedaction => 'Redact',
-  AnnotationTool.imageOverlay => 'Image',
-  AnnotationTool.watermark => 'Watermark',
-};
+String _toolLabel(AnnotationTool tool, AppLocalizations strings) =>
+    switch (tool) {
+      AnnotationTool.none => strings.annotationToolSelect,
+      AnnotationTool.text => strings.annotationToolText,
+      AnnotationTool.line => strings.annotationToolLine,
+      AnnotationTool.arrow => strings.annotationToolArrow,
+      AnnotationTool.rectangle => strings.annotationToolRectangle,
+      AnnotationTool.ellipse => strings.annotationToolEllipse,
+      AnnotationTool.freehand => strings.annotationToolFreehand,
+      AnnotationTool.highlight => strings.annotationToolHighlight,
+      AnnotationTool.blur => strings.annotationToolBlur,
+      AnnotationTool.pixelate => strings.annotationToolPixelate,
+      AnnotationTool.solidRedaction => strings.annotationToolRedact,
+      AnnotationTool.imageOverlay => strings.annotationToolImageOverlay,
+      AnnotationTool.watermark => strings.annotationToolWatermark,
+    };
 
 IconData _toolIcon(AnnotationTool tool) => switch (tool) {
   AnnotationTool.none => Icons.near_me_outlined,

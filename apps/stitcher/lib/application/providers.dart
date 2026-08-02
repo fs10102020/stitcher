@@ -132,7 +132,7 @@ final memoryBudgetMiBProvider = Provider<int>(
 /// cancellation stay in one Riverpod-owned state machine so a route change
 /// cannot leave a second, stale progress model behind.
 final processingOperationProvider =
-    StateNotifierProvider.autoDispose<
+    StateNotifierProvider<
       ProcessingOperationController,
       OperationStatus
     >((ref) => ProcessingOperationController());
@@ -477,6 +477,7 @@ class UnavailableStitchEngineGateway implements StitchEngineGateway {
   Future<String> requestPreviewPath(
     String projectId, {
     int maxDimension = 4096,
+    bool includeAnnotations = true,
   }) {
     throw EngineUnavailableException(_availabilityMessage);
   }
@@ -492,13 +493,6 @@ class UnavailableStitchEngineGateway implements StitchEngineGateway {
       Future<ProjectDescriptor>.error(
         EngineUnavailableException(_availabilityMessage),
       );
-
-  @override
-  Future<String> requestSeamPreview(
-    String projectId,
-    String seamId,
-    PreviewViewport viewport,
-  ) => Future<String>.error(EngineUnavailableException(_availabilityMessage));
 
   @override
   Future<SeamPreviewDescriptor> requestSelectedSeamPreview(
@@ -545,8 +539,23 @@ class UnavailableStitchEngineGateway implements StitchEngineGateway {
       Future<ProjectDescriptor>.error(EngineUnavailableException(_availabilityMessage));
 
   @override
-  Future<String> updateAnnotations(String projectId, String annotationsJson) =>
-      Future<String>.error(EngineUnavailableException(_availabilityMessage));
+  Future<ProjectDescriptor> deleteMasksAt(
+    String projectId,
+    String seamId,
+    List<int> maskIndices,
+  ) => Future<ProjectDescriptor>.error(EngineUnavailableException(_availabilityMessage));
+
+  @override
+  Future<ProjectDescriptor> clearMasks(String projectId, String seamId) =>
+      Future<ProjectDescriptor>.error(EngineUnavailableException(_availabilityMessage));
+
+  @override
+  Future<ProjectDescriptor> updateAnnotations(
+    String projectId,
+    String annotationsJson,
+  ) => Future<ProjectDescriptor>.error(
+    EngineUnavailableException(_availabilityMessage),
+  );
 
   @override
   Future<void> setCompositionMode(String projectId, CompositionMode mode) =>
@@ -557,6 +566,15 @@ class UnavailableStitchEngineGateway implements StitchEngineGateway {
     String projectId,
     FloatingControlMode mode,
   ) => Future<void>.error(EngineUnavailableException(_availabilityMessage));
+
+  @override
+  Future<ProjectDescriptor> setExportSettings(
+    String projectId,
+    ExportFormat format,
+    ExportOptions options,
+  ) => Future<ProjectDescriptor>.error(
+    EngineUnavailableException(_availabilityMessage),
+  );
 
   @override
   Future<FolderWatchHandle> startFolderWatch(List<String> paths) =>

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:stitcher/l10n/app_localizations.dart';
+import 'package:stitcher_domain/stitcher_domain.dart';
 import 'package:stitcher_platform_api/stitcher_platform_api.dart';
 import 'package:stitcher_widgets/stitcher_widgets.dart';
 
@@ -48,7 +49,11 @@ class SettingsScreen extends ConsumerWidget {
             const SizedBox(height: 12),
             StatusBanner(
               title: strings.settingsPersistenceProblemTitle,
-              message: _settingsError(strings, message),
+              message: _settingsError(
+                strings,
+                _toWatchedFolderErrorCode(message),
+                message,
+              ),
               icon: Icons.error_outline,
               isError: true,
             ),
@@ -57,7 +62,11 @@ class SettingsScreen extends ConsumerWidget {
             const SizedBox(height: 12),
             StatusBanner(
               title: strings.settingsProblemTitle,
-              message: _settingsError(strings, message),
+              message: _settingsError(
+                strings,
+                _toWatchedFolderErrorCode(message),
+                message,
+              ),
               icon: Icons.error_outline,
               isError: true,
             ),
@@ -216,18 +225,37 @@ class _SectionHeader extends StatelessWidget {
   }
 }
 
+WatchedFolderErrorCode _toWatchedFolderErrorCode(String message) {
+  return switch (message) {
+    'Saved watched folders could not be restored.' =>
+      WatchedFolderErrorCode.restoreFailed,
+    'The selected folder could not be watched.' =>
+      WatchedFolderErrorCode.folderSelectionFailed,
+    'The watched-folder list could not be updated.' =>
+      WatchedFolderErrorCode.listUpdateFailed,
+    'The watched-folder list could not be saved and the watcher '
+        'could not be restored.' =>
+      WatchedFolderErrorCode.listRollbackFailed,
+    'A settings change could not be saved.' =>
+      WatchedFolderErrorCode.saveFailed,
+    'A watched folder became unavailable.' =>
+      WatchedFolderErrorCode.watchUnavailable,
+    _ => WatchedFolderErrorCode.unknown,
+  };
+}
+
 String _settingsError(
   AppLocalizations strings,
-  String message,
-) => switch (message) {
-  'Saved watched folders could not be restored.' =>
-    strings.settingsRestoreFailed,
-  'The selected folder could not be watched.' =>
+  WatchedFolderErrorCode code,
+  String fallback,
+) => switch (code) {
+  WatchedFolderErrorCode.restoreFailed => strings.settingsRestoreFailed,
+  WatchedFolderErrorCode.folderSelectionFailed =>
     strings.settingsFolderSelectionFailed,
-  'The watched-folder list could not be updated.' =>
+  WatchedFolderErrorCode.listUpdateFailed ||
+  WatchedFolderErrorCode.listRollbackFailed =>
     strings.settingsFolderListUpdateFailed,
-  'The watched-folder list could not be saved and the watcher could not be restored.' =>
-    strings.settingsFolderListUpdateFailed,
-  'A settings change could not be saved.' => strings.settingsSaveFailed,
-  _ => message,
+  WatchedFolderErrorCode.saveFailed => strings.settingsSaveFailed,
+  WatchedFolderErrorCode.watchUnavailable => fallback,
+  WatchedFolderErrorCode.unknown => fallback,
 };

@@ -223,6 +223,7 @@ class AppIndexRepository {
 
   Future<void> writeSetting(String key, Object? value) async {
     await ensureReady();
+    _assertScalarSetting(value);
     final database = _database;
     if (database == null) {
       _memorySettings[key] = value;
@@ -308,6 +309,22 @@ class AppIndexRepository {
         sourceCount: row.sourceCount,
       ),
       processingState: processingState ?? ProjectProcessingState.idle,
+    );
+  }
+
+  static void _assertScalarSetting(Object? value) {
+    if (value == null ||
+        value is bool ||
+        value is int ||
+        value is double ||
+        value is num ||
+        value is String) {
+      return;
+    }
+    throw ArgumentError.value(
+      value,
+      'setting value',
+      'Drift settings store only scalar values (null, bool, num, or String).',
     );
   }
 }

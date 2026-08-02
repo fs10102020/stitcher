@@ -435,7 +435,6 @@ pub struct ProjectDocument {
     pub annotations: Vec<Annotation>,
     pub export_settings: ExportSettings,
     pub crop: Option<CropRect>,
-    pub device_frame: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -460,7 +459,6 @@ impl ProjectDocument {
             annotations: Vec::new(),
             export_settings: ExportSettings::default(),
             crop: None,
-            device_frame: None,
         }
     }
 

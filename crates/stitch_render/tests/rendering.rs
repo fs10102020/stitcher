@@ -67,7 +67,6 @@ fn document(sources: Vec<SourceAsset>, stitches: Vec<Stitch>) -> ProjectDocument
         annotations: Vec::new(),
         export_settings: ExportSettings::default(),
         crop: None,
-        device_frame: None,
     }
 }
 
@@ -750,59 +749,6 @@ fn max_dimension_resamples_export_to_exact_aspect_ratio() {
     );
 
     assert_eq!((output.width(), output.height()), (50, 25));
-}
-
-#[test]
-fn text_renders_and_unsupported_device_frame_still_fails_closed() {
-    let directory = tempfile::tempdir().expect("temporary directory");
-    let source = write_source(
-        directory.path(),
-        "white.png",
-        &RgbaImage::from_pixel(8, 8, Rgba([255, 255, 255, 255])),
-        "white",
-    );
-    let mut document = document(vec![source], Vec::new());
-    document.annotations.push(Annotation {
-        id: Uuid::new_v4(),
-        annotation_type: AnnotationType::Text,
-        geometry: AnnotationGeometry::default(),
-        style: AnnotationStyle {
-            color: "#000000".into(),
-            stroke_width: 1.0,
-            fill_color: None,
-            font_size: Some(12.0),
-            opacity: 1.0,
-        },
-        text: Some("hello".into()),
-        z_order: 0,
-        visible: true,
-    });
-    let text_destination = directory.path().join("text.png");
-    render_to_file(
-        directory.path(),
-        &document,
-        &text_destination,
-        &CompositeOptions::default(),
-    )
-    .expect("bundled-font text should render");
-    let text_output = image::open(&text_destination)
-        .expect("text output should decode")
-        .into_rgba8();
-    document.annotations.clear();
-    document.device_frame = Some("phone".into());
-    let frame_destination = directory.path().join("frame.png");
-    let frame_error = render_to_file(
-        directory.path(),
-        &document,
-        &frame_destination,
-        &CompositeOptions::default(),
-    )
-    .expect_err("device frame should not be silently omitted");
-
-    assert!(text_output
-        .pixels()
-        .any(|pixel| pixel.0 != [255, 255, 255, 255]));
-    assert!(frame_error.contains("asset resolver") && !frame_destination.exists());
 }
 
 #[test]

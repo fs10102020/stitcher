@@ -1,34 +1,26 @@
 # Fixtures
 
-Test fixture directory for screenshot stitching verification.
+Six deterministic fixture categories used by `stitch-cli benchmark fixtures/`.
+
+Each category contains:
+- `manifest.json` — expected grouping order, alignment statuses, offsets, seam hashes
+- `expected/stitched.png` — the expected output image
+- 3 synthetic PNG screenshots
 
 ## Categories
 
-| Directory | Description |
-|-----------|-------------|
-| `ordinary-scrolls/` | Standard scrolling screenshots with typical overlap |
-| `floating-controls/` | Screenshots with floating UI elements (X post button, PiP) |
-| `liquid-glass/` | Translucent and refractive control backgrounds |
-| `repeated-content/` | Screenshots with repeating patterns (tables, lists) |
-| `patterned-backgrounds/` | Custom chat backgrounds, gradients |
-| `expected/` | Expected stitched output for comparison |
-
-## Format
-
-Each fixture category directory contains:
-- Screenshot PNG files numbered in order (e.g., `01.png`, `02.png`, `03.png`)
-- A `manifest.json` describing expected alignment results
-- `expectedSeamHashes` in each manifest records one SHA-256 digest for every
-  adjacent automatic seam. The digest uses the versioned `stitch-seam-v1`+
-  NUL domain tag, a little-endian point count, and little-endian IEEE-754
-  coordinate bit patterns (with signed zero normalized). `fixture-gen --check`
-  and `benchmark` both recompute these hashes and fail on drift.
-- The `expected/` directory contains golden output files for format `{category}.png`
+| Category | Description |
+|----------|-------------|
+| ordinary-scrolls/light | Standard scrolling with light interface |
+| ordinary-scrolls/dark | Standard scrolling with dark interface |
+| floating-controls | X floating post button and PiP indicator |
+| liquid-glass | Translucent and refractive UI controls |
+| repeated-content | Repeated table rows (expected reviewRecommended) |
+| patterned-backgrounds | Custom chat backgrounds, out-of-order, mixed resolution |
 
 ## Usage
 
-```bash
-stitch-cli stitch fixtures/ordinary-scrolls/ --output result.png
-stitch-cli compare result.png fixtures/expected/ordinary-scrolls.png
-stitch-cli benchmark fixtures/
-```
+    stitch-cli benchmark fixtures/
+    stitch-cli benchmark fixtures/ --json
+    stitch-cli benchmark fixtures/ --baseline save
+    stitch-cli benchmark fixtures/ --baseline compare --baseline-tolerance 0.02

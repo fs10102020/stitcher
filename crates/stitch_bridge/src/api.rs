@@ -21,7 +21,8 @@ use crate::operation::{
 
 const MAX_PREVIEW_DIMENSION: u32 = 4096;
 const MAX_SEAM_PREVIEW_DIMENSION: u32 = 4096;
-const MAX_VIDEO_FRAME_CANDIDATES: usize = 240;
+/// Unified limit across Android (MediaCodec) and desktop (FFmpeg) import paths.
+const MAX_VIDEO_FRAME_CANDIDATES: usize = 120;
 const VIDEO_ANALYSIS_MAX_DIMENSION: u32 = 512;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -280,14 +281,14 @@ pub struct JoinDescriptor {
     pub manual_offset_x: i32,
     pub manual_offset_y: i32,
     pub floating_masks: Vec<BridgeMaskRegion>,
+    pub seam_origin: String,
 }
 
 /// Bounded, presentation-safe metadata for one ordered project source.
 ///
 /// The full-resolution source path deliberately stays inside the Rust project
-/// document. Flutter receives only the stable ID, dimensions, and the
-/// engine-generated thumbnail path it needs to render and reorder the source
-/// rail.
+/// document. Flutter receives the stable ID, dimensions, thumbnail, and opaque
+/// source provenance needed for capability-gated platform actions.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceDescriptor {
@@ -295,6 +296,8 @@ pub struct SourceDescriptor {
     pub thumbnail_path: String,
     pub width: u32,
     pub height: u32,
+    pub original_reference: Option<String>,
+    pub source_platform: String,
 }
 
 impl From<BridgeCompositionMode> for CompositionMode {
@@ -324,6 +327,18 @@ pub struct ProjectDescriptor {
     pub crop: Option<BridgeCropRect>,
     pub sources: Vec<SourceDescriptor>,
     pub joins: Vec<JoinDescriptor>,
+    pub annotations_json: String,
+    pub export_settings: Option<BridgeExportSettingsDescriptor>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BridgeExportSettingsDescriptor {
+    pub format: BridgeExportFormat,
+    pub quality: Option<u8>,
+    pub include_borders: bool,
+    pub max_dimension: Option<u32>,
+    pub slice_height: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -860,19 +875,25 @@ pub fn group_assets(assets: Vec<GroupingAssetInput>) -> Result<OperationHandle, 
         reporter.check_cancelled()?;
         let mut sources = Vec::with_capacity(assets.len());
         let mut image_paths = Vec::with_capacity(assets.len());
-        let asset_ids: Vec<String> = assets.iter().map(|asset| asset.source_id.clone()).collect();
+        let mut asset_ids: Vec<String> = Vec::with_capacity(assets.len());
         for (index, (asset, captured_at_utc)) in assets.into_iter().zip(captured_at_utc).enumerate()
         {
             reporter.check_cancelled()?;
             let path = PathBuf::from(&asset.local_path);
-            let (width, height) = image::image_dimensions(&path).map_err(|error| {
-                BridgeError::recoverable(
-                    "groupingSourceUnreadable",
-                    "a recent screenshot could not be inspected",
-                )
-                .with_details(error.to_string())
-            })?;
+            let (width, height) = match image::image_dimensions(&path) {
+                Ok(dims) => dims,
+                Err(_) => {
+                    reporter.emit(
+                        BridgeOperationState::InProgress,
+                        0.05 + 0.10 * (index + 1) as f64 / asset_ids.len().max(1) as f64,
+                        format!("skipped unreadable screenshot {}", index + 1),
+                        None,
+                    );
+                    continue;
+                }
+            };
             let mime_type = grouping_mime_type(&path)?;
+            asset_ids.push(asset.source_id.clone());
             sources.push(stitch_core::types::SourceAsset {
                 id: Uuid::new_v4(),
                 content_hash: format!("grouping:{}", asset.source_id),
@@ -1098,6 +1119,7 @@ pub fn analyze_project(
 pub fn request_preview(
     project_dir: String,
     max_dimension: u32,
+    include_annotations: Option<bool>,
 ) -> Result<PreviewDescriptor, BridgeError> {
     let max_dimension = max_dimension.clamp(1, MAX_PREVIEW_DIMENSION);
     let project_dir = PathBuf::from(project_dir);
@@ -1105,8 +1127,12 @@ pub fn request_preview(
     let _project_read = project_access
         .read()
         .map_err(|_| crate::project_access::read_failed())?;
-    let (path, width, height) = stitch_render::preview::render_preview(&project_dir, max_dimension)
-        .map_err(|error| BridgeError::new("previewRenderFailed", error))?;
+    let (path, width, height) = stitch_render::preview::render_preview_with_options(
+        &project_dir,
+        max_dimension,
+        include_annotations.unwrap_or(true),
+    )
+    .map_err(|error| BridgeError::new("previewRenderFailed", error))?;
     Ok(PreviewDescriptor {
         path: path.to_string_lossy().into_owned(),
         width,
@@ -1252,23 +1278,6 @@ pub fn request_selected_seam_preview(
             .map(Into::into)
             .collect(),
     })
-}
-
-/// Descriptive alias for callers that prefer an explicit DTO-oriented name.
-pub fn request_seam_preview_descriptor(
-    project_dir: String,
-    seam_id: String,
-    viewport: PreviewViewport,
-) -> Result<SeamPreviewDescriptor, BridgeError> {
-    request_seam_preview_metadata(project_dir, seam_id, viewport)
-}
-
-/// Descriptive alias for pair-focused callers.
-pub fn request_pair_seam_preview(
-    project_dir: String,
-    seam_id: String,
-) -> Result<SeamPreviewDescriptor, BridgeError> {
-    request_selected_seam_preview(project_dir, seam_id)
 }
 
 pub fn update_seam(
@@ -1608,10 +1617,70 @@ fn reanalyze_join_inner(
     descriptor(project_dir, document)
 }
 
+pub fn delete_masks_at(
+    project_dir: String,
+    seam_id: String,
+    mask_indices: Vec<usize>,
+) -> Result<ProjectDescriptor, BridgeError> {
+    let project_dir = PathBuf::from(project_dir);
+    let project_access = crate::project_access::for_project(&project_dir)?;
+    let _project_write = project_access
+        .write()
+        .map_err(|_| crate::project_access::write_failed())?;
+    let mut document = load_document(&project_dir)?;
+    let seam_id = parse_uuid(&seam_id, "invalidSeamId")?;
+    let stitch = document
+        .stitches
+        .iter_mut()
+        .find(|stitch| stitch.id == seam_id)
+        .ok_or_else(|| BridgeError::recoverable("seamNotFound", "seam not found"))?;
+    let mut sorted = mask_indices;
+    sorted.sort_unstable();
+    sorted.dedup();
+    for &index in sorted.iter().rev() {
+        if index >= stitch.floating_masks.len() {
+            return Err(BridgeError::recoverable(
+                "invalidMaskIndex",
+                format!(
+                    "mask index {index} is out of bounds ({} masks present)",
+                    stitch.floating_masks.len()
+                ),
+            ));
+        }
+        stitch.floating_masks.remove(index);
+    }
+    stitch.seam_origin = stitch_core::types::SeamOrigin::Manual;
+    document.rebuild_source_placements();
+    stitch_core::project::save_project(&document, &project_dir)
+        .map_err(|error| core_error("projectSaveFailed", error))?;
+    descriptor(&project_dir, &document)
+}
+
+pub fn clear_masks(project_dir: String, seam_id: String) -> Result<ProjectDescriptor, BridgeError> {
+    let project_dir = PathBuf::from(project_dir);
+    let project_access = crate::project_access::for_project(&project_dir)?;
+    let _project_write = project_access
+        .write()
+        .map_err(|_| crate::project_access::write_failed())?;
+    let mut document = load_document(&project_dir)?;
+    let seam_id = parse_uuid(&seam_id, "invalidSeamId")?;
+    let stitch = document
+        .stitches
+        .iter_mut()
+        .find(|stitch| stitch.id == seam_id)
+        .ok_or_else(|| BridgeError::recoverable("seamNotFound", "seam not found"))?;
+    stitch.floating_masks.clear();
+    stitch.seam_origin = stitch_core::types::SeamOrigin::Manual;
+    document.rebuild_source_placements();
+    stitch_core::project::save_project(&document, &project_dir)
+        .map_err(|error| core_error("projectSaveFailed", error))?;
+    descriptor(&project_dir, &document)
+}
+
 pub fn update_annotations(
     project_dir: String,
     annotations_json: String,
-) -> Result<String, BridgeError> {
+) -> Result<ProjectDescriptor, BridgeError> {
     let project_dir = PathBuf::from(project_dir);
     let project_access = crate::project_access::for_project(&project_dir)?;
     let _project_write = project_access
@@ -1627,7 +1696,24 @@ pub fn update_annotations(
     document.annotations = annotations;
     stitch_core::project::save_project(&document, &project_dir)
         .map_err(|error| core_error("projectSaveFailed", error))?;
-    Ok(Uuid::new_v4().to_string())
+    descriptor(&project_dir, &document)
+}
+
+pub fn set_export_settings(
+    project_dir: String,
+    options: BridgeExportOptions,
+) -> Result<ProjectDescriptor, BridgeError> {
+    let project_dir = PathBuf::from(project_dir);
+    let (settings, _) = options.resolve()?;
+    let project_access = crate::project_access::for_project(&project_dir)?;
+    let _project_write = project_access
+        .write()
+        .map_err(|_| crate::project_access::write_failed())?;
+    let mut document = load_document(&project_dir)?;
+    document.export_settings = settings;
+    stitch_core::project::save_project(&document, &project_dir)
+        .map_err(|error| core_error("projectSaveFailed", error))?;
+    descriptor(&project_dir, &document)
 }
 
 pub fn export_project(
@@ -1655,11 +1741,13 @@ pub fn export_project(
     spawn_operation("export", move |reporter| {
         reporter.check_cancelled()?;
         let project_access = crate::project_access::for_project(&project_dir)?;
-        let _project_read = project_access
-            .read()
-            .map_err(|_| crate::project_access::read_failed())?;
+        let _project_write = project_access
+            .write()
+            .map_err(|_| crate::project_access::write_failed())?;
         let mut document = load_document(&project_dir)?;
         document.export_settings = settings;
+        stitch_core::project::save_project(&document, &project_dir)
+            .map_err(|error| core_error("projectSaveFailed", error))?;
         reporter.emit(
             BridgeOperationState::InProgress,
             0.0,
@@ -1826,6 +1914,13 @@ fn analyze_project_worker(
     reporter.check_cancelled()?;
     stitch_core::project::save_project(&document, project_dir)
         .map_err(|error| core_error("projectSaveFailed", error))?;
+    let joins_json = serde_json::to_vec_pretty(&document.stitches)
+        .map_err(|e| BridgeError::new("serializationFailed", e.to_string()))?;
+    stitch_core::project::atomic_write(
+        &project_dir.join("analysis").join("joins.json"),
+        &joins_json,
+    )
+    .map_err(|error| core_error("joinsWriteFailed", error))?;
     reporter.emit(
         BridgeOperationState::InProgress,
         0.98,
@@ -1858,8 +1953,12 @@ fn descriptor(
         source_count: document.sources.len(),
         stitch_count: document.stitches.len(),
         annotation_count: document.annotations.len(),
-        canvas_width: document.total_canvas_width(),
-        canvas_height: document.total_canvas_height(),
+        canvas_width: document
+            .crop
+            .map_or_else(|| document.total_canvas_width(), |crop| crop.width),
+        canvas_height: document
+            .crop
+            .map_or_else(|| document.total_canvas_height(), |crop| crop.height),
         schema_version: document.version.clone(),
         engine_version: document.engine_version.clone(),
         composition_mode: match document.composition_mode {
@@ -1884,6 +1983,8 @@ fn descriptor(
                         .into_owned(),
                     width: source.width,
                     height: source.height,
+                    original_reference: source.original_reference.clone(),
+                    source_platform: source.source_platform.clone(),
                 }
             })
             .collect(),
@@ -1907,8 +2008,26 @@ fn descriptor(
                     .into_iter()
                     .map(Into::into)
                     .collect(),
+                seam_origin: match stitch.seam_origin {
+                    stitch_core::types::SeamOrigin::Auto => "auto".into(),
+                    stitch_core::types::SeamOrigin::Manual => "manual".into(),
+                },
             })
             .collect(),
+        annotations_json: serde_json::to_string(&document.annotations)
+            .unwrap_or_else(|_| "[]".to_owned()),
+        export_settings: Some(BridgeExportSettingsDescriptor {
+            format: match document.export_settings.format {
+                ExportFormat::Png => BridgeExportFormat::Png,
+                ExportFormat::Jpeg(_) => BridgeExportFormat::Jpeg,
+                ExportFormat::Pdf => BridgeExportFormat::Pdf,
+                ExportFormat::SlicedPng => BridgeExportFormat::SlicedPng,
+            },
+            quality: Some(document.export_settings.quality.unwrap_or(92)),
+            include_borders: document.export_settings.include_borders,
+            max_dimension: document.export_settings.max_dimension,
+            slice_height: document.export_settings.slice_height,
+        }),
     })
 }
 
@@ -2480,6 +2599,11 @@ mod tests {
         assert_eq!(created.source_count, 1);
         assert_eq!(appended.source_count, 2);
         assert_eq!(appended.composition_mode, BridgeCompositionMode::Horizontal);
+        assert_eq!(
+            appended.sources[1].original_reference.as_deref(),
+            Some("drop://second")
+        );
+        assert_eq!(appended.sources[1].source_platform, "linux");
         let loaded = stitch_core::project::load_project(&project_dir).unwrap();
         assert_eq!(loaded.sources.len(), 2);
         assert_eq!(
@@ -3283,5 +3407,257 @@ mod tests {
             "cancelled export must not commit output"
         );
         assert_no_temporary_outputs(directory.path());
+    }
+
+    #[test]
+    fn delete_masks_at_removes_a_single_mask_and_preserves_the_rest() {
+        let directory = synthetic_project(2, 16, 32);
+        let mut document = stitch_core::project::load_project(directory.path()).unwrap();
+        let above_id = document.sources[0].id;
+        let below_id = document.sources[1].id;
+        let stitch_id = Uuid::new_v4();
+        let masks = vec![
+            MaskRegion {
+                x: 0,
+                y: 0,
+                width: 8,
+                height: 8,
+                mask_type: MaskType::Keep,
+            },
+            MaskRegion {
+                x: 8,
+                y: 8,
+                width: 4,
+                height: 4,
+                mask_type: MaskType::Ignore,
+            },
+            MaskRegion {
+                x: 0,
+                y: 16,
+                width: 4,
+                height: 4,
+                mask_type: MaskType::FloatingControl,
+            },
+        ];
+        document.stitches.push(Stitch {
+            id: stitch_id,
+            above_source_id: above_id,
+            below_source_id: below_id,
+            alignment: AlignmentResult {
+                offset_y: 16,
+                offset_x: 0,
+                confidence: 0.9,
+                ambiguity: 0.1,
+                overlap_height: 16,
+                content_coverage: 0.8,
+                fixed_overlay_coverage: 0.0,
+                status: AlignmentStatus::Accepted,
+            },
+            seam_path: vec![(0.0, 23.0), (15.0, 23.0)],
+            seam_origin: SeamOrigin::Manual,
+            floating_masks: masks.clone(),
+            manual_offset_adjustment: (0, 0),
+            manual_override: false,
+            enabled: true,
+        });
+        stitch_core::project::save_project(&document, directory.path()).unwrap();
+
+        let descriptor = delete_masks_at(
+            directory.path().to_string_lossy().into_owned(),
+            stitch_id.to_string(),
+            vec![1],
+        )
+        .expect("delete masks at should succeed");
+        let loaded = stitch_core::project::load_project(directory.path()).unwrap();
+        let remaining = &loaded.stitches[0].floating_masks;
+        assert_eq!(remaining.len(), 2);
+        assert_eq!(remaining[0].mask_type, MaskType::Keep);
+        assert_eq!(remaining[1].mask_type, MaskType::FloatingControl);
+
+        let join = descriptor
+            .joins
+            .iter()
+            .find(|j| j.join_id == stitch_id.to_string())
+            .unwrap();
+        assert_eq!(join.floating_masks.len(), 2);
+    }
+
+    #[test]
+    fn clear_masks_removes_all_masks_from_a_stitch() {
+        let directory = synthetic_project(2, 16, 32);
+        let mut document = stitch_core::project::load_project(directory.path()).unwrap();
+        let above_id = document.sources[0].id;
+        let below_id = document.sources[1].id;
+        let stitch_id = Uuid::new_v4();
+        document.stitches.push(Stitch {
+            id: stitch_id,
+            above_source_id: above_id,
+            below_source_id: below_id,
+            alignment: AlignmentResult {
+                offset_y: 16,
+                offset_x: 0,
+                confidence: 0.9,
+                ambiguity: 0.1,
+                overlap_height: 16,
+                content_coverage: 0.8,
+                fixed_overlay_coverage: 0.0,
+                status: AlignmentStatus::Accepted,
+            },
+            seam_path: vec![(0.0, 23.0), (15.0, 23.0)],
+            seam_origin: SeamOrigin::Manual,
+            floating_masks: vec![MaskRegion {
+                x: 0,
+                y: 0,
+                width: 4,
+                height: 4,
+                mask_type: MaskType::Keep,
+            }],
+            manual_offset_adjustment: (0, 0),
+            manual_override: false,
+            enabled: true,
+        });
+        stitch_core::project::save_project(&document, directory.path()).unwrap();
+
+        let descriptor = clear_masks(
+            directory.path().to_string_lossy().into_owned(),
+            stitch_id.to_string(),
+        )
+        .expect("clear masks should succeed");
+        let loaded = stitch_core::project::load_project(directory.path()).unwrap();
+        assert!(loaded.stitches[0].floating_masks.is_empty());
+
+        let join = descriptor
+            .joins
+            .iter()
+            .find(|j| j.join_id == stitch_id.to_string())
+            .unwrap();
+        assert!(join.floating_masks.is_empty());
+    }
+
+    #[test]
+    fn delete_masks_at_rejects_out_of_bounds_index() {
+        let directory = synthetic_project(2, 16, 32);
+        let mut document = stitch_core::project::load_project(directory.path()).unwrap();
+        let stitch_id = Uuid::new_v4();
+        document.stitches.push(Stitch {
+            id: stitch_id,
+            above_source_id: document.sources[0].id,
+            below_source_id: document.sources[1].id,
+            alignment: AlignmentResult {
+                offset_y: 16,
+                offset_x: 0,
+                confidence: 0.9,
+                ambiguity: 0.1,
+                overlap_height: 16,
+                content_coverage: 0.8,
+                fixed_overlay_coverage: 0.0,
+                status: AlignmentStatus::Accepted,
+            },
+            seam_path: vec![(0.0, 23.0), (15.0, 23.0)],
+            seam_origin: SeamOrigin::Auto,
+            floating_masks: Vec::new(),
+            manual_offset_adjustment: (0, 0),
+            manual_override: false,
+            enabled: true,
+        });
+        stitch_core::project::save_project(&document, directory.path()).unwrap();
+
+        let error = delete_masks_at(
+            directory.path().to_string_lossy().into_owned(),
+            stitch_id.to_string(),
+            vec![0],
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "invalidMaskIndex");
+    }
+
+    #[test]
+    fn load_migrates_v2_project_through_bridge() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let sources_dir = directory.path().join("sources");
+        fs::create_dir_all(&sources_dir).expect("sources directory");
+        let image = image::RgbaImage::from_pixel(20, 40, image::Rgba([30, 60, 90, 255]));
+        image.save(sources_dir.join("above.png")).unwrap();
+        image.save(sources_dir.join("below.png")).unwrap();
+
+        let above_id = Uuid::new_v4();
+        let below_id = Uuid::new_v4();
+        let mut document = ProjectDocument::empty();
+        document.sources = vec![
+            SourceAsset {
+                id: above_id,
+                content_hash: format!("sha256:{}", "a".repeat(64)),
+                local_path: "sources/above.png".into(),
+                original_reference: None,
+                captured_at_utc: None,
+                width: 20,
+                height: 40,
+                orientation: 1,
+                mime_type: "image/png".into(),
+                source_platform: "test".into(),
+            },
+            SourceAsset {
+                id: below_id,
+                content_hash: format!("sha256:{}", "b".repeat(64)),
+                local_path: "sources/below.png".into(),
+                original_reference: None,
+                captured_at_utc: None,
+                width: 20,
+                height: 40,
+                orientation: 1,
+                mime_type: "image/png".into(),
+                source_platform: "test".into(),
+            },
+        ];
+        document.stitches.push(Stitch {
+            id: Uuid::new_v4(),
+            above_source_id: above_id,
+            below_source_id: below_id,
+            alignment: AlignmentResult {
+                offset_y: 10,
+                offset_x: -5,
+                confidence: 0.95,
+                ambiguity: 0.01,
+                overlap_height: 30,
+                content_coverage: 0.8,
+                fixed_overlay_coverage: 0.05,
+                status: AlignmentStatus::Accepted,
+            },
+            seam_path: vec![(5.0, 10.0), (19.0, 10.0)],
+            seam_origin: SeamOrigin::Manual,
+            floating_masks: Vec::new(),
+            manual_offset_adjustment: (0, 0),
+            manual_override: false,
+            enabled: true,
+        });
+        document.rebuild_source_placements();
+        let mut value = serde_json::to_value(&document).unwrap();
+        value["version"] = "2".into();
+        value["stitches"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("manualOverride");
+        let v2_json = serde_json::to_vec_pretty(&value).unwrap();
+        fs::write(directory.path().join("project.json"), &v2_json).unwrap();
+        fs::write(directory.path().join("project.json.recovery"), &v2_json).unwrap();
+
+        let descriptor = load_project(directory.path().to_string_lossy().into_owned())
+            .expect("v2 project should load and migrate through bridge");
+
+        assert_eq!(descriptor.source_count, 2);
+        assert_eq!(descriptor.stitch_count, 1);
+        assert_eq!(
+            descriptor.schema_version,
+            stitch_core::PROJECT_SCHEMA_VERSION
+        );
+
+        let reloaded =
+            stitch_core::project::load_project(directory.path()).expect("migrated reload");
+        assert_eq!(reloaded.version, stitch_core::PROJECT_SCHEMA_VERSION);
+        // v2 doc coords → above-local: x-5 (min_x=-5, above.x=0)
+        assert_eq!(
+            reloaded.stitches[0].seam_path,
+            vec![(0.0, 10.0), (14.0, 10.0)]
+        );
     }
 }

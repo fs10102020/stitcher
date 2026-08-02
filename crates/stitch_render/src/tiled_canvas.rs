@@ -167,7 +167,7 @@ impl SourceCache {
 
 pub(crate) fn validate_render_request(
     doc: &ProjectDocument,
-    options: &CompositeOptions,
+    _options: &CompositeOptions,
 ) -> Result<(), String> {
     for stitch in doc.stitches.iter().filter(|stitch| stitch.enabled) {
         if stitch.alignment.status.is_rejected() && !stitch.manual_override {
@@ -185,9 +185,6 @@ pub(crate) fn validate_render_request(
         }
     }
 
-    if options.device_frame.is_some() || doc.device_frame.is_some() {
-        return Err("device-frame rendering is unavailable without a frame asset resolver".into());
-    }
     Ok(())
 }
 
@@ -678,7 +675,9 @@ fn composite_streaming_png(
     let file =
         File::open(path).map_err(|error| format!("open PNG source {}: {error}", path.display()))?;
     let mut decoder = png::Decoder::new(BufReader::new(file));
-    decoder.set_transformations(png::Transformations::ALPHA | png::Transformations::STRIP_16);
+    decoder.set_transformations(
+        png::Transformations::ALPHA | png::Transformations::STRIP_16 | png::Transformations::EXPAND,
+    );
     let mut reader = decoder
         .read_info()
         .map_err(|error| format!("decode PNG header {}: {error}", path.display()))?;
@@ -827,7 +826,7 @@ fn mask_allows_pixel(
     !ignored
 }
 
-fn seam_y_at(path: &[(f64, f64)], x: f64) -> Option<f64> {
+pub(crate) fn seam_y_at(path: &[(f64, f64)], x: f64) -> Option<f64> {
     let first = *path.first()?;
     if path.len() == 1 {
         return Some(first.1);
@@ -888,7 +887,11 @@ pub(crate) fn png_row_pixel(
             Rgba([value, value, value, 255])
         }
         png::ColorType::Indexed => {
-            return Err("indexed PNG remained indexed after decoder normalization".into());
+            unreachable!(
+                "palette PNG should have been expanded to RGBA by EXPAND; \
+                 the decoder reported Indexed but EXPAND+ALPHA normalization \
+                 must produce Rgba/Rgb/GrayscaleAlpha/Grayscale only"
+            );
         }
     };
     Ok(pixel)
@@ -1660,6 +1663,7 @@ fn render_multipage_pdf(
     while page_y < view.height {
         let current_page_height = page_height.min(view.height - page_y);
         let page_path = temporary_sibling(output_path, &format!("pdf-page-{page_y}"))?;
+        page_spools.paths.push((page_path.clone(), 0));
         let page_file = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -1704,7 +1708,7 @@ fn render_multipage_pdf(
         page_writer
             .flush()
             .map_err(|error| format!("flush PDF page spool: {error}"))?;
-        page_spools.paths.push((page_path, current_page_height));
+        page_spools.paths.last_mut().map(|e| e.1 = current_page_height);
         page_y += current_page_height;
     }
     drop(cache);
@@ -2088,7 +2092,7 @@ fn sync_file(path: &Path) -> Result<(), String> {
         .map_err(|error| format!("flush temporary output {}: {error}", path.display()))
 }
 
-pub(crate) fn atomic_save_png(image: &RgbaImage, destination: &Path) -> Result<(), String> {
+pub fn atomic_save_png(image: &RgbaImage, destination: &Path) -> Result<(), String> {
     let pending = PendingPath::file(destination)?;
     image
         .save_with_format(pending.path(), image::ImageFormat::Png)

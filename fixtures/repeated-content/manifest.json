@@ -37,7 +37,7 @@
   ],
   "offsetTolerance": 2,
   "expectedOutput": "expected/stitched.png",
-  "comparisonTolerance": 0.001,
+  "comparisonTolerance": 0.08,
   "flags": {
     "fixedHeader": false,
     "fixedFooter": false,

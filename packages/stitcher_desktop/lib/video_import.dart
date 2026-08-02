@@ -75,11 +75,11 @@ class DesktopVideoImportService implements VideoImportService {
   });
 
   @override
-  Future<VideoImportBatch?> pickVideo({int maximumFrames = 240}) async {
-    if (maximumFrames < 2 || maximumFrames > 240) {
+  Future<VideoImportBatch?> pickVideo({int maximumFrames = 120}) async {
+    if (maximumFrames < 2 || maximumFrames > 120) {
       throw const PlatformServiceException(
         code: 'invalid_video_frame_limit',
-        message: 'Video frame limits must be between 2 and 240.',
+        message: 'Video frame limits must be between 2 and 120.',
       );
     }
 

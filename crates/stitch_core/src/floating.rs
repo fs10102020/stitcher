@@ -691,7 +691,6 @@ mod tests {
             annotations: Vec::new(),
             export_settings: ExportSettings::default(),
             crop: None,
-            device_frame: None,
         }
     }
 

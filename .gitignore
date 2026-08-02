@@ -15,4 +15,5 @@ __pycache__/
 *.swp
 .DS_Store
 /rust_out
+.ruff_cache/
 /packages/*/pubspec.lock

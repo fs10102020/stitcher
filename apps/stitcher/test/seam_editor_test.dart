@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:stitcher/application/providers.dart';
 import 'package:stitcher/features/seam_editor/seam_editor_screen.dart';
+import 'package:stitcher/l10n/app_localizations.dart';
 import 'package:stitcher_domain/stitcher_domain.dart';
 
 void main() {
@@ -96,6 +98,13 @@ Future<void> _pumpEditor(
     ProviderScope(
       overrides: [stitchEngineProvider.overrideWithValue(gateway)],
       child: MaterialApp(
+        localizationsDelegates: const [
+          AppLocalizations.delegate,
+          GlobalMaterialLocalizations.delegate,
+          GlobalWidgetsLocalizations.delegate,
+          GlobalCupertinoLocalizations.delegate,
+        ],
+        supportedLocales: AppLocalizations.supportedLocales,
         home: SeamEditorScreen(project: _project, descriptor: descriptor),
       ),
     ),

@@ -484,6 +484,7 @@ class ManualImportController extends StateNotifier<ManualImportState> {
         project,
         processingState: ProjectProcessingState.analyzing,
       );
+      var analysisSucceeded = false;
       await for (final status in engine.analyzeProject(project.id)) {
         _updateOperation(
           status.message.isEmpty
@@ -496,6 +497,9 @@ class ManualImportController extends StateNotifier<ManualImportState> {
                 )
               : status,
         );
+        if (status.phase == OperationPhase.succeeded) {
+          analysisSucceeded = true;
+        }
         if (status.phase == OperationPhase.failed ||
             status.phase == OperationPhase.cancelled) {
           throw StitchEngineException(
@@ -506,6 +510,13 @@ class ManualImportController extends StateNotifier<ManualImportState> {
             recoverable: true,
           );
         }
+      }
+      if (!analysisSucceeded) {
+        throw const StitchEngineException(
+          code: 'analysis_incomplete',
+          message: 'Project analysis ended without a result.',
+          recoverable: true,
+        );
       }
       // Commit the ready index state before acknowledging a native share. A
       // process death after acknowledgement must never leave a durable Rust
@@ -638,6 +649,7 @@ class ManualImportScreen extends ConsumerWidget {
         title: strings.importImages,
         body: DesktopImageDropRegion(
           enabled: services.supports(PlatformCapability.canImportDroppedFiles),
+          dropTargetService: services.fileDropTargetService,
           onPaths: controller.importExternalPaths,
           child: LayoutBuilder(
             builder: (context, constraints) {
@@ -672,7 +684,11 @@ class ManualImportScreen extends ConsumerWidget {
                     if (state.errorMessage case final String message) ...[
                       StatusBanner(
                         title: strings.importProblemTitle,
-                        message: _localizedImportMessage(strings, message),
+                        message: _localizedImportMessage(
+                          strings,
+                          _toImportErrorCode(message),
+                          message,
+                        ),
                         icon: Icons.error_outline,
                         isError: true,
                       ),
@@ -699,6 +715,7 @@ class ManualImportScreen extends ConsumerWidget {
                                     ? strings.importWorking
                                     : _localizedImportMessage(
                                         strings,
+                                        _toImportErrorCode(operation.message),
                                         operation.message,
                                       ),
                               ),
@@ -1032,26 +1049,55 @@ String _assetSummary(PlatformAsset asset, AppLocalizations strings) {
   return strings.importAssetMeta(dimensions, mebibytes.toStringAsFixed(1));
 }
 
-String _localizedImportMessage(AppLocalizations strings, String message) {
+String _localizedImportMessage(
+  AppLocalizations strings,
+  ImportErrorCode code,
+  String fallback,
+) {
+  return switch (code) {
+    ImportErrorCode.importUnavailable => strings.importUnavailableMessage,
+    ImportErrorCode.selecting => strings.importSelecting,
+    ImportErrorCode.selectionFailed => strings.importSelectionFailed,
+    ImportErrorCode.selectionRetry => strings.importSelectionRetry,
+    ImportErrorCode.clipboardReading => strings.importClipboardReading,
+    ImportErrorCode.clipboardMissing => strings.importClipboardMissing,
+    ImportErrorCode.clipboardHint => strings.importClipboardHint,
+    ImportErrorCode.clipboardFailed => strings.importClipboardFailed,
+    ImportErrorCode.creatingProject => strings.importCreating,
+    ImportErrorCode.analyzingProject => strings.importAnalyzing,
+    ImportErrorCode.analysisComplete => strings.importAnalysisComplete,
+    ImportErrorCode.projectUnavailable => strings.importProjectUnavailableTitle,
+    ImportErrorCode.creationFailed => strings.importCreationFailed,
+    ImportErrorCode.creationNoFilesChanged =>
+      strings.importCreationNoFilesChanged,
+    ImportErrorCode.analysisFailed => strings.importAnalysisFailed,
+    ImportErrorCode.dropHint => strings.importDropHint,
+    ImportErrorCode.unknown => fallback,
+  };
+}
+
+ImportErrorCode _toImportErrorCode(String message) {
   return switch (message) {
     'Image import is not available on this platform.' =>
-      strings.importUnavailableMessage,
-    'Selecting images…' => strings.importSelecting,
-    'Image selection failed' => strings.importSelectionFailed,
-    'Images could not be selected. Try again.' => strings.importSelectionRetry,
-    'Reading clipboard image…' => strings.importClipboardReading,
-    'No image found on the clipboard' => strings.importClipboardMissing,
-    'Copy a PNG or JPEG image, then try again.' => strings.importClipboardHint,
-    'Clipboard import failed' => strings.importClipboardFailed,
-    'Creating project…' => strings.importCreating,
-    'Analyzing project…' => strings.importAnalyzing,
-    'Analysis complete' => strings.importAnalysisComplete,
-    'Project creation unavailable' => strings.importProjectUnavailableTitle,
-    'Project creation failed' => strings.importCreationFailed,
+      ImportErrorCode.importUnavailable,
+    'Selecting images…' => ImportErrorCode.selecting,
+    'Image selection failed' => ImportErrorCode.selectionFailed,
+    'Images could not be selected. Try again.' =>
+      ImportErrorCode.selectionRetry,
+    'Reading clipboard image…' => ImportErrorCode.clipboardReading,
+    'No image found on the clipboard' => ImportErrorCode.clipboardMissing,
+    'Copy a PNG or JPEG image, then try again.' =>
+      ImportErrorCode.clipboardHint,
+    'Clipboard import failed' => ImportErrorCode.clipboardFailed,
+    'Creating project…' => ImportErrorCode.creatingProject,
+    'Analyzing project…' => ImportErrorCode.analyzingProject,
+    'Analysis complete' => ImportErrorCode.analysisComplete,
+    'Project creation unavailable' => ImportErrorCode.projectUnavailable,
+    'Project creation failed' => ImportErrorCode.creationFailed,
     'The project could not be created. No source files were changed.' =>
-      strings.importCreationNoFilesChanged,
-    'Project analysis did not complete.' => strings.importAnalysisFailed,
-    'Drop PNG or JPEG image files to import them.' => strings.importDropHint,
-    _ => message,
+      ImportErrorCode.creationNoFilesChanged,
+    'Project analysis did not complete.' => ImportErrorCode.analysisFailed,
+    'Drop PNG or JPEG image files to import them.' => ImportErrorCode.dropHint,
+    _ => ImportErrorCode.unknown,
   };
 }

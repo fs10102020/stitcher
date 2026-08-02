@@ -8,3 +8,10 @@ environment:
 
 dependencies:
   drift: ^2.34.2
+  flutter:
+    sdk: flutter
+  path: ^1.9.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter

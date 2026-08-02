@@ -9,6 +9,8 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  stitcher_domain:
+    path: ../stitcher_domain
 
 dev_dependencies:
   flutter_test:

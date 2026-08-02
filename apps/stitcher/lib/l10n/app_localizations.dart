@@ -1334,6 +1334,12 @@ abstract class AppLocalizations {
   /// **'Preparing export…'**
   String get exportPreparing;
 
+  /// No description provided for @exportFinalizing.
+  ///
+  /// In en, this message translates to:
+  /// **'Finishing export…'**
+  String get exportFinalizing;
+
   /// No description provided for @exportUnavailable.
   ///
   /// In en, this message translates to:
@@ -1393,6 +1399,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Share'**
   String get exportShare;
+
+  /// No description provided for @exportMoveOriginalsToTrash.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{Move original to trash} other{Move {count} originals to trash}}'**
+  String exportMoveOriginalsToTrash(int count);
+
+  /// No description provided for @exportOriginalsMovedToTrash.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 original moved to trash.} other{{count} originals moved to trash.}}'**
+  String exportOriginalsMovedToTrash(int count);
 
   /// No description provided for @exportChooseDestinationTooltip.
   ///
@@ -1639,6 +1657,852 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'The export destination reported: {detail}'**
   String exportDestinationErrorWithDetail(String detail);
+
+  /// No description provided for @commonAccept.
+  ///
+  /// In en, this message translates to:
+  /// **'Accept'**
+  String get commonAccept;
+
+  /// No description provided for @commonReject.
+  ///
+  /// In en, this message translates to:
+  /// **'Reject'**
+  String get commonReject;
+
+  /// No description provided for @commonUndo.
+  ///
+  /// In en, this message translates to:
+  /// **'Undo'**
+  String get commonUndo;
+
+  /// No description provided for @commonReset.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset'**
+  String get commonReset;
+
+  /// No description provided for @seamEditorTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Seam editor'**
+  String get seamEditorTitle;
+
+  /// No description provided for @seamEditorUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Seam editor unavailable'**
+  String get seamEditorUnavailable;
+
+  /// No description provided for @seamEditorNoJoins.
+  ///
+  /// In en, this message translates to:
+  /// **'No joins found'**
+  String get seamEditorNoJoins;
+
+  /// No description provided for @seamEditorOperationFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Seam operation failed'**
+  String get seamEditorOperationFailed;
+
+  /// No description provided for @seamEditorPreviewFileUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Preview file unavailable.'**
+  String get seamEditorPreviewFileUnavailable;
+
+  /// No description provided for @seamEditorJoinControls.
+  ///
+  /// In en, this message translates to:
+  /// **'Join controls'**
+  String get seamEditorJoinControls;
+
+  /// No description provided for @seamEditorJoinDropdownLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Join'**
+  String get seamEditorJoinDropdownLabel;
+
+  /// No description provided for @seamEditorAnalyzeToCreateJoins.
+  ///
+  /// In en, this message translates to:
+  /// **'Analyze a project to create joins.'**
+  String get seamEditorAnalyzeToCreateJoins;
+
+  /// No description provided for @seamEditorJoinDropdownItem.
+  ///
+  /// In en, this message translates to:
+  /// **'Join {number} · {status}'**
+  String seamEditorJoinDropdownItem(Object number, Object status);
+
+  /// No description provided for @seamEditorConfidenceEnabled.
+  ///
+  /// In en, this message translates to:
+  /// **'Confidence {confidence}% · enabled'**
+  String seamEditorConfidenceEnabled(String confidence);
+
+  /// No description provided for @seamEditorConfidenceDisabled.
+  ///
+  /// In en, this message translates to:
+  /// **'Confidence {confidence}% · disabled'**
+  String seamEditorConfidenceDisabled(String confidence);
+
+  /// No description provided for @seamEditorPairCropLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Pair crop {width}×{height} · source ({x}, {y})'**
+  String seamEditorPairCropLabel(int width, int height, int x, int y);
+
+  /// No description provided for @seamEditorReRunAlignment.
+  ///
+  /// In en, this message translates to:
+  /// **'Re-run alignment'**
+  String get seamEditorReRunAlignment;
+
+  /// No description provided for @seamEditorSeamPath.
+  ///
+  /// In en, this message translates to:
+  /// **'Seam path'**
+  String get seamEditorSeamPath;
+
+  /// No description provided for @seamEditorSeamLoading.
+  ///
+  /// In en, this message translates to:
+  /// **'Loading source-local seam geometry…'**
+  String get seamEditorSeamLoading;
+
+  /// No description provided for @seamEditorSeamDrawGuide.
+  ///
+  /// In en, this message translates to:
+  /// **'Draw from anywhere in the overlap. The editor extends the polyline exactly to both horizontal edges.'**
+  String get seamEditorSeamDrawGuide;
+
+  /// No description provided for @seamEditorSeamPathDisabled.
+  ///
+  /// In en, this message translates to:
+  /// **'This overlap is wider than the bounded preview; path editing is disabled for this crop.'**
+  String get seamEditorSeamPathDisabled;
+
+  /// No description provided for @seamEditorStopEditingSeam.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop editing seam'**
+  String get seamEditorStopEditingSeam;
+
+  /// No description provided for @seamEditorEditSeamPath.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit seam path'**
+  String get seamEditorEditSeamPath;
+
+  /// No description provided for @seamEditorResetToAutomatic.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset to Automatic'**
+  String get seamEditorResetToAutomatic;
+
+  /// No description provided for @seamEditorPixelNudge.
+  ///
+  /// In en, this message translates to:
+  /// **'Pixel nudge'**
+  String get seamEditorPixelNudge;
+
+  /// No description provided for @seamEditorOffsetLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Offset: {x}, {y} px'**
+  String seamEditorOffsetLabel(String x, String y);
+
+  /// No description provided for @seamEditorFloatingControls.
+  ///
+  /// In en, this message translates to:
+  /// **'Floating controls'**
+  String get seamEditorFloatingControls;
+
+  /// No description provided for @seamEditorReconstructionMode.
+  ///
+  /// In en, this message translates to:
+  /// **'Reconstruction mode'**
+  String get seamEditorReconstructionMode;
+
+  /// No description provided for @seamEditorReconstructionRemoveRepeated.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove repeated controls'**
+  String get seamEditorReconstructionRemoveRepeated;
+
+  /// No description provided for @seamEditorReconstructionKeepOne.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep one representative'**
+  String get seamEditorReconstructionKeepOne;
+
+  /// No description provided for @seamEditorReconstructionPreserve.
+  ///
+  /// In en, this message translates to:
+  /// **'Preserve everything'**
+  String get seamEditorReconstructionPreserve;
+
+  /// No description provided for @seamEditorReconstructionManual.
+  ///
+  /// In en, this message translates to:
+  /// **'Manual masks'**
+  String get seamEditorReconstructionManual;
+
+  /// No description provided for @seamEditorPaintMaskType.
+  ///
+  /// In en, this message translates to:
+  /// **'Paint mask type'**
+  String get seamEditorPaintMaskType;
+
+  /// No description provided for @seamEditorMaskTypeKeep.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep'**
+  String get seamEditorMaskTypeKeep;
+
+  /// No description provided for @seamEditorMaskTypeIgnore.
+  ///
+  /// In en, this message translates to:
+  /// **'Ignore'**
+  String get seamEditorMaskTypeIgnore;
+
+  /// No description provided for @seamEditorMaskTypeFloating.
+  ///
+  /// In en, this message translates to:
+  /// **'Floating control'**
+  String get seamEditorMaskTypeFloating;
+
+  /// No description provided for @seamEditorStopPainting.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop painting'**
+  String get seamEditorStopPainting;
+
+  /// No description provided for @seamEditorPaintMaskButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Paint keep / ignore mask'**
+  String get seamEditorPaintMaskButton;
+
+  /// No description provided for @seamEditorMasksLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Masks ({count})'**
+  String seamEditorMasksLabel(int count);
+
+  /// No description provided for @seamEditorClearAll.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear all'**
+  String get seamEditorClearAll;
+
+  /// No description provided for @seamEditorMaskListFloating.
+  ///
+  /// In en, this message translates to:
+  /// **'Floating'**
+  String get seamEditorMaskListFloating;
+
+  /// No description provided for @seamEditorMaskPosition.
+  ///
+  /// In en, this message translates to:
+  /// **'{type} ({x},{y}) {width}x{height}'**
+  String seamEditorMaskPosition(
+    String type,
+    int x,
+    int y,
+    int width,
+    int height,
+  );
+
+  /// No description provided for @seamEditorDeleteMask.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete this mask'**
+  String get seamEditorDeleteMask;
+
+  /// No description provided for @seamEditorNudgeBy.
+  ///
+  /// In en, this message translates to:
+  /// **'{label} by {amount}'**
+  String seamEditorNudgeBy(String label, int amount);
+
+  /// No description provided for @seamEditorNudgeUp.
+  ///
+  /// In en, this message translates to:
+  /// **'Nudge up'**
+  String get seamEditorNudgeUp;
+
+  /// No description provided for @seamEditorNudgeDown.
+  ///
+  /// In en, this message translates to:
+  /// **'Nudge down'**
+  String get seamEditorNudgeDown;
+
+  /// No description provided for @seamEditorNudgeLeft.
+  ///
+  /// In en, this message translates to:
+  /// **'Nudge left'**
+  String get seamEditorNudgeLeft;
+
+  /// No description provided for @seamEditorNudgeRight.
+  ///
+  /// In en, this message translates to:
+  /// **'Nudge right'**
+  String get seamEditorNudgeRight;
+
+  /// No description provided for @seamEditorNoticePreviewUpdated.
+  ///
+  /// In en, this message translates to:
+  /// **'Selected-pair preview updated.'**
+  String get seamEditorNoticePreviewUpdated;
+
+  /// No description provided for @seamEditorNoticeJoinAccepted.
+  ///
+  /// In en, this message translates to:
+  /// **'Join accepted.'**
+  String get seamEditorNoticeJoinAccepted;
+
+  /// No description provided for @seamEditorNoticeJoinRejected.
+  ///
+  /// In en, this message translates to:
+  /// **'Join rejected.'**
+  String get seamEditorNoticeJoinRejected;
+
+  /// No description provided for @seamEditorNoticeFloatingModeSaved.
+  ///
+  /// In en, this message translates to:
+  /// **'Floating-control mode saved.'**
+  String get seamEditorNoticeFloatingModeSaved;
+
+  /// No description provided for @seamEditorNoticeAlignmentRerun.
+  ///
+  /// In en, this message translates to:
+  /// **'Alignment re-run for this join.'**
+  String get seamEditorNoticeAlignmentRerun;
+
+  /// No description provided for @seamEditorNoticeSeamReset.
+  ///
+  /// In en, this message translates to:
+  /// **'Seam reset to automatic alignment.'**
+  String get seamEditorNoticeSeamReset;
+
+  /// No description provided for @seamEditorNoticeMaskDeleted.
+  ///
+  /// In en, this message translates to:
+  /// **'Mask deleted.'**
+  String get seamEditorNoticeMaskDeleted;
+
+  /// No description provided for @seamEditorNoticeAllMasksCleared.
+  ///
+  /// In en, this message translates to:
+  /// **'All masks cleared.'**
+  String get seamEditorNoticeAllMasksCleared;
+
+  /// No description provided for @seamEditorErrorMissingEdges.
+  ///
+  /// In en, this message translates to:
+  /// **'This preview does not include both overlap edges.'**
+  String get seamEditorErrorMissingEdges;
+
+  /// No description provided for @seamEditorResetSeamTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset seam?'**
+  String get seamEditorResetSeamTitle;
+
+  /// No description provided for @seamEditorResetSeamMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'This will discard all manual edits and restore the automatically computed seam path and alignment for this join.'**
+  String get seamEditorResetSeamMessage;
+
+  /// No description provided for @seamEditorEnableRejectedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Enable rejected join?'**
+  String get seamEditorEnableRejectedTitle;
+
+  /// No description provided for @seamEditorEnableRejectedMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'The engine rejected this alignment. Enabling it is a manual override and may produce an incorrect stitch.'**
+  String get seamEditorEnableRejectedMessage;
+
+  /// No description provided for @seamEditorEnableRejectedButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Enable rejected join'**
+  String get seamEditorEnableRejectedButton;
+
+  /// No description provided for @seamEditorJoinStatusAccepted.
+  ///
+  /// In en, this message translates to:
+  /// **'Accepted'**
+  String get seamEditorJoinStatusAccepted;
+
+  /// No description provided for @seamEditorJoinStatusReview.
+  ///
+  /// In en, this message translates to:
+  /// **'Review'**
+  String get seamEditorJoinStatusReview;
+
+  /// No description provided for @seamEditorJoinStatusRejectedOverlap.
+  ///
+  /// In en, this message translates to:
+  /// **'Rejected: overlap'**
+  String get seamEditorJoinStatusRejectedOverlap;
+
+  /// No description provided for @seamEditorJoinStatusRejectedAmbiguous.
+  ///
+  /// In en, this message translates to:
+  /// **'Rejected: ambiguous'**
+  String get seamEditorJoinStatusRejectedAmbiguous;
+
+  /// No description provided for @seamEditorJoinStatusRejectedUnrelated.
+  ///
+  /// In en, this message translates to:
+  /// **'Rejected: unrelated'**
+  String get seamEditorJoinStatusRejectedUnrelated;
+
+  /// No description provided for @seamEditorJoinStatusRejectedGeometry.
+  ///
+  /// In en, this message translates to:
+  /// **'Rejected: geometry'**
+  String get seamEditorJoinStatusRejectedGeometry;
+
+  /// No description provided for @annotationEditorTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Annotation editor'**
+  String get annotationEditorTitle;
+
+  /// No description provided for @annotationUndo.
+  ///
+  /// In en, this message translates to:
+  /// **'Undo'**
+  String get annotationUndo;
+
+  /// No description provided for @annotationRedo.
+  ///
+  /// In en, this message translates to:
+  /// **'Redo'**
+  String get annotationRedo;
+
+  /// No description provided for @annotationSave.
+  ///
+  /// In en, this message translates to:
+  /// **'Save annotations'**
+  String get annotationSave;
+
+  /// No description provided for @annotationSaveSuccess.
+  ///
+  /// In en, this message translates to:
+  /// **'Annotations saved to the project.'**
+  String get annotationSaveSuccess;
+
+  /// No description provided for @annotationSaveFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Annotations could not be saved.'**
+  String get annotationSaveFailed;
+
+  /// No description provided for @annotationImageOverlayUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Image overlays are unavailable on this platform.'**
+  String get annotationImageOverlayUnavailable;
+
+  /// No description provided for @annotationImageOverlayCopyFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'The image overlay could not be copied into the project.'**
+  String get annotationImageOverlayCopyFailed;
+
+  /// No description provided for @annotationImageOverlayAddFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'The selected image could not be added to this project.'**
+  String get annotationImageOverlayAddFailed;
+
+  /// No description provided for @annotationCanvasCreateFirst.
+  ///
+  /// In en, this message translates to:
+  /// **'Create a project before annotating'**
+  String get annotationCanvasCreateFirst;
+
+  /// No description provided for @annotationCanvasUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Annotation canvas unavailable'**
+  String get annotationCanvasUnavailable;
+
+  /// No description provided for @annotationCanvasCreateFirstHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Review and create the project before editing bounded annotation geometry.'**
+  String get annotationCanvasCreateFirstHint;
+
+  /// No description provided for @annotationPreviewUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Preview image unavailable'**
+  String get annotationPreviewUnavailable;
+
+  /// No description provided for @annotationPreviewLoadFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'The project preview could not be loaded. Annotation geometry remains editable.'**
+  String get annotationPreviewLoadFailed;
+
+  /// No description provided for @annotationPreviewLoadError.
+  ///
+  /// In en, this message translates to:
+  /// **'The project preview could not be loaded.'**
+  String get annotationPreviewLoadError;
+
+  /// No description provided for @annotationToolSelect.
+  ///
+  /// In en, this message translates to:
+  /// **'Select'**
+  String get annotationToolSelect;
+
+  /// No description provided for @annotationToolText.
+  ///
+  /// In en, this message translates to:
+  /// **'Text'**
+  String get annotationToolText;
+
+  /// No description provided for @annotationToolLine.
+  ///
+  /// In en, this message translates to:
+  /// **'Line'**
+  String get annotationToolLine;
+
+  /// No description provided for @annotationToolArrow.
+  ///
+  /// In en, this message translates to:
+  /// **'Arrow'**
+  String get annotationToolArrow;
+
+  /// No description provided for @annotationToolRectangle.
+  ///
+  /// In en, this message translates to:
+  /// **'Rectangle'**
+  String get annotationToolRectangle;
+
+  /// No description provided for @annotationToolEllipse.
+  ///
+  /// In en, this message translates to:
+  /// **'Ellipse'**
+  String get annotationToolEllipse;
+
+  /// No description provided for @annotationToolFreehand.
+  ///
+  /// In en, this message translates to:
+  /// **'Freehand'**
+  String get annotationToolFreehand;
+
+  /// No description provided for @annotationToolHighlight.
+  ///
+  /// In en, this message translates to:
+  /// **'Highlight'**
+  String get annotationToolHighlight;
+
+  /// No description provided for @annotationToolBlur.
+  ///
+  /// In en, this message translates to:
+  /// **'Blur'**
+  String get annotationToolBlur;
+
+  /// No description provided for @annotationToolPixelate.
+  ///
+  /// In en, this message translates to:
+  /// **'Pixelate'**
+  String get annotationToolPixelate;
+
+  /// No description provided for @annotationToolRedact.
+  ///
+  /// In en, this message translates to:
+  /// **'Redact'**
+  String get annotationToolRedact;
+
+  /// No description provided for @annotationToolImageOverlay.
+  ///
+  /// In en, this message translates to:
+  /// **'Image'**
+  String get annotationToolImageOverlay;
+
+  /// No description provided for @annotationToolWatermark.
+  ///
+  /// In en, this message translates to:
+  /// **'Watermark'**
+  String get annotationToolWatermark;
+
+  /// No description provided for @annotationToolDisabled.
+  ///
+  /// In en, this message translates to:
+  /// **'{tool} requires a loaded project'**
+  String annotationToolDisabled(String tool);
+
+  /// No description provided for @annotationColorButton.
+  ///
+  /// In en, this message translates to:
+  /// **'{color} annotation color'**
+  String annotationColorButton(String color);
+
+  /// No description provided for @annotationFillColorLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'{color} fill'**
+  String annotationFillColorLabel(String color);
+
+  /// No description provided for @annotationPropertiesTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Properties'**
+  String get annotationPropertiesTitle;
+
+  /// No description provided for @annotationPropertiesSelected.
+  ///
+  /// In en, this message translates to:
+  /// **'Selected: {tool}'**
+  String annotationPropertiesSelected(String tool);
+
+  /// No description provided for @annotationPropertiesTool.
+  ///
+  /// In en, this message translates to:
+  /// **'Tool: {tool}'**
+  String annotationPropertiesTool(String tool);
+
+  /// No description provided for @annotationWatermarkTextLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Watermark text'**
+  String get annotationWatermarkTextLabel;
+
+  /// No description provided for @annotationTextContentLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Text content'**
+  String get annotationTextContentLabel;
+
+  /// No description provided for @annotationTextHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter the words to render'**
+  String get annotationTextHint;
+
+  /// No description provided for @annotationFontSizeLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Font size: {size} px'**
+  String annotationFontSizeLabel(int size);
+
+  /// No description provided for @annotationNoOverlayImage.
+  ///
+  /// In en, this message translates to:
+  /// **'No overlay image selected.'**
+  String get annotationNoOverlayImage;
+
+  /// No description provided for @annotationProjectAsset.
+  ///
+  /// In en, this message translates to:
+  /// **'Project asset: {path}'**
+  String annotationProjectAsset(String path);
+
+  /// No description provided for @annotationChooseImage.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose image'**
+  String get annotationChooseImage;
+
+  /// No description provided for @annotationReplaceImage.
+  ///
+  /// In en, this message translates to:
+  /// **'Replace image'**
+  String get annotationReplaceImage;
+
+  /// No description provided for @annotationFillShape.
+  ///
+  /// In en, this message translates to:
+  /// **'Fill shape'**
+  String get annotationFillShape;
+
+  /// No description provided for @annotationFillShapeDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Uses the selected fill color.'**
+  String get annotationFillShapeDescription;
+
+  /// No description provided for @annotationStrokeWidthLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Stroke width: {width} px'**
+  String annotationStrokeWidthLabel(int width);
+
+  /// No description provided for @annotationOpacityLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Opacity: {percent}%'**
+  String annotationOpacityLabel(int percent);
+
+  /// No description provided for @annotationDragCreateHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Drag on the bounded preview to create. Select an annotation to drag it or pull its corner handle to resize.'**
+  String get annotationDragCreateHint;
+
+  /// No description provided for @annotationLoadProjectHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Load a created project to edit annotation geometry.'**
+  String get annotationLoadProjectHint;
+
+  /// No description provided for @annotationGeometryHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Geometry is stored in document pixels and rendered authoritatively by Rust.'**
+  String get annotationGeometryHelp;
+
+  /// No description provided for @annotationPropertiesToggle.
+  ///
+  /// In en, this message translates to:
+  /// **'Annotation properties'**
+  String get annotationPropertiesToggle;
+
+  /// No description provided for @annotationImageUnsupportedFormat.
+  ///
+  /// In en, this message translates to:
+  /// **'Image overlays support PNG and JPEG project assets.'**
+  String get annotationImageUnsupportedFormat;
+
+  /// No description provided for @annotationImageNoLongerAvailable.
+  ///
+  /// In en, this message translates to:
+  /// **'The selected image is no longer available.'**
+  String get annotationImageNoLongerAvailable;
+
+  /// No description provided for @annotationProjectDirectoryUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'The project directory is unavailable.'**
+  String get annotationProjectDirectoryUnavailable;
+
+  /// No description provided for @annotationAssetDirectoryEscapes.
+  ///
+  /// In en, this message translates to:
+  /// **'The annotation asset directory escapes the project.'**
+  String get annotationAssetDirectoryEscapes;
+
+  /// No description provided for @annotationCopiedAssetEscapes.
+  ///
+  /// In en, this message translates to:
+  /// **'The copied annotation asset escapes the project.'**
+  String get annotationCopiedAssetEscapes;
+
+  /// No description provided for @discoveryNoConfidentSequences.
+  ///
+  /// In en, this message translates to:
+  /// **'No confident sequences found'**
+  String get discoveryNoConfidentSequences;
+
+  /// No description provided for @discoveryNoConfidentSequencesMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Rust left these screenshots ungrouped so unrelated images are never combined automatically.'**
+  String get discoveryNoConfidentSequencesMessage;
+
+  /// No description provided for @discoverySuggestedSequences.
+  ///
+  /// In en, this message translates to:
+  /// **'Suggested sequences'**
+  String get discoverySuggestedSequences;
+
+  /// No description provided for @discoverySuggestedSequencesHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Select one visually ordered sequence to create or review.'**
+  String get discoverySuggestedSequencesHint;
+
+  /// No description provided for @discoverySequenceCardTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Sequence {number} · {count} screenshots'**
+  String discoverySequenceCardTitle(int number, int count);
+
+  /// No description provided for @discoveryConfidenceLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'{value}% confidence'**
+  String discoveryConfidenceLabel(int value);
+
+  /// No description provided for @discoveryPositionLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Position {order}: {name}'**
+  String discoveryPositionLabel(int order, String name);
+
+  /// No description provided for @discoveryNeedsManualReview.
+  ///
+  /// In en, this message translates to:
+  /// **'Needs manual review · {count}'**
+  String discoveryNeedsManualReview(int count);
+
+  /// No description provided for @discoveryUngroupedDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'These images were ambiguous or unrelated. They are excluded from every automatic project.'**
+  String get discoveryUngroupedDescription;
+
+  /// No description provided for @discoveryReviewManually.
+  ///
+  /// In en, this message translates to:
+  /// **'Review manually'**
+  String get discoveryReviewManually;
+
+  /// No description provided for @projectBrowserIndexStatusFailedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Recent projects need attention'**
+  String get projectBrowserIndexStatusFailedTitle;
+
+  /// No description provided for @projectBrowserIndexStatusFailedMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'The recent-project index could not be restored.'**
+  String get projectBrowserIndexStatusFailedMessage;
+
+  /// No description provided for @projectBrowserIndexStatusRebuildingTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Rebuilding recent projects'**
+  String get projectBrowserIndexStatusRebuildingTitle;
+
+  /// No description provided for @projectBrowserIndexStatusRebuildingMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'The auxiliary index is being recreated from portable project folders. Project data remains unchanged.'**
+  String get projectBrowserIndexStatusRebuildingMessage;
+
+  /// No description provided for @projectBrowserIndexStatusLoadingTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Loading recent projects'**
+  String get projectBrowserIndexStatusLoadingTitle;
+
+  /// No description provided for @projectBrowserIndexStatusLoadingMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Checking the application index before projects are restored.'**
+  String get projectBrowserIndexStatusLoadingMessage;
+
+  /// No description provided for @dropImagesToImport.
+  ///
+  /// In en, this message translates to:
+  /// **'Drop images to import'**
+  String get dropImagesToImport;
 }
 
 class _AppLocalizationsDelegate

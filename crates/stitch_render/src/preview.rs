@@ -16,8 +16,9 @@ use crate::compositing::CompositeOptions;
 use crate::tiled_canvas::{
     apply_border, apply_scaled_reconstruction_regions, atomic_save_png, blend_pixel, build_layout,
     build_reconstruction_regions, document_view, effective_border_width, has_png_signature,
-    png_row_pixel, project_sources, rgba_bytes, shifted_annotations, source_pixel_is_visible,
-    validate_render_request, validate_source_dimensions, CanvasLayout, PlacedSource, ViewRect,
+    png_row_pixel, project_sources, rgba_bytes, seam_y_at, shifted_annotations,
+    source_pixel_is_visible, validate_render_request, validate_source_dimensions, CanvasLayout,
+    PlacedSource, ViewRect,
 };
 
 const PREVIEW_MAX_DIMENSION: u32 = 4096;
@@ -26,6 +27,15 @@ const PREVIEW_MEMORY_BUDGET: usize = 256 * 1024 * 1024;
 pub fn render_preview(
     project_dir: &Path,
     max_dimension: u32,
+) -> Result<(PathBuf, u32, u32), String> {
+    render_preview_with_options(project_dir, max_dimension, true)
+}
+
+/// Render a document preview, optionally excluding annotations.
+pub fn render_preview_with_options(
+    project_dir: &Path,
+    max_dimension: u32,
+    include_annotations: bool,
 ) -> Result<(PathBuf, u32, u32), String> {
     if max_dimension == 0 {
         return Err("preview maximum dimension must be greater than zero".into());
@@ -82,7 +92,7 @@ pub fn render_preview(
     let reconstruction = build_reconstruction_regions(&sources, &doc, &layout, &options)?;
     apply_scaled_reconstruction_regions(&mut preview, &reconstruction, view, scale);
 
-    if options.enable_annotations && !doc.annotations.is_empty() {
+    if include_annotations && options.enable_annotations && !doc.annotations.is_empty() {
         let shifted = shifted_annotations(&doc.annotations, view.x, view.y);
         render_annotations_with_assets(
             &mut preview,
@@ -223,7 +233,9 @@ fn decode_png_preview_streaming(
     let file = File::open(path)
         .map_err(|error| format!("open PNG preview source {}: {error}", path.display()))?;
     let mut decoder = png::Decoder::new(BufReader::new(file));
-    decoder.set_transformations(png::Transformations::ALPHA | png::Transformations::STRIP_16);
+    decoder.set_transformations(
+        png::Transformations::ALPHA | png::Transformations::STRIP_16 | png::Transformations::EXPAND,
+    );
     let mut reader = decoder
         .read_info()
         .map_err(|error| format!("decode PNG preview header {}: {error}", path.display()))?;
@@ -328,10 +340,6 @@ pub fn render_seam_preview_crop(
         .ok_or_else(|| "below source not found".to_string())?;
     let above_path = project_dir.join(&above_source.local_path);
     let below_path = project_dir.join(&below_source.local_path);
-    let above = stitch_formats::decode_image(&above_path)?.into_rgba8();
-    let below = stitch_formats::decode_image(&below_path)?.into_rgba8();
-    validate_source_dimensions(above_source, &above_path, above.width(), above.height())?;
-    validate_source_dimensions(below_source, &below_path, below.width(), below.height())?;
 
     let offset_x = stitch
         .alignment
@@ -342,31 +350,25 @@ pub fn render_seam_preview_crop(
         .offset_y
         .saturating_add(stitch.manual_offset_adjustment.1);
     let real_overlap = above_source_overlap(
-        above.width(),
-        above.height(),
-        below.width(),
-        below.height(),
+        above_source.width,
+        above_source.height,
+        below_source.width,
+        below_source.height,
         offset_x,
         offset_y,
     )
     .map(|bounds| (bounds.x, bounds.y, bounds.width, bounds.height));
     let preview_bounds = real_overlap.unwrap_or_else(|| {
-        // Rejected/unrelated pairs can have no geometric intersection. Keep
-        // their selected-pair preview useful by showing the shared source
-        // bounds as a deterministic fallback crop.
         (
             0,
             0,
-            above.width().min(below.width()),
-            above.height().min(below.height()),
+            above_source.width.min(below_source.width),
+            above_source.height.min(below_source.height),
         )
     });
     if preview_bounds.2 == 0 || preview_bounds.3 == 0 {
         return Err("selected pair has no pixels to preview".into());
     }
-    // Selected previews cover the complete overlap and are downscaled when
-    // necessary. The viewport remains in source coordinates so UI gestures
-    // still author full-resolution seam paths across 5K/8K screenshots.
     let view = viewport.unwrap_or(preview_bounds);
     if view.2 == 0 || view.3 == 0 {
         return Err("seam viewport must have non-zero dimensions".into());
@@ -376,6 +378,42 @@ pub fn render_seam_preview_crop(
     }
     if view.0.checked_add(view.2).is_none() || view.1.checked_add(view.3).is_none() {
         return Err("seam viewport bounds overflow".into());
+    }
+
+    // Decode only the viewport region to stay within the memory budget.
+    let full_above =
+        stitch_core::decode::decode_image_region(&above_path, view.0, view.1, view.2, view.3)
+            .map_err(|error| format!("region decode above source: {error}"))?;
+    if view.0 > above_source.width || view.1 > above_source.height {
+        return Err("above source viewport starts outside the image".into());
+    }
+    let above = &full_above;
+
+    let below_left = (i64::from(view.0) - i64::from(offset_x))
+        .clamp(0, i64::from(below_source.width.saturating_sub(1)));
+    let below_top = (i64::from(view.1) - i64::from(offset_y))
+        .clamp(0, i64::from(below_source.height.saturating_sub(1)));
+    let below_limit_x = i64::from(view.0.saturating_add(view.2)) - i64::from(offset_x);
+    let below_limit_y = i64::from(view.1.saturating_add(view.3)) - i64::from(offset_y);
+    let below_right = below_limit_x.clamp(0, i64::from(below_source.width));
+    let below_bottom = below_limit_y.clamp(0, i64::from(below_source.height));
+    let below_w = below_right.saturating_sub(below_left) as u32;
+    let below_h = below_bottom.saturating_sub(below_top) as u32;
+    let full_below: RgbaImage;
+    let below: &RgbaImage;
+    if below_w == 0 || below_h == 0 {
+        full_below = RgbaImage::new(view.2, view.3);
+        below = &full_below;
+    } else {
+        full_below = stitch_core::decode::decode_image_region(
+            &below_path,
+            below_left as u32,
+            below_top as u32,
+            below_w,
+            below_h,
+        )
+        .map_err(|error| format!("region decode below source: {error}"))?;
+        below = &full_below;
     }
 
     let preview_scale = (f64::from(PREVIEW_MAX_DIMENSION) / f64::from(view.2.max(view.3))).min(1.0);
@@ -397,19 +435,25 @@ pub fn render_seam_preview_crop(
     let remove_floating_masks =
         doc.floating_control_mode != FloatingControlMode::PreserveEverything;
     let floating_policy = FloatingMaskPolicy::for_document(&doc);
+    let above_offset_x = view.0;
+    let above_offset_y = view.1;
     for y in 0..preview_height {
         let above_y = view.1 + source_coordinate(y, preview_height, view.3);
+        let cropped_above_y = above_y - above_offset_y;
         for x in 0..preview_width {
             let above_x = view.0 + source_coordinate(x, preview_width, view.2);
-            let above_pixel = (above_x < above.width() && above_y < above.height())
-                .then(|| *above.get_pixel(above_x, above_y));
+            let cropped_above_x = above_x - above_offset_x;
+            let above_pixel = (cropped_above_x < above.width() && cropped_above_y < above.height())
+                .then(|| *above.get_pixel(cropped_above_x, cropped_above_y));
             let below_x = i64::from(above_x) - i64::from(offset_x);
             let below_y = i64::from(above_y) - i64::from(offset_y);
-            let below_pixel = (below_x >= 0
-                && below_y >= 0
-                && below_x < i64::from(below.width())
-                && below_y < i64::from(below.height()))
-            .then(|| *below.get_pixel(below_x as u32, below_y as u32));
+            let cropped_below_x = below_x - below_left;
+            let cropped_below_y = below_y - below_top;
+            let below_pixel = (cropped_below_x >= 0
+                && cropped_below_y >= 0
+                && cropped_below_x < i64::from(below.width())
+                && cropped_below_y < i64::from(below.height()))
+            .then(|| *below.get_pixel(cropped_below_x as u32, cropped_below_y as u32));
             let above_allowed = above_pixel.is_some_and(|_| {
                 !remove_floating_masks
                     || !stitch
@@ -424,8 +468,7 @@ pub fn render_seam_preview_crop(
                                 && floating_policy.removes_mask(stitch.id, mask_index, mask)
                         })
             });
-            let seam_y =
-                seam_y_at_local(&stitch.seam_path, f64::from(above_x)).unwrap_or(seam_midpoint);
+            let seam_y = seam_y_at(&stitch.seam_path, f64::from(above_x)).unwrap_or(seam_midpoint);
             let choose_below =
                 below_pixel.is_some() && (!above_allowed || f64::from(above_y) >= seam_y);
             if choose_below {
@@ -460,27 +503,6 @@ pub fn render_seam_preview_crop(
         seam_path: stitch.seam_path.clone(),
         floating_masks: stitch.floating_masks.clone(),
     })
-}
-
-fn seam_y_at_local(path: &[(f64, f64)], x: f64) -> Option<f64> {
-    let first = *path.first()?;
-    if path.len() == 1 {
-        return Some(first.1);
-    }
-    for pair in path.windows(2) {
-        let (x0, y0) = pair[0];
-        let (x1, y1) = pair[1];
-        if x >= x0.min(x1) && x <= x0.max(x1) {
-            if (x1 - x0).abs() <= f64::EPSILON {
-                return Some((y0 + y1) / 2.0);
-            }
-            let t = (x - x0) / (x1 - x0);
-            return Some(y0 + (y1 - y0) * t);
-        }
-    }
-    path.iter()
-        .min_by(|left, right| (left.0 - x).abs().total_cmp(&(right.0 - x).abs()))
-        .map(|(_, y)| *y)
 }
 
 fn cleanup_seam_previews(project_dir: &Path, seam_id: Uuid, current_name: &str) {

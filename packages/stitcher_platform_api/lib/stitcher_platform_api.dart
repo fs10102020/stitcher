@@ -2,6 +2,7 @@
 library;
 
 import 'package:drift/drift.dart' show QueryExecutor;
+import 'package:flutter/widgets.dart' show Widget;
 
 enum StitchPlatform { android, windows, linux, unsupported }
 
@@ -11,7 +12,6 @@ enum PlatformCapability {
   canReceiveSharedImages,
   canShareFiles,
   canOpenContainingFolder,
-  canCaptureScreen,
   canDeleteOriginalAssets,
   canImportClipboardImage,
   canImportDroppedFiles,
@@ -195,18 +195,15 @@ abstract interface class FolderWatchService {
   Stream<FolderChange> get changes;
 }
 
-abstract interface class CaptureService {
-  Future<bool> get isAvailable;
-  Future<String?> startCapture();
-  Future<void> stopCapture();
-}
-
 abstract interface class OpenLocationService {
   Future<void> openContainingFolder(String path);
 }
 
 abstract interface class DeleteOriginalAssetsService {
-  Future<void> requestDeletion(List<String> originalReferences);
+  bool canDeleteReference(String originalReference);
+
+  /// Returns whether the user approved the platform deletion request.
+  Future<bool> requestDeletion(List<String> originalReferences);
 }
 
 abstract interface class TemporaryAssetService {
@@ -231,6 +228,15 @@ abstract interface class ClipboardImageImportService {
 /// or Windows file-open arguments) before they enter an import flow.
 abstract interface class ExternalFileImportService {
   Future<List<PlatformAsset>> importPaths(List<String> paths);
+}
+
+/// Hosts the platform drag target without leaking plugin types into features.
+abstract interface class FileDropTargetService {
+  Widget buildDropTarget({
+    required Widget child,
+    required void Function(bool active) onDragActiveChanged,
+    required void Function(List<String> paths) onPathsDropped,
+  });
 }
 
 abstract interface class PlatformEventService {
@@ -304,7 +310,6 @@ class PlatformServiceBundle {
   final MediaDiscoveryService? mediaDiscoveryService;
   final ShareService? shareService;
   final FolderWatchService? folderWatchService;
-  final CaptureService? captureService;
   final OpenLocationService? openLocationService;
   final DeleteOriginalAssetsService? deleteOriginalAssetsService;
   final ApplicationIndexStorageService? applicationIndexStorageService;
@@ -313,6 +318,7 @@ class PlatformServiceBundle {
   final SharedImageQueueService? sharedImageQueueService;
   final ClipboardImageImportService? clipboardImageImportService;
   final ExternalFileImportService? externalFileImportService;
+  final FileDropTargetService? fileDropTargetService;
   final VideoImportService? videoImportService;
   final PlatformEventService? platformEventService;
 
@@ -326,7 +332,6 @@ class PlatformServiceBundle {
     this.mediaDiscoveryService,
     this.shareService,
     this.folderWatchService,
-    this.captureService,
     this.openLocationService,
     this.deleteOriginalAssetsService,
     this.applicationIndexStorageService,
@@ -335,6 +340,7 @@ class PlatformServiceBundle {
     this.sharedImageQueueService,
     this.clipboardImageImportService,
     this.externalFileImportService,
+    this.fileDropTargetService,
     this.videoImportService,
     this.platformEventService,
   }) : capabilities = Set.unmodifiable(capabilities) {
@@ -355,10 +361,6 @@ class PlatformServiceBundle {
           openLocationService != null,
     );
     assert(
-      !this.capabilities.contains(PlatformCapability.canCaptureScreen) ||
-          captureService != null,
-    );
-    assert(
       !this.capabilities.contains(PlatformCapability.canDeleteOriginalAssets) ||
           deleteOriginalAssetsService != null,
     );
@@ -368,16 +370,14 @@ class PlatformServiceBundle {
     );
     assert(
       !this.capabilities.contains(PlatformCapability.canImportDroppedFiles) ||
-          externalFileImportService != null,
+          (externalFileImportService != null && fileDropTargetService != null),
     );
     assert(
       !this.capabilities.contains(PlatformCapability.canImportVideo) ||
           videoImportService != null,
     );
     assert(
-      !this.capabilities.contains(
-            PlatformCapability.canExportSlicedImages,
-          ) ||
+      !this.capabilities.contains(PlatformCapability.canExportSlicedImages) ||
           slicedExportDestinationService != null,
     );
     assert(

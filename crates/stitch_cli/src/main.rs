@@ -388,7 +388,8 @@ fn cmd_stitch_plain(
         }
     }
 
-    atomic_save_png(&full, output)?;
+    stitch_render::atomic_save_png(&full, output)
+        .map_err(|error| anyhow::anyhow!("save PNG: {error}"))?;
     println!("Saved to {}", output.display());
     Ok(())
 }
@@ -401,6 +402,10 @@ fn cmd_stitch_command(
     plain: bool,
 ) -> Result<(), anyhow::Error> {
     if plain {
+        eprintln!(
+            "warning: --plain is deprecated and will be removed in a future release; \
+             prefer the default project renderer"
+        );
         cmd_stitch_plain(directory, output, mode, order)
     } else {
         cmd_stitch_project(directory, output, mode, order)
@@ -448,9 +453,9 @@ fn cmd_stitch_project_with_announce(
     }
 
     let options = stitch_render::CompositeOptions {
-        enable_annotations: false,
-        enable_seams: false,
-        enable_floating_removal: false,
+        enable_annotations: true,
+        enable_seams: true,
+        enable_floating_removal: true,
         ..stitch_render::CompositeOptions::default()
     };
     stitch_render::tiled_canvas::render_to_file(Path::new("."), &document, output, &options)
@@ -1342,22 +1347,26 @@ fn dump_alignment_diagnostics(
         32,
     );
 
-    atomic_save_png(
+    stitch_render::atomic_save_png(
         &build_difference_diagnostic(&above_gray, &below_gray, result),
         &directory.join("diff.png"),
-    )?;
-    atomic_save_png(
+    )
+    .map_err(|error| anyhow::anyhow!("save PNG: {error}"))?;
+    stitch_render::atomic_save_png(
         &build_correlation_diagnostic(&phase),
         &directory.join("correlation-peaks.png"),
-    )?;
-    atomic_save_png(
+    )
+    .map_err(|error| anyhow::anyhow!("save PNG: {error}"))?;
+    stitch_render::atomic_save_png(
         &build_seam_diagnostic(&above.to_rgba8(), &below_gray, result),
         &directory.join("seam-overlay.png"),
-    )?;
-    atomic_save_png(
+    )
+    .map_err(|error| anyhow::anyhow!("save PNG: {error}"))?;
+    stitch_render::atomic_save_png(
         &build_motion_diagnostic(&above.to_rgba8(), &motion, result),
         &directory.join("motion-classification.png"),
-    )?;
+    )
+    .map_err(|error| anyhow::anyhow!("save PNG: {error}"))?;
     Ok(())
 }
 
@@ -1549,27 +1558,6 @@ fn draw_rect_outline(
     }
 }
 
-fn atomic_save_png(image: &RgbaImage, output: &Path) -> Result<(), anyhow::Error> {
-    let parent = output.parent().unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(parent)?;
-    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
-    DynamicImage::ImageRgba8(image.clone())
-        .write_to(temporary.as_file_mut(), image::ImageFormat::Png)?;
-    temporary.as_file().sync_all()?;
-    match temporary.persist(output) {
-        Ok(_) => Ok(()),
-        Err(error) if output.exists() => {
-            std::fs::remove_file(output)?;
-            error
-                .file
-                .persist(output)
-                .map(|_| ())
-                .map_err(|persist_error| persist_error.error.into())
-        }
-        Err(error) => Err(error.error.into()),
-    }
-}
-
 fn cmd_render(project_dir: &Path, output: &Path) -> Result<(), anyhow::Error> {
     let doc =
         project::load_project(project_dir).map_err(|e| anyhow::anyhow!("load project: {:?}", e))?;
@@ -1627,7 +1615,7 @@ fn cmd_project_load(path: &Path) -> Result<(), anyhow::Error> {
         doc.total_canvas_height()
     );
 
-    let positions = project::compute_source_positions(&doc);
+    let positions = project::compute_source_positions_i64(&doc);
     for (id, x, y) in &positions {
         if let Some(s) = doc.sources.iter().find(|s| &s.id == id) {
             println!(
@@ -1712,7 +1700,7 @@ fn cmd_project_info(path: &Path) -> Result<(), anyhow::Error> {
     println!("  format: {:?}", doc.export_settings.format);
     println!("  borders: {}", doc.export_settings.include_borders);
 
-    let positions = project::compute_source_positions(&doc);
+    let positions = project::compute_source_positions_i64(&doc);
     println!();
     println!("-- Computed Layout --");
     for (_id, x, y) in &positions {

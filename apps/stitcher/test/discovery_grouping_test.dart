@@ -254,15 +254,21 @@ Widget _discoveryApp(StitchEngineGateway gateway) {
       platformServicesProvider.overrideWithValue(_platformServices),
       stitchEngineProvider.overrideWithValue(gateway),
     ],
-    child: const MaterialApp(
-      localizationsDelegates: [
+    child: MaterialApp(
+      localizationsDelegates: const [
         AppLocalizations.delegate,
         GlobalMaterialLocalizations.delegate,
         GlobalWidgetsLocalizations.delegate,
         GlobalCupertinoLocalizations.delegate,
       ],
       supportedLocales: AppLocalizations.supportedLocales,
-      home: Scaffold(body: DiscoveryScreen(embedded: true)),
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(
+          size: const Size(1280, 800),
+        ),
+        child: child!,
+      ),
+      home: const Scaffold(body: DiscoveryScreen(embedded: true)),
     ),
   );
 }
