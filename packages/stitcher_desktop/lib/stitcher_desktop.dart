@@ -24,7 +24,11 @@ import 'file_drop.dart';
 import 'media_discovery.dart';
 import 'video_import.dart';
 
-PlatformServiceBundle createDesktopPlatformServices(StitchPlatform platform) {
+PlatformServiceBundle createDesktopPlatformServices(
+  StitchPlatform platform, {
+  Future<Directory> Function()? documentsDirectory,
+  ExportDestinationService? exportDestinationService,
+}) {
   assert(
     platform == StitchPlatform.linux || platform == StitchPlatform.windows,
   );
@@ -68,14 +72,18 @@ PlatformServiceBundle createDesktopPlatformServices(StitchPlatform platform) {
     },
     importService: DesktopImportService(platform),
     mediaDiscoveryService: mediaDiscoveryService,
-    exportDestinationService: DesktopExportDestinationService(),
+    exportDestinationService:
+        exportDestinationService ?? DesktopExportDestinationService(),
     slicedExportDestinationService: DesktopSlicedExportDestinationService(),
     shareService: supportsFileSharing ? DesktopShareService() : null,
     folderWatchService: folderWatchService,
     openLocationService: DesktopOpenLocationService(platform),
-    applicationIndexStorageService:
-        const DesktopApplicationIndexStorageService(),
-    projectStorageService: const DesktopProjectStorageService(),
+    applicationIndexStorageService: documentsDirectory == null
+        ? const DesktopApplicationIndexStorageService()
+        : DesktopApplicationIndexStorageService.forTesting(documentsDirectory),
+    projectStorageService: documentsDirectory == null
+        ? const DesktopProjectStorageService()
+        : DesktopProjectStorageService.forTesting(documentsDirectory),
     temporaryAssetService: const DesktopTemporaryAssetService(),
     clipboardImageImportService: clipboardImageImportService,
     externalFileImportService: externalFileImportService,

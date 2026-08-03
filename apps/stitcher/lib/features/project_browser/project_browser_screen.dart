@@ -155,12 +155,12 @@ class _ProjectBrowserBody extends StatelessWidget {
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-            child: _ProjectIndexStatus(
-              state: indexBootstrap,
-              strings: strings,
-              retryLabel: strings.commonRetry,
-              onRetry: onRetryIndex,
-            ),
+          child: _ProjectIndexStatus(
+            state: indexBootstrap,
+            strings: strings,
+            retryLabel: strings.commonRetry,
+            onRetry: onRetryIndex,
+          ),
         ),
         Expanded(child: content),
       ],
@@ -192,8 +192,7 @@ class _ProjectIndexStatus extends StatelessWidget {
           ? strings.projectBrowserIndexStatusRebuildingTitle
           : strings.projectBrowserIndexStatusLoadingTitle,
       message: failed
-          ? state.errorMessage ??
-                strings.projectBrowserIndexStatusFailedMessage
+          ? state.errorMessage ?? strings.projectBrowserIndexStatusFailedMessage
           : rebuilding
           ? strings.projectBrowserIndexStatusRebuildingMessage
           : strings.projectBrowserIndexStatusLoadingMessage,
@@ -322,6 +321,7 @@ class _ProjectCardState extends ConsumerState<_ProjectCard> {
             enabled: !_opening,
             label: strings.projectBrowserOpenProjectLabel(project.displayName),
             child: InkWell(
+              key: Key('project-browser-project:${project.id}'),
               onTap: _opening ? null : _openProject,
               child: Padding(
                 padding: const EdgeInsets.all(16),

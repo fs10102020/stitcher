@@ -59,6 +59,29 @@ jobs:
           python3 packaging/verify_release_version.py "${{ steps.metadata.outputs.version }}"
           python3 packaging/validate_distribution.py "${{ steps.metadata.outputs.version }}"
 
+      - name: Verify the exact tag SHA passed the Quality gates
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ steps.metadata.outputs.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          quality_run="$(gh run list \
+            --repo "${GITHUB_REPOSITORY}" \
+            --workflow checks.yml \
+            --commit "${RELEASE_SHA}" \
+            --status success \
+            --limit 1 \
+            --json databaseId,headSha \
+            --jq '(.[0] // empty) | "\(.databaseId) \(.headSha)"')"
+          if [[ -z "${quality_run}" ]]; then
+            echo "::error::No successful Quality gates run exists for ${RELEASE_SHA}."
+            exit 1
+          fi
+          read -r quality_run_id quality_run_sha <<< "${quality_run}"
+          test "${quality_run_sha}" = "${RELEASE_SHA}"
+          echo "Quality gate ${quality_run_id} passed for ${RELEASE_SHA}."
+
       - name: Find successful platform runs for the exact signed tag
         id: runs
         env:

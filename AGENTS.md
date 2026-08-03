@@ -55,9 +55,11 @@ flutter test ../../packages/stitcher_android/test
 flutter test ../../packages/stitcher_desktop/test
 flutter test ../../packages/stitcher_platform_api/test
 flutter build linux --debug
+xvfb-run -a flutter test integration_test/app_journey_test.dart -d linux
 ```
 
 - Android host tests run from `apps/stitcher/android/`: `./gradlew :app:testDebugUnitTest --no-daemon --stacktrace`.
+- Android real-engine smoke tests run against the pinned API 34 x86_64 emulator: `flutter test integration_test/android_smoke_test.dart -d emulator-5554` from `apps/stitcher/`.
 - Fixture behavior is checked with `cargo run --locked --bin stitch-cli -- benchmark fixtures/`. CI also compares `fixtures/baseline.json` with tolerance `0.15`; this includes wall-clock timings and can be noisy locally.
 - Release metadata checks are `python3 packaging/verify_release_version.py <version>` then `python3 packaging/validate_distribution.py <version>`.
 
@@ -78,6 +80,7 @@ export PATH="$PWD/.tooling/flutter-sdk/flutter/bin:$PATH"
 ## Testing Traps
 
 - Flutter widget tests use `FakeAsync`; real `dart:io` futures do not complete unless wrapped in `tester.runAsync(...)`. Keep filesystem-heavy adapter checks as ordinary tests where possible.
+- Integration tests must wait for outgoing routes to disappear before touching widgets on the underlying route, and must scroll lazy lists before finding offscreen controls.
 - Adapter tests are intentionally invoked from `apps/stitcher/` using `../../packages/.../test` so they use the committed app lockfile.
 - FFT `phase_correlation` can be slow on first planner initialization. NCC fixtures must be non-uniform; constant images have zero variance.
 - `image` enables only PNG and JPEG. Do not assume GIF, TIFF, AVIF, or other default codecs exist.

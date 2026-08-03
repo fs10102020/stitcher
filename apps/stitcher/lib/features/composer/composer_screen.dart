@@ -237,7 +237,8 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
                     completer.completeError(
                       const StitchEngineException(
                         code: 'reorder_analysis_incomplete',
-                        message: 'Source reorder analysis ended without a result.',
+                        message:
+                            'Source reorder analysis ended without a result.',
                         recoverable: true,
                       ),
                     );
@@ -1592,6 +1593,7 @@ class _ComposerToolbar extends StatelessWidget {
           children: [
             Expanded(
               child: _ToolbarButton(
+                key: const Key('composer-toolbar-seams'),
                 icon: Icons.content_cut,
                 label: strings.composerSeams,
                 shortcut: strings.composerSeamsShortcut,
@@ -1616,6 +1618,7 @@ class _ComposerToolbar extends StatelessWidget {
             ),
             Expanded(
               child: _ToolbarButton(
+                key: const Key('composer-toolbar-export'),
                 icon: Icons.download_outlined,
                 label: strings.composerExport,
                 shortcut: strings.composerExportShortcut,
@@ -1636,6 +1639,7 @@ class _ToolbarButton extends StatelessWidget {
   final VoidCallback? onPressed;
 
   const _ToolbarButton({
+    super.key,
     required this.icon,
     required this.label,
     required this.shortcut,

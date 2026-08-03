@@ -1011,6 +1011,7 @@ class _ImportActions extends StatelessWidget {
             ? strings.importCreateProject
             : strings.importRequiresRustBridge,
         child: FilledButton.icon(
+          key: const Key('manual-import-create-project'),
           onPressed: busy || !canCreate ? null : onCreate,
           icon: busy
               ? const SizedBox.square(

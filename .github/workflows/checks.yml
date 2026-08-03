@@ -17,6 +17,8 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: "1"
+  CARGO_BUILD_JOBS: "2"
+  RAYON_NUM_THREADS: "2"
   FLUTTER_VERSION: 3.44.7
 
 jobs:
@@ -95,7 +97,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
-            clang cmake libgtk-3-dev liblzma-dev libstdc++-12-dev ninja-build pkg-config
+            clang cmake libgtk-3-dev liblzma-dev libstdc++-12-dev ninja-build pkg-config xvfb
 
       - name: Resolve locked Flutter dependencies
         working-directory: apps/stitcher
@@ -105,11 +107,38 @@ jobs:
         working-directory: apps/stitcher
         run: dart run build_runner build --delete-conflicting-outputs
 
-      - name: Verify generated sources are committed
+      - name: Install pinned FRB codegen and cargo-expand
         run: |
-          git diff --exit-code -- \
+          cargo install cargo-expand --version 1.0.124 --locked
+          cargo install flutter_rust_bridge_codegen --version 2.12.0 --locked
+
+      - name: Regenerate FRB bridge sources
+        run: flutter_rust_bridge_codegen generate
+
+      - name: Regenerate localization sources
+        working-directory: apps/stitcher
+        run: flutter gen-l10n
+
+      - name: Verify generated sources are committed
+        shell: bash
+        run: |
+          set -euo pipefail
+          generated_changes="$(git status --porcelain --untracked-files=all -- \
+            apps/stitcher/lib/bridge/generated \
+            crates/stitch_bridge/src/frb_generated.rs \
+            apps/stitcher/lib/l10n \
             apps/stitcher/lib/application/persistence/app_index_database.g.dart \
-            apps/stitcher/pubspec.lock
+            apps/stitcher/pubspec.lock)"
+          if [[ -n "$generated_changes" ]]; then
+            echo "$generated_changes"
+            git diff -- \
+              apps/stitcher/lib/bridge/generated \
+              crates/stitch_bridge/src/frb_generated.rs \
+              apps/stitcher/lib/l10n \
+              apps/stitcher/lib/application/persistence/app_index_database.g.dart \
+              apps/stitcher/pubspec.lock
+            exit 1
+          fi
 
       - name: Analyze Flutter and Dart packages
         working-directory: apps/stitcher
@@ -129,6 +158,11 @@ jobs:
       - name: Build the Linux app with the Rust native asset
         working-directory: apps/stitcher
         run: flutter build linux --debug
+
+      - name: Run the real-engine integration journey on Linux
+        working-directory: apps/stitcher
+        run: |
+          xvfb-run -a flutter test integration_test/app_journey_test.dart -d linux
 
   android-debug:
     name: Android debug package and Kotlin tests
@@ -176,6 +210,72 @@ jobs:
       - name: Run Android adapter unit tests
         working-directory: apps/stitcher/android
         run: ./gradlew testDebugUnitTest --no-daemon --stacktrace
+
+  android-integration:
+    name: Android emulator boot and real-engine smoke test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Android SDK components
+        run: |
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" \
+            "ndk;28.2.13676358" "emulator" "platform-tools" \
+            "system-images;android-34;google_apis;x86_64"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-linux-android
+
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-android-${{ hashFiles('Cargo.lock') }}
+
+      - name: Resolve locked Flutter dependencies
+        working-directory: apps/stitcher
+        run: flutter pub get --enforce-lockfile
+
+      - name: Boot the pinned emulator
+        run: |
+          avdmanager create avd -n ci -k "system-images;android-34;google_apis;x86_64" --device pixel_5 --force
+          nohup "$ANDROID_HOME/emulator/emulator" -avd ci \
+            -no-window -no-audio -no-boot-anim -no-snapshot \
+            -gpu swiftshader_indirect >/tmp/emulator.log 2>&1 &
+          adb wait-for-device
+          for _ in $(seq 1 120); do
+            if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+              exit 0
+            fi
+            sleep 5
+          done
+          cat /tmp/emulator.log
+          exit 1
+
+      - name: Run the Android real-engine smoke test
+        working-directory: apps/stitcher
+        run: flutter test integration_test/android_smoke_test.dart -d emulator-5554
+
+      - name: Shut down the emulator
+        if: always()
+        run: adb emu kill || true
 
   windows-debug:
     name: Windows Rust tests, Flutter tests, and app build

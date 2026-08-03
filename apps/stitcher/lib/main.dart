@@ -18,15 +18,34 @@ Future<void> main(List<String> arguments) async {
     platformServices,
     arguments,
   );
-  final stitchEngine = await _initializeStitchEngine(platformServices);
-  _bindDesktopFolderWatch(platformServices, stitchEngine);
+  await runStitcherApp(
+    platformServices: platformServices,
+    startupAssets: startupAssets,
+  );
+}
+
+/// Boots the full product runtime: platform services, the Rust engine, the
+/// desktop folder-watch binding, and the [ProviderScope] overrides. Tests may
+/// inject any subset; omitted pieces fall back to production wiring.
+@visibleForTesting
+Future<void> runStitcherApp({
+  PlatformServiceBundle? platformServices,
+  List<PlatformAsset>? startupAssets,
+  StitchEngineGateway? stitchEngine,
+}) async {
+  WidgetsFlutterBinding.ensureInitialized();
+  final services = platformServices ?? await _createPlatformServices();
+  final engine = stitchEngine ?? await _initializeStitchEngine(services);
+  _bindDesktopFolderWatch(services, engine);
 
   runApp(
     ProviderScope(
       overrides: [
-        platformServicesProvider.overrideWithValue(platformServices),
-        startupImportAssetsProvider.overrideWithValue(startupAssets),
-        stitchEngineProvider.overrideWithValue(stitchEngine),
+        platformServicesProvider.overrideWithValue(services),
+        startupImportAssetsProvider.overrideWithValue(
+          startupAssets ?? const [],
+        ),
+        stitchEngineProvider.overrideWithValue(engine),
       ],
       child: const StitcherApp(),
     ),

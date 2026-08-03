@@ -167,6 +167,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
             ),
             const SizedBox(height: 16),
             TextButton(
+              key: const Key('onboarding-skip'),
               onPressed: () async {
                 await _finish();
               },

@@ -644,6 +644,7 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
             maxWidth: 1100,
             padding: EdgeInsets.all(expanded ? 24 : 16),
             child: ListView(
+              key: const Key('export-scroll'),
               children: [
                 if (!canExport) ...[
                   StatusBanner(
@@ -704,6 +705,9 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
                   spacing: 12,
                   runSpacing: 8,
                   children: [
+                    if (exportState.completed &&
+                        exportState.projectId == project?.id)
+                      const SizedBox.shrink(key: Key('export-completed')),
                     if (exportState.completed &&
                         exportState.projectId == project?.id)
                       if (resultPath case final String path) ...[

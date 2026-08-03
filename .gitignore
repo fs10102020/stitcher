@@ -17,3 +17,4 @@ __pycache__/
 /rust_out
 .ruff_cache/
 /packages/*/pubspec.lock
+/apps/stitcher/assets/fonts/NotoSans-Regular.ttf
