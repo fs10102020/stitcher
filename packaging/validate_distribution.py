@@ -746,7 +746,6 @@ def main() -> int:
 
     packaging = ROOT / "packaging"
     release_scripts = (
-        packaging / "find_release_runs.py",
         packaging / "verify_release_assets.py",
         packaging / "publish_github_release.sh",
     )
@@ -756,13 +755,13 @@ def main() -> int:
             f"missing release publication helper: {path.relative_to(ROOT)}",
             errors,
         )
-    for path in release_scripts[:2]:
+    for path in release_scripts[:1]:
         if path.is_file():
             try:
                 compile(path.read_text(encoding="utf-8"), str(path), "exec")
             except SyntaxError as exc:
                 errors.append(f"invalid Python release helper {path.name}: {exc}")
-    publisher_script = release_scripts[2]
+    publisher_script = release_scripts[1]
     publisher_text = (
         publisher_script.read_text(encoding="utf-8")
         if publisher_script.is_file()
@@ -795,74 +794,133 @@ def main() -> int:
         )
 
     workflows = ROOT / ".github" / "workflows"
-    platform_workflows = {
-        "android.yml": (
-            "name: Android release",
-            "stitcher-${{ env.RELEASE_VERSION }}-android",
-            "android-universal.apk.sha256",
-            "android.aab.sha256",
-        ),
-        "linux.yml": (
-            "name: Linux release",
-            "stitcher-${{ env.RELEASE_VERSION }}-linux-x86_64",
-            "linux-x86_64.tar.xz.sha256",
-            "linux-x86_64.PKGBUILD",
-            "linux-x86_64.AppImage.sha256",
-            "linux-x86_64.flatpak.sha256",
-            "packaging/linux/build_appimage.sh",
-            "packaging/linux/build_flatpak.sh",
-            "LINUXDEPLOY_SHA256",
-            "flatpak build-import-bundle",
-        ),
-        "windows.yml": (
-            "name: Windows release",
-            "stitcher-${{ env.RELEASE_VERSION }}-windows-x86_64",
-            "windows-x86_64.zip.sha256",
-            "windows-x86_64-setup.exe.sha256",
-            "windows-x86_64.msix.sha256",
-            "packaging/windows/build_installer.ps1",
-            "packaging/windows/build_msix.ps1",
-            "WINDOWS_SIGNING_PFX_BASE64",
-            "WINDOWS_PACKAGE_IDENTITY_NAME",
-            "signtool.exe",
-            "TimeStamperCertificate",
-            "AppxSignature.p7x",
-        ),
-    }
-    for filename, platform_tokens in platform_workflows.items():
-        path = workflows / filename
+    release_workflow = workflows / "release.yml"
+    release_tokens = (
+        "name: Release",
+        "tags:",
+        "v*",
+        "contents: read",
+        "packaging/verify_signed_tag.sh",
+        "packaging/verify_release_version.py",
+        "packaging/validate_distribution.py",
+        "jobs:",
+        "verify:",
+        "android:",
+        "linux:",
+        "windows:",
+        "publish:",
+        "needs: [android, linux, windows]",
+        "stitcher-${{ env.RELEASE_VERSION }}-android",
+        "android-universal.apk.sha256",
+        "android.aab.sha256",
+        "ANDROID_RELEASE_CERT_SHA256",
+        "stitcher-${{ env.RELEASE_VERSION }}-linux-x86_64",
+        "linux-x86_64.tar.xz.sha256",
+        "linux-x86_64.PKGBUILD",
+        "linux-x86_64.AppImage.sha256",
+        "linux-x86_64.flatpak.sha256",
+        "packaging/linux/build_appimage.sh",
+        "packaging/linux/build_flatpak.sh",
+        "LINUXDEPLOY_SHA256",
+        "flatpak build-import-bundle",
+        "stitcher-${{ env.RELEASE_VERSION }}-windows-x86_64",
+        "windows-x86_64.zip.sha256",
+        "windows-x86_64-setup.exe.sha256",
+        "windows-x86_64.msix.sha256",
+        "packaging/windows/build_installer.ps1",
+        "packaging/windows/build_msix.ps1",
+        "WINDOWS_SIGNING_PFX_BASE64",
+        "WINDOWS_PACKAGE_IDENTITY_NAME",
+        "WINDOWS_SIGNING_CERT_THUMBPRINT",
+        "actions/upload-artifact",
+        "if-no-files-found: error",
+        "retention-days: 30",
+        "actions/download-artifact",
+        "packaging/verify_release_assets.py",
+        "apksigner",
+        "jarsigner -verify -strict",
+        "osslsigncode verify",
+        "windows-x86_64-setup.exe",
+        "--appimage-extract",
+        "packaging/publish_github_release.sh",
+        "cancel-in-progress: false",
+        "Quality gates",
+        "gh run list",
+    )
+    require(
+        release_workflow.is_file(),
+        f"missing consolidated release workflow: {release_workflow.relative_to(ROOT)}",
+        errors,
+    )
+    release_text = (
+        release_workflow.read_text(encoding="utf-8")
+        if release_workflow.is_file()
+        else ""
+    )
+    for token in release_tokens:
         require(
-            path.is_file(),
-            f"missing release workflow: {path.relative_to(ROOT)}",
+            token in release_text,
+            f"release.yml is missing release safety token {token!r}",
             errors,
         )
-        text = path.read_text(encoding="utf-8") if path.is_file() else ""
-        for token in (
-            *platform_tokens,
-            "tags:",
-            "v*",
-            "contents: read",
-            "packaging/verify_signed_tag.sh",
-            "actions/upload-artifact@v4",
-            "if-no-files-found: error",
-            "retention-days: 30",
-        ):
+    for forbidden in (
+        "contents: write",
+        "gh release create",
+        "softprops/action-gh-release",
+        "ncipollo/release-action",
+        "workflow_run:",
+        "find_release_runs.py",
+    ):
+        require(
+            forbidden not in release_text,
+            f"release.yml must not use legacy mechanism {forbidden!r}",
+            errors,
+        )
+    for obsolete in (
+        "android.yml",
+        "linux.yml",
+        "windows.yml",
+        "publish-release.yml",
+    ):
+        require(
+            not (workflows / obsolete).is_file(),
+            f"obsolete workflow {obsolete} must be removed",
+            errors,
+        )
+
+    # Every third-party action must be pinned by full commit SHA so the
+    # release pipeline cannot be re-pointed by a mutable tag.
+    pinned = re.compile(r"uses:\s*[^@\s]+@[0-9a-f]{40}(?:\s+#.*)?$")
+    for workflow in workflows.iterdir():
+        if workflow.suffix != ".yml":
+            continue
+        text = workflow.read_text(encoding="utf-8")
+        for index, line in enumerate(text.splitlines(), start=1):
+            stripped = line.strip()
+            if not stripped.startswith("uses:"):
+                continue
             require(
-                token in text,
-                f"{filename} is missing release safety token {token!r}",
+                pinned.match(stripped),
+                f"{workflow.name}:{index} must pin the action by commit SHA: {stripped}",
                 errors,
             )
-        for forbidden in (
-            "contents: write",
-            "gh release create",
-            "softprops/action-gh-release",
-            "ncipollo/release-action",
-        ):
-            require(
-                forbidden not in text,
-                f"{filename} must build immutable artifacts, not publish via {forbidden!r}",
-                errors,
-            )
+
+    signer_allowlist = packaging / "signing-keys" / "RELEASE_SIGNERS"
+    require(
+        signer_allowlist.is_file(),
+        f"missing release signer allowlist: {signer_allowlist.relative_to(ROOT)}",
+        errors,
+    )
+    signer_entries = [
+        line.strip()
+        for line in signer_allowlist.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    require(
+        len(signer_entries) >= 1,
+        "the release signer allowlist must name at least one GitHub user",
+        errors,
+    )
 
     checks_workflow = workflows / "checks.yml"
     checks_text = (
@@ -877,45 +935,6 @@ def main() -> int:
         require(
             package_tests in checks_text,
             f"quality workflow does not run local package tests: {package_tests}",
-            errors,
-        )
-
-    publish_workflow = workflows / "publish-release.yml"
-    require(
-        publish_workflow.is_file(),
-        f"missing coordinated release workflow: {publish_workflow.relative_to(ROOT)}",
-        errors,
-    )
-    publish_text = (
-        publish_workflow.read_text(encoding="utf-8")
-        if publish_workflow.is_file()
-        else ""
-    )
-    for token in (
-        "workflow_run:",
-        "Android release",
-        "Linux release",
-        "Windows release",
-        "types: [completed]",
-        "actions: read",
-        "contents: write",
-        "cancel-in-progress: false",
-        "workflow_run.conclusion == 'success'",
-        "packaging/verify_signed_tag.sh",
-        "packaging/find_release_runs.py",
-        "steps.runs.outputs.ready == 'true'",
-        "packaging/verify_release_assets.py",
-        "apksigner",
-        "jarsigner -verify -strict",
-        "flatpak build-import-bundle",
-        "osslsigncode verify",
-        "windows-x86_64-setup.exe",
-        "--appimage-extract",
-        "packaging/publish_github_release.sh",
-    ):
-        require(
-            token in publish_text,
-            f"publish-release.yml is missing publication gate {token!r}",
             errors,
         )
 

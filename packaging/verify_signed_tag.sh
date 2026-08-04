@@ -40,4 +40,22 @@ if [[ "${object_type}" != "commit" || "${object_sha}" != "${GITHUB_SHA}" ]]; the
   exit 1
 fi
 
-echo "Verified signed annotated tag ${GITHUB_REF_NAME} at ${GITHUB_SHA}."
+# The signature must come from an authorized release manager, not merely from
+# any key GitHub recognizes. The allowlist names GitHub users whose verified
+# PGP keys may sign release tags.
+signer_login="$(
+  gh api "repos/${GITHUB_REPOSITORY}/git/tags/${tag_object_sha}" \
+    --jq '.verification.signer.login // empty'
+)"
+if [[ -z "${signer_login}" ]]; then
+  echo "GitHub could not identify the tag signer." >&2
+  exit 1
+fi
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+allowlist="${script_dir}/signing-keys/RELEASE_SIGNERS"
+if ! grep --quiet --extended-regexp "^${signer_login}$" "${allowlist}"; then
+  echo "Tag signer ${signer_login} is not on the release signer allowlist (${allowlist})." >&2
+  exit 1
+fi
+
+echo "Verified signed annotated tag ${GITHUB_REF_NAME} at ${GITHUB_SHA} by ${signer_login}."

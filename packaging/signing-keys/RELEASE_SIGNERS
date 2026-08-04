@@ -1,0 +1,3 @@
+# GitHub logins whose verified PGP signatures may sign release tags.
+# Committers add their own login here when they become release managers.
+frontstreet

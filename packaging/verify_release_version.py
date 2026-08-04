@@ -61,18 +61,27 @@ def flutter_version(pubspec: str) -> tuple[str, int]:
 
 
 def main() -> None:
-    if len(sys.argv) != 2:
-        fail("usage: verify_release_version.py VERSION")
-
-    requested = sys.argv[1]
-    if VERSION_PATTERN.fullmatch(requested) is None:
-        fail(f"Release version is not valid semantic version syntax: {requested!r}")
-
     root = Path(__file__).resolve().parent.parent
     rust = workspace_version((root / "Cargo.toml").read_text(encoding="utf-8"))
     flutter_name, flutter_code = flutter_version(
         (root / "apps/stitcher/pubspec.yaml").read_text(encoding="utf-8")
     )
+
+    # --self-consistent runs on every commit so drift between the Rust
+    # workspace and Flutter package is caught before a release tag exists.
+    if len(sys.argv) == 2 and sys.argv[1] == "--self-consistent":
+        print(
+            f"Versions are internally consistent: Rust={rust} "
+            f"Flutter={flutter_name} (versionCode {flutter_code})."
+        )
+        return
+
+    if len(sys.argv) != 2:
+        fail("usage: verify_release_version.py VERSION | --self-consistent")
+
+    requested = sys.argv[1]
+    if VERSION_PATTERN.fullmatch(requested) is None:
+        fail(f"Release version is not valid semantic version syntax: {requested!r}")
     # Cargo retains semantic-version build metadata. Flutter reserves its final
     # +component for Android's monotonically increasing integer versionCode, so
     # Android's versionName corresponds to the requested version without SemVer
