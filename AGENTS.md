@@ -22,7 +22,7 @@
 
 ## Project Data
 
-- `project.json` is the authoritative portable document. `project.json.recovery` is the previous valid save; writes are atomic. Drift stores only the disposable recent-project/settings/watched-folder index.
+- `project.json` is the authoritative portable document. `project.json.recovery` is the previous valid save; writes are atomic. Drift stores only the disposable recent-project/settings/watched-folder/export-presets index.
 - Rust types in `stitch_core::types` are the schema source of truth. Project JSON is `camelCase`. The loader accepts exactly `PROJECT_SCHEMA_VERSION`; schema changes bump that constant, require all persisted fields (no serde defaults), deny unknown fields, and add rejection/non-mutation tests for old, future, and malformed documents. Migrations are forbidden.
 - Managed sources apply EXIF orientation before storage and hash normalized RGBA pixels together with image dimensions, not original file bytes. Color normalization (embedded ICC via tintbox, PNG gAMA, JPEG APP2, PQ/HLG cICP tone mapping to sRGB) happens inside the shared decode path, so hashes always describe working-space pixels; stored lossless copies re-decode through the identity fast path. Rendering blends in linear light. Desktop video staging preserves PQ/HLG transfers as 16-bit PNGs with BT.2020 metadata; Android's MediaRetriever already SDR-normalizes. Managed copies are always stored as lossless PNG so re-decoding produces pixels matching the hash. Android projects always use managed copies.
 - `ExportSettings.format` is the single quality source: `ExportFormat::Jpeg(u8)` carries the JPEG quality, and `flatten_annotations` is a persisted field. There is no separate quality setting to keep in sync.
@@ -33,7 +33,7 @@
 - Linux file dialogs detect `org.freedesktop.portal.FileChooser` per operation and fall back to the classic GTK picker; Windows screenshot folders resolve through `SHGetKnownFolderPath` (dart:ffi) with the registry as fallback. Folder-watch events coalesce per path within 300 ms and inotify watch-limit exhaustion surfaces as `watchInotifyLimit`.
 - `VideoImportService.pickVideo` obeys a byte quota, a cooperative `VideoImportCancellationToken`, and an `onProgress` callback; staging aborts with `video_staging_quota_exceeded`/`video_import_cancelled`.
 - Use `AlignmentStatus::is_rejected()` in Rust and `JoinDescriptor.isRejected` in Dart. `JoinDescriptor.seamOrigin` distinguishes automatic from any manually edited seam state.
-- The only seam-editing APIs are `updateSeamConfirmed` (with explicit `manualOverride` for rejected joins) and `requestSelectedSeamPreview`; legacy `updateSeam`/`SeamAdjustment` and viewport-based previews were removed.
+- The Dart seam surface is `StitchEngineGateway.updateSeam(SeamAdjustment)` (with `manualOverride` for rejected joins) and `requestSelectedSeamPreview`; the gateway maps them onto the Rust bridge's `update_seam_confirmed`/`request_selected_seam_preview`. Viewport-based preview APIs are gone.
 
 ## Tooling
 
@@ -41,6 +41,7 @@
 - Put the local Flutter SDK on `PATH` before Flutter or FRB commands: `export PATH="$PWD/.tooling/flutter-sdk/flutter/bin:$PATH"` from the repository root.
 - Android builds use SDK platform/build-tools `36.0.0`, NDK `28.2.13676358`, and JDK 17+. Provisioned local paths are `.tooling/android-sdk` and `.tooling/jdk21/usr/lib/jvm/java-21-openjdk`; set `ANDROID_HOME`, `ANDROID_SDK_ROOT`, and `JAVA_HOME` explicitly.
 - Bound every Cargo build/test phase: `CARGO_BUILD_JOBS=2 RAYON_NUM_THREADS=2`; Rust tests also use `--test-threads=2`.
+- This environment's Cargo registry is cache-only. After adding a crate, update `Cargo.lock` from the cache with a plain `cargo build --offline` (which updates the lock) before the `--locked` gates pass; CI resolves `--locked` normally.
 - After build/test phases, inspect `pgrep -af 'cargo|rustc|flutter|dart|gradle|chromium|ffmpeg'` and terminate leaked repo-owned jobs. Do not kill the user's unrelated Chromium session.
 - **Do not upgrade AGP or Gradle.** The app requires AGP `8.11.1` with Gradle `8.14.3` because three Cargokit copies (local `rust_builder`, `irondash_engine_context 0.5.5`, `super_native_extensions 0.9.1`) call Gradle's removed `Project.exec`. Flutter's own plugin compiles against AGP `8.11.1`. The `gradlew`, `gradlew.bat`, and `gradle-wrapper.jar` are committed so release CI works from a clean checkout. Also keep `android.newDsl=false` and `android.builtInKotlin=false` in `gradle.properties` while on Flutter 3.44.
 
@@ -72,13 +73,14 @@ flutter test test/export_controller_test.dart --plain-name '<test name>'
 flutter test ../../packages/stitcher_android/test
 flutter test ../../packages/stitcher_desktop/test
 flutter test ../../packages/stitcher_platform_api/test
+flutter test ../../packages/stitcher_widgets/test
 flutter build linux --debug
 xvfb-run -a flutter test integration_test/app_journey_test.dart -d linux
 ```
 
 - Android host tests run from `apps/stitcher/android/`: `./gradlew :app:testDebugUnitTest --no-daemon --stacktrace` and `./gradlew :app:lintDebug --no-daemon --stacktrace` (lint is a CI gate).
 - Android real-engine smoke tests run against the pinned API 34 x86_64 emulator: `flutter test integration_test/android_smoke_test.dart -d emulator-5554` from `apps/stitcher/`.
-- Fixture behavior is checked with `CARGO_BUILD_JOBS=2 RAYON_NUM_THREADS=2 cargo run --locked --bin stitch-cli -- benchmark fixtures/`. CI compares against `fixtures/baseline.json` with `--baseline compare --baseline-tolerance 0.15`; this includes wall-clock timings and can be noisy locally.
+- Fixture behavior is checked with `CARGO_BUILD_JOBS=2 RAYON_NUM_THREADS=2 cargo run --locked --bin stitch-cli -- benchmark fixtures/`. CI compares against `fixtures/baseline.json` with `--baseline compare --baseline-path fixtures/baseline.json --baseline-tolerance 0.15`; this includes wall-clock timings and can be noisy locally.
 - Release tags must be annotated and signed `v<version>` tags signed by a GitHub user on the `packaging/signing-keys/RELEASE_SIGNERS` allowlist. One `release.yml` runs `verify` (tag + versions + distribution), then Android/Linux/Windows builds in parallel, then `publish` (needs all three, draft-first idempotent). Publication also requires a successful `Quality gates` run for the exact tag SHA. Metadata checks are `python3 packaging/verify_release_version.py <version>` then `python3 packaging/validate_distribution.py <version>`; every commit runs `verify_release_version.py --self-consistent`. All third-party actions are pinned by commit SHA (validated by `validate_distribution.py`). Android release signing pins the expected cert digest (`ANDROID_RELEASE_CERT_SHA256`) and Windows pins the signing-cert thumbprint (`WINDOWS_SIGNING_CERT_THUMBPRINT`).
 
 ## Generated Files
@@ -102,7 +104,10 @@ export PATH="$PWD/.tooling/flutter-sdk/flutter/bin:$PATH"
 - Adapter tests are intentionally invoked from `apps/stitcher/` using `../../packages/.../test` so they use the committed app lockfile.
 - FFT `phase_correlation` can be slow on first planner initialization. NCC fixtures must be non-uniform; constant images have zero variance.
 - `image` enables only PNG and JPEG. Do not assume GIF, TIFF, AVIF, or other default codecs exist.
-- All PNG streaming decoders (core region decode, tiled canvas, preview) require `EXPAND | ALPHA | STRIP_16`; omitting `EXPAND` corrupts indexed/palette PNGs.
+- All PNG streaming decoders (core region decode, tiled canvas, preview) require `EXPAND | ALPHA` and add `STRIP_16` only for SDR sources; files declaring a PQ/HLG `cICP` transfer decode at 16-bit (no `STRIP_16`) and are tone-mapped to sRGB. Omitting `EXPAND` corrupts indexed/palette PNGs.
+- `UnavailableStitchEngineGateway.requestPreviewPath` throws synchronously (providers.dart); widget-test fakes that pump the composer or seam editor must override it (e.g. return `Future.error`) or the first build crashes.
+- `flutter analyze` can report stale package-resolution errors (e.g. `package:dbus` or `package:desktop_drop` "URI doesn't exist") right after `flutter pub get`; kill lingering `analysis_server` processes (`pkill -f analysis_server`) and re-run before investigating.
+- Golden captures live under `test/goldens/` (deterministic test font); regenerate with `flutter test test/golden_matrix_test.dart --update-goldens`. Responsive breakpoints live in `packages/stitcher_widgets` (`StitcherBreakpoints`: compact 600, expanded 1024); `test/responsive_matrix_test.dart` pins the layout branch per width (390/800/1280).
 - Alignment preprocessing uses Rec.709 luminance. CLI grouping prefilter and seam computation intentionally use Rec.601; do not normalize them accidentally.
 
 ## Runtime Traps
