@@ -10,12 +10,15 @@ finish-args:
   - --socket=wayland
   - --socket=fallback-x11
   - --device=dri
-  # file_picker invokes a GTK/KDE chooser on Linux; force GTK-based choosers
-  # through xdg-desktop-portal when running inside the sandbox.
+  # Imports, exports, and watched folders go through the file chooser portal
+  # (org.freedesktop.portal.FileChooser). Picked folders are added to the
+  # Documents portal and stay accessible across sessions. GTK_USE_PORTAL keeps
+  # the classic-picker fallback sandbox-safe when the portal is unavailable.
+  - --talk-name=org.freedesktop.portal.*
   - --env=GTK_USE_PORTAL=1
   # Automatic screenshot discovery is read-only and limited to the user's
-  # configured Pictures directory. Imports, exports, and additional watched
-  # folders are granted explicitly through the desktop file chooser portal.
+  # configured Pictures directory. Additional watched folders are granted
+  # explicitly through the portal; the settings screen explains the grant.
   - --filesystem=xdg-pictures:ro
 modules:
   - name: stitcher

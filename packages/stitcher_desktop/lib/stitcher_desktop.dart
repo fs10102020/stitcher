@@ -22,6 +22,9 @@ import 'package:uuid/uuid.dart';
 import 'clipboard_import.dart';
 import 'file_drop.dart';
 import 'media_discovery.dart';
+import 'portal_file_dialogs.dart';
+import 'windows_known_folders.dart';
+import 'windows_known_folders.dart';
 import 'video_import.dart';
 
 PlatformServiceBundle createDesktopPlatformServices(
@@ -37,11 +40,20 @@ PlatformServiceBundle createDesktopPlatformServices(
       LinuxScreenshotPathAdapter(),
     ),
     StitchPlatform.windows => DesktopMediaDiscoveryService(
-      WindowsScreenshotPathAdapter(),
+      WindowsScreenshotPathAdapter(
+        knownFolders: WindowsShellKnownFolderResolver(),
+      ),
     ),
     _ => throw StateError('Unsupported desktop platform: $platform'),
   };
-  final folderWatchService = DesktopFolderWatchService();
+  // Linux operations detect the xdg-desktop-portal per call and fall back to
+  // the classic GTK picker when the portal is unavailable.
+  final portalDialogs = platform == StitchPlatform.linux
+      ? PortalFileDialogService()
+      : null;
+  final folderWatchService = DesktopFolderWatchService(
+    portalDialogs: portalDialogs,
+  );
   final clipboardImageImportService = DesktopClipboardImageImportService(
     platform,
   );
@@ -70,11 +82,14 @@ PlatformServiceBundle createDesktopPlatformServices(
       PlatformCapability.canReferenceExternalSources,
       if (supportsFileSharing) PlatformCapability.canShareFiles,
     },
-    importService: DesktopImportService(platform),
+    importService: DesktopImportService(platform, portalDialogs: portalDialogs),
     mediaDiscoveryService: mediaDiscoveryService,
     exportDestinationService:
-        exportDestinationService ?? DesktopExportDestinationService(),
-    slicedExportDestinationService: DesktopSlicedExportDestinationService(),
+        exportDestinationService ??
+        DesktopExportDestinationService(portalDialogs: portalDialogs),
+    slicedExportDestinationService: DesktopSlicedExportDestinationService(
+      portalDialogs: portalDialogs,
+    ),
     shareService: supportsFileSharing ? DesktopShareService() : null,
     folderWatchService: folderWatchService,
     openLocationService: DesktopOpenLocationService(platform),
@@ -168,34 +183,25 @@ class DesktopProjectStorageService implements ProjectStorageService {
 
 class DesktopImportService implements ImportService {
   final StitchPlatform platform;
+  final PortalFileDialogService? portalDialogs;
 
-  const DesktopImportService(this.platform);
+  const DesktopImportService(this.platform, {this.portalDialogs});
 
   @override
   Future<List<PlatformAsset>> pickImages({bool allowMultiple = true}) async {
     try {
-      final result = await FilePicker.platform.pickFiles(
-        allowMultiple: allowMultiple,
-        type: FileType.custom,
-        allowedExtensions: const ['png', 'jpg', 'jpeg'],
-        withData: false,
-      );
-      if (result == null) return const [];
-
+      final picked = await _portalOrPickerImagePaths(allowMultiple);
       return [
-        for (var index = 0; index < result.files.length; index++)
-          if (result.files[index].path case final String path)
-            PlatformAsset(
-              id:
-                  result.files[index].identifier ??
-                  'desktop-picker-$index-$path',
-              displayName: result.files[index].name,
-              localPath: path,
-              originalReference: path,
-              byteLength: result.files[index].size,
-              mimeType: storage_helpers.mimeTypeFor(result.files[index].name),
-              sourcePlatform: platform,
-            ),
+        for (var index = 0; index < picked.length; index++)
+          PlatformAsset(
+            id: 'desktop-picker-$index-${picked[index]}',
+            displayName: p.basename(picked[index]),
+            localPath: picked[index],
+            originalReference: picked[index],
+            byteLength: await _fileSize(picked[index]),
+            mimeType: storage_helpers.mimeTypeFor(picked[index]),
+            sourcePlatform: platform,
+          ),
       ];
     } catch (error) {
       throw PlatformServiceException(
@@ -204,6 +210,54 @@ class DesktopImportService implements ImportService {
         cause: error,
       );
     }
+  }
+
+  static Future<int> _fileSize(String path) async {
+    try {
+      return (await File(path).stat()).size;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  /// Opens the image picker through the portal when available, falling back
+  /// to the classic GTK/Windows picker per operation.
+  Future<List<String>> _portalOrPickerImagePaths(bool allowMultiple) async {
+    final portalService = portalDialogs;
+    if (portalService != null) {
+      try {
+        if (await portalService.isAvailable) {
+          final paths = await portalService.open(
+            title: 'Choose images',
+            multiple: allowMultiple,
+            filters: const [
+              ('Images', [
+                (0, '*.png'),
+                (0, '*.jpg'),
+                (0, '*.jpeg'),
+                (1, 'image/png'),
+                (1, 'image/jpeg'),
+              ]),
+            ],
+          );
+          if (paths != null) return paths;
+          return const []; // User cancelled through the portal.
+        }
+      } catch (_) {
+        // Portal failed; fall back to the classic picker.
+      }
+    }
+    final result = await FilePicker.platform.pickFiles(
+      allowMultiple: allowMultiple,
+      type: FileType.custom,
+      allowedExtensions: const ['png', 'jpg', 'jpeg'],
+      withData: false,
+    );
+    if (result == null) return const [];
+    return [
+      for (final file in result.files)
+        if (file.path case final String path) path,
+    ];
   }
 
   @override
@@ -250,11 +304,28 @@ class DesktopExternalFileImportService implements ExternalFileImportService {
 }
 
 class DesktopExportDestinationService implements ExportDestinationService {
+  final PortalFileDialogService? portalDialogs;
+
+  DesktopExportDestinationService({this.portalDialogs});
+
   @override
   Future<String?> selectExportPath({
     required String suggestedName,
     required String extension,
-  }) {
+  }) async {
+    final portalService = portalDialogs;
+    if (portalService != null) {
+      try {
+        if (await portalService.isAvailable) {
+          return await portalService.save(
+            title: 'Save stitched image',
+            suggestedName: '$suggestedName.$extension',
+          );
+        }
+      } catch (_) {
+        // Portal failed; fall back to the classic save dialog.
+      }
+    }
     return FilePicker.platform.saveFile(
       dialogTitle: 'Save stitched image',
       fileName: '$suggestedName.$extension',
@@ -279,12 +350,36 @@ class DesktopSlicedExportDestinationService
     implements SlicedExportDestinationService {
   final DesktopDirectoryPicker _pickDirectory;
 
-  DesktopSlicedExportDestinationService({DesktopDirectoryPicker? pickDirectory})
-    : _pickDirectory =
-          pickDirectory ??
-          (() => FilePicker.platform.getDirectoryPath(
-            dialogTitle: 'Choose a folder for PNG slices',
-          ));
+  DesktopSlicedExportDestinationService({
+    DesktopDirectoryPicker? pickDirectory,
+    PortalFileDialogService? portalDialogs,
+  }) : _pickDirectory =
+           pickDirectory ??
+           _portalDirectoryPicker(portalDialogs);
+
+  static DesktopDirectoryPicker _portalDirectoryPicker(
+    PortalFileDialogService? portalDialogs,
+  ) {
+    return () async {
+      final portalService = portalDialogs;
+      if (portalService != null) {
+        try {
+          if (await portalService.isAvailable) {
+            final paths = await portalService.open(
+              title: 'Choose a folder for PNG slices',
+              directory: true,
+            );
+            if (paths != null) return paths.isEmpty ? null : paths.first;
+          }
+        } catch (_) {
+          // Portal failed; fall back to the classic folder picker.
+        }
+      }
+      return FilePicker.platform.getDirectoryPath(
+        dialogTitle: 'Choose a folder for PNG slices',
+      );
+    };
+  }
 
   @override
   Future<String?> selectSlicedExportDirectory({
@@ -439,11 +534,14 @@ class DesktopShareService implements ShareService {
 
 class DesktopFolderWatchService implements FolderWatchService {
   final StreamController<FolderChange> _changes = StreamController.broadcast();
+  final PortalFileDialogService? portalDialogs;
   DesktopFolderWatchBackend? _backend;
   Timer? _pollTimer;
   String? _watchId;
   final Set<String> _orphanedWatchIds = {};
   bool _polling = false;
+
+  DesktopFolderWatchService({this.portalDialogs});
 
   void bindBackend(DesktopFolderWatchBackend backend) {
     if (_watchId != null || _orphanedWatchIds.isNotEmpty) {
@@ -457,6 +555,23 @@ class DesktopFolderWatchService implements FolderWatchService {
 
   @override
   Future<List<String>> chooseFolders() async {
+    final portalService = portalDialogs;
+    if (portalService != null) {
+      try {
+        if (await portalService.isAvailable) {
+          final paths = await portalService.open(
+            title: 'Choose a screenshot folder',
+            directory: true,
+          );
+          if (paths != null) {
+            return paths.isEmpty ? const [] : paths;
+          }
+          return const []; // User cancelled through the portal.
+        }
+      } catch (_) {
+        // Portal failed; fall back to the classic folder picker.
+      }
+    }
     final selected = await FilePicker.platform.getDirectoryPath(
       dialogTitle: 'Choose a screenshot folder',
     );

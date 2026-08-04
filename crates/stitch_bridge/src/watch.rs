@@ -1,6 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -27,6 +28,51 @@ pub struct FolderChangeEvent {
 struct WatchRegistration {
     _watcher: RecommendedWatcher,
     events: Arc<Mutex<VecDeque<FolderChangeEvent>>>,
+}
+
+/// Events for the same path within this window are coalesced into one entry so
+/// a burst of backend events (create + metadata writes, inotify split events)
+/// does not spam the polled queue.
+const EVENT_DEBOUNCE: Duration = Duration::from_millis(300);
+
+/// Push an event onto the bounded queue, coalescing burst events for the same
+/// path within [`EVENT_DEBOUNCE`]: identical kinds are deduplicated and later
+/// kinds replace earlier ones so the consumer sees one change per burst.
+fn push_change(queue: &mut VecDeque<FolderChangeEvent>, event: FolderChangeEvent) {
+    const MAX_BUFFERED_EVENTS: usize = 512;
+    if let Some(last) = queue.back() {
+        let same_path = last.paths == event.paths;
+        let within_window = event
+            .created_at_utc
+            .signed_duration_since(last.created_at_utc)
+            <= chrono::TimeDelta::from_std(EVENT_DEBOUNCE).unwrap_or_default();
+        if same_path && within_window {
+            if last.kind == event.kind {
+                return;
+            }
+            if let Some(mut merged) = queue.pop_back() {
+                merged.kind = event.kind;
+                merged.created_at_utc = event.created_at_utc;
+                queue.push_back(merged);
+            }
+            return;
+        }
+    }
+    if queue.len() == MAX_BUFFERED_EVENTS {
+        queue.pop_front();
+    }
+    queue.push_back(event);
+}
+
+/// Maps a notify watch error to a stable bridge code, separating the common
+/// inotify watch-limit exhaustion (ENOSPC) from generic failures so the UI can
+/// explain how to raise `fs.inotify.max_user_watches`.
+fn watch_error_code(error: &notify::Error) -> &'static str {
+    if matches!(&error.kind, notify::ErrorKind::MaxFilesWatch) {
+        "watchInotifyLimit"
+    } else {
+        "watchFolderFailed"
+    }
 }
 
 static WATCHES: OnceLock<Mutex<HashMap<Uuid, WatchRegistration>>> = OnceLock::new();
@@ -78,11 +124,7 @@ pub fn start_folder_watch(paths: Vec<String>) -> Result<FolderWatchHandle, Bridg
             return;
         }
         if let Ok(mut queue) = callback_events.lock() {
-            const MAX_BUFFERED_EVENTS: usize = 512;
-            if queue.len() == MAX_BUFFERED_EVENTS {
-                queue.pop_front();
-            }
-            queue.push_back(event);
+            push_change(&mut queue, event);
         }
     })
     .map_err(|error| BridgeError::new("watchInitializationFailed", error.to_string()))?;
@@ -91,7 +133,7 @@ pub fn start_folder_watch(paths: Vec<String>) -> Result<FolderWatchHandle, Bridg
         watcher
             .watch(Path::new(path), RecursiveMode::NonRecursive)
             .map_err(|error| {
-                BridgeError::recoverable("watchFolderFailed", error.to_string())
+                BridgeError::recoverable(watch_error_code(&error), error.to_string())
                     .with_details(path.clone())
             })?;
     }
@@ -227,5 +269,77 @@ mod tests {
         assert!(is_supported_image(Path::new("capture.JPEG")));
         assert!(!is_supported_image(Path::new("capture.webp")));
         assert!(!is_supported_image(Path::new("capture.gif")));
+    }
+
+    fn change(paths: Vec<&str>, kind: &str, created_at_utc: DateTime<Utc>) -> FolderChangeEvent {
+        FolderChangeEvent {
+            paths: paths.into_iter().map(str::to_owned).collect(),
+            kind: kind.into(),
+            error: None,
+            created_at_utc,
+        }
+    }
+
+    #[test]
+    fn push_change_deduplicates_identical_burst_events() {
+        let mut queue = VecDeque::new();
+        let base = Utc::now();
+        for offset in [0, 100, 200] {
+            push_change(
+                &mut queue,
+                change(
+                    vec!["/shots/a.png"],
+                    "create",
+                    base + chrono::Duration::milliseconds(offset),
+                ),
+            );
+        }
+
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue[0].paths, vec!["/shots/a.png".to_string()]);
+    }
+
+    #[test]
+    fn push_change_merges_kind_changes_for_the_same_burst() {
+        let mut queue = VecDeque::new();
+        let base = Utc::now();
+        push_change(&mut queue, change(vec!["/shots/a.png"], "create", base));
+        push_change(
+            &mut queue,
+            change(
+                vec!["/shots/a.png"],
+                "modify",
+                base + chrono::Duration::milliseconds(50),
+            ),
+        );
+
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue[0].kind, "modify");
+    }
+
+    #[test]
+    fn push_change_keeps_events_outside_the_debounce_window() {
+        let mut queue = VecDeque::new();
+        let base = Utc::now();
+        push_change(&mut queue, change(vec!["/shots/a.png"], "create", base));
+        push_change(
+            &mut queue,
+            change(
+                vec!["/shots/a.png"],
+                "create",
+                base + chrono::Duration::milliseconds(500),
+            ),
+        );
+        push_change(&mut queue, change(vec!["/shots/b.png"], "create", base));
+
+        assert_eq!(queue.len(), 3);
+    }
+
+    #[test]
+    fn watch_error_code_distinguishes_inotify_limits() {
+        let limit = notify::Error::new(notify::ErrorKind::MaxFilesWatch);
+        let generic = notify::Error::new(notify::ErrorKind::Generic("boom".into()));
+        assert_eq!(watch_error_code(&limit), "watchInotifyLimit");
+        assert_eq!(watch_error_code(&generic), "watchFolderFailed");
     }
 }
