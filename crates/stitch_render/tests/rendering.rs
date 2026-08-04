@@ -57,7 +57,7 @@ fn accepted_stitch(above: &SourceAsset, below: &SourceAsset, x: i32, y: i32) -> 
 
 fn document(sources: Vec<SourceAsset>, stitches: Vec<Stitch>) -> ProjectDocument {
     ProjectDocument {
-        version: "1".into(),
+        version: stitch_core::types::PROJECT_SCHEMA_VERSION.into(),
         engine_version: "1".into(),
         composition_mode: CompositionMode::SmartVertical,
         floating_control_mode: FloatingControlMode::RemoveRepeated,
@@ -82,6 +82,93 @@ fn render_png(
     image::open(path)
         .expect("rendered output should decode")
         .into_rgba8()
+}
+
+#[test]
+fn smart_vertical_rejects_a_missing_enabled_join_instead_of_stacking() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let above = write_source(
+        directory.path(),
+        "above.png",
+        &RgbaImage::from_pixel(4, 4, Rgba([255, 0, 0, 255])),
+        "above",
+    );
+    let below = write_source(
+        directory.path(),
+        "below.png",
+        &RgbaImage::from_pixel(4, 4, Rgba([0, 0, 255, 255])),
+        "below",
+    );
+    let mut stitch = accepted_stitch(&above, &below, 0, 2);
+    stitch.enabled = false;
+    let document = document(vec![above, below], vec![stitch]);
+
+    let error = render_to_file(
+        directory.path(),
+        &document,
+        &directory.path().join("gated.png"),
+        &CompositeOptions::default(),
+    )
+    .expect_err("smart vertical without an enabled join must not composite");
+
+    assert!(error.contains("joinRequiresReview"));
+}
+
+#[test]
+fn solid_redaction_is_opaque_regardless_of_style_opacity() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let source = write_source(
+        directory.path(),
+        "redaction-source.png",
+        &RgbaImage::from_pixel(4, 4, Rgba([10, 20, 30, 255])),
+        "redaction-source",
+    );
+    let mut document = document(vec![source], Vec::new());
+    document.annotations = vec![Annotation {
+        id: Uuid::new_v4(),
+        annotation_type: AnnotationType::SolidRedaction,
+        geometry: AnnotationGeometry {
+            x: 1.0,
+            y: 1.0,
+            width: 2.0,
+            height: 2.0,
+            points: None,
+            rotation: 0.0,
+        },
+        style: AnnotationStyle {
+            color: "#000000".into(),
+            stroke_width: 1.0,
+            fill_color: Some("#000000".into()),
+            font_size: None,
+            opacity: 0.05,
+        },
+        text: None,
+        z_order: 0,
+        visible: true,
+    }];
+
+    let output = render_png(
+        &directory,
+        &document,
+        &CompositeOptions {
+            enable_annotations: true,
+            ..CompositeOptions::default()
+        },
+        "redaction.png",
+    );
+
+    assert_eq!(*output.get_pixel(1, 1), Rgba([0, 0, 0, 255]));
+    assert_eq!(*output.get_pixel(2, 1), Rgba([0, 0, 0, 255]));
+    assert_eq!(*output.get_pixel(1, 2), Rgba([0, 0, 0, 255]));
+    assert_eq!(*output.get_pixel(2, 2), Rgba([0, 0, 0, 255]));
+}
+
+#[test]
+fn jpeg_export_rejects_an_axis_beyond_sixty_five_thousand_five_hundred() {
+    let error = stitch_render::tiled_canvas::validate_jpeg_output_dimensions(65_536, 100)
+        .expect_err("JPEG axes beyond 65535 must be rejected before rendering");
+    assert!(error.contains("jpegDimensionLimit"));
+    assert!(stitch_render::tiled_canvas::validate_jpeg_output_dimensions(65_535, 4).is_ok());
 }
 
 #[test]
@@ -619,8 +706,9 @@ fn long_png_streams_below_full_canvas_memory_size() {
 
     render_to_file(directory.path(), &document, &destination, &options)
         .expect("long PNG should stream within one MiB");
-    let decoder =
-        png::Decoder::new(fs::File::open(destination).expect("streamed output should be readable"));
+    let decoder = png::Decoder::new(std::io::BufReader::new(
+        fs::File::open(destination).expect("streamed output should be readable"),
+    ));
     let reader = decoder.read_info().expect("streamed PNG header");
 
     assert_eq!((reader.info().width, reader.info().height), (16, 20_000));
@@ -656,7 +744,7 @@ fn sliced_png_streams_long_output_into_atomic_directory() {
 }
 
 #[test]
-fn jpeg_export_is_rejected_when_estimate_exceeds_budget() {
+fn jpeg_export_streams_a_wide_image_within_a_tight_budget() {
     let directory = tempfile::tempdir().expect("temporary directory");
     let source = write_source(
         directory.path(),
@@ -672,10 +760,10 @@ fn jpeg_export_is_rejected_when_estimate_exceeds_budget() {
     };
     let destination = directory.path().join("large.jpg");
 
-    let error = render_to_file(directory.path(), &document, &destination, &options)
-        .expect_err("JPEG should be budget-gated");
+    render_to_file(directory.path(), &document, &destination, &options)
+        .expect("JPEG spooling must not require a whole-canvas budget");
 
-    assert!(error.contains("budget") && !destination.exists());
+    assert!(destination.exists());
 }
 
 #[test]

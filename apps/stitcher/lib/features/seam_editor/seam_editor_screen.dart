@@ -217,22 +217,11 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
       );
       if (!mounted) return;
       final current = _selectedJoin;
-      final descriptor = _descriptor;
-      if (current != null && descriptor != null) {
-        _adoptDescriptor(
-          _replaceJoin(
-            descriptor,
-            _copyJoin(
-              current,
-              enabled: result.enabled,
-              manualOffsetX: result.offsetX,
-              manualOffsetY: result.offsetY,
-              floatingMasks: masks ?? _floatingMasks,
-            ),
-          ),
-          preferredJoinId: current.joinId,
-          requestPreview: false,
-        );
+      if (current != null) {
+        final authoritative = await _engine.loadProject(project.id);
+        if (mounted) {
+          _adoptDescriptor(authoritative, preferredJoinId: current.joinId);
+        }
       }
       setState(() {
         _manualOffsetX = result.offsetX;
@@ -283,6 +272,7 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
   Future<void> _setFloatingMode(FloatingControlMode? mode) async {
     final project = widget.project;
     if (project == null || mode == null || _busy) return;
+    final previousMode = _floatingMode;
     setState(() {
       _floatingMode = mode;
       _busy = true;
@@ -291,10 +281,9 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
     try {
       await _engine.setFloatingControlMode(project.id, mode);
       if (!mounted) return;
-      final descriptor = _descriptor;
-      if (descriptor != null) {
-        _descriptor = _copyDescriptor(descriptor, floatingControlMode: mode);
-      }
+      final descriptor = await _engine.loadProject(project.id);
+      if (!mounted) return;
+      _adoptDescriptor(descriptor);
       setState(() {
         _busy = false;
         _notice = AppLocalizations.of(
@@ -305,12 +294,14 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
     } on StitchEngineException catch (error) {
       if (!mounted) return;
       setState(() {
+        _floatingMode = previousMode;
         _busy = false;
         _error = error.message;
       });
     } on EngineUnavailableException catch (error) {
       if (!mounted) return;
       setState(() {
+        _floatingMode = previousMode;
         _busy = false;
         _error = error.message;
       });
@@ -1431,71 +1422,6 @@ class _NudgePad extends StatelessWidget {
       ],
     );
   }
-}
-
-JoinDescriptor _copyJoin(
-  JoinDescriptor join, {
-  bool? enabled,
-  int? manualOffsetX,
-  int? manualOffsetY,
-  List<MaskRegion>? floatingMasks,
-}) {
-  return JoinDescriptor(
-    joinId: join.joinId,
-    aboveSourceId: join.aboveSourceId,
-    belowSourceId: join.belowSourceId,
-    status: join.status,
-    enabled: enabled ?? join.enabled,
-    confidence: join.confidence,
-    offsetX: join.offsetX,
-    offsetY: join.offsetY,
-    manualOffsetX: manualOffsetX ?? join.manualOffsetX,
-    manualOffsetY: manualOffsetY ?? join.manualOffsetY,
-    floatingMasks: floatingMasks ?? join.floatingMasks,
-    seamOrigin: join.seamOrigin,
-  );
-}
-
-ProjectDescriptor _replaceJoin(
-  ProjectDescriptor descriptor,
-  JoinDescriptor replacement,
-) {
-  return _copyDescriptor(
-    descriptor,
-    joins: [
-      for (final join in descriptor.joins)
-        join.joinId == replacement.joinId ? replacement : join,
-    ],
-  );
-}
-
-ProjectDescriptor _copyDescriptor(
-  ProjectDescriptor descriptor, {
-  FloatingControlMode? floatingControlMode,
-  List<JoinDescriptor>? joins,
-}) {
-  return ProjectDescriptor(
-    projectId: descriptor.projectId,
-    projectPath: descriptor.projectPath,
-    sourceCount: descriptor.sourceCount,
-    stitchCount: descriptor.stitchCount,
-    annotationCount: descriptor.annotationCount,
-    canvasWidth: descriptor.canvasWidth,
-    canvasHeight: descriptor.canvasHeight,
-    schemaVersion: descriptor.schemaVersion,
-    engineVersion: descriptor.engineVersion,
-    compositionMode: descriptor.compositionMode,
-    floatingControlMode: floatingControlMode ?? descriptor.floatingControlMode,
-    crop: descriptor.crop,
-    sources: descriptor.sources,
-    joins: joins ?? descriptor.joins,
-    annotations: descriptor.annotations,
-    savedExportFormat: descriptor.savedExportFormat,
-    savedExportQuality: descriptor.savedExportQuality,
-    savedIncludeBorders: descriptor.savedIncludeBorders,
-    savedMaxDimension: descriptor.savedMaxDimension,
-    savedSliceHeight: descriptor.savedSliceHeight,
-  );
 }
 
 String _joinStatusLabel(

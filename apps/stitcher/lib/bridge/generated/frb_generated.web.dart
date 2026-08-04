@@ -67,12 +67,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int dco_decode_box_autoadd_i_32(dynamic raw);
 
   @protected
-  PreviewViewport dco_decode_box_autoadd_preview_viewport(dynamic raw);
-
-  @protected
-  SeamAdjustment dco_decode_box_autoadd_seam_adjustment(dynamic raw);
-
-  @protected
   int dco_decode_box_autoadd_u_32(dynamic raw);
 
   @protected
@@ -243,13 +237,7 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   (double, double) dco_decode_record_f_64_f_64(dynamic raw);
 
   @protected
-  SeamAdjustment dco_decode_seam_adjustment(dynamic raw);
-
-  @protected
   SeamPreviewDescriptor dco_decode_seam_preview_descriptor(dynamic raw);
-
-  @protected
-  SeamUpdateResult dco_decode_seam_update_result(dynamic raw);
 
   @protected
   SourceDescriptor dco_decode_source_descriptor(dynamic raw);
@@ -315,12 +303,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int sse_decode_box_autoadd_i_32(SseDeserializer deserializer);
-
-  @protected
-  PreviewViewport sse_decode_box_autoadd_preview_viewport(SseDeserializer deserializer);
-
-  @protected
-  SeamAdjustment sse_decode_box_autoadd_seam_adjustment(SseDeserializer deserializer);
 
   @protected
   int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
@@ -497,13 +479,7 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   (double, double) sse_decode_record_f_64_f_64(SseDeserializer deserializer);
 
   @protected
-  SeamAdjustment sse_decode_seam_adjustment(SseDeserializer deserializer);
-
-  @protected
   SeamPreviewDescriptor sse_decode_seam_preview_descriptor(SseDeserializer deserializer);
-
-  @protected
-  SeamUpdateResult sse_decode_seam_update_result(SseDeserializer deserializer);
 
   @protected
   SourceDescriptor sse_decode_source_descriptor(SseDeserializer deserializer);
@@ -582,12 +558,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_box_autoadd_i_32(int self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_box_autoadd_preview_viewport(PreviewViewport self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_box_autoadd_seam_adjustment(SeamAdjustment self, SseSerializer serializer);
 
   @protected
   void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer);
@@ -785,13 +755,7 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_record_f_64_f_64((double, double) self, SseSerializer serializer);
 
   @protected
-  void sse_encode_seam_adjustment(SeamAdjustment self, SseSerializer serializer);
-
-  @protected
   void sse_encode_seam_preview_descriptor(SeamPreviewDescriptor self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_seam_update_result(SeamUpdateResult self, SseSerializer serializer);
 
   @protected
   void sse_encode_source_descriptor(SourceDescriptor self, SseSerializer serializer);

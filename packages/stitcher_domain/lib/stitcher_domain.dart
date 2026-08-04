@@ -255,6 +255,11 @@ class ProjectDescriptor {
   final int sourceCount;
   final int stitchCount;
   final int annotationCount;
+  /// The full uncropped document canvas dimensions.
+  final int documentWidth;
+  final int documentHeight;
+  /// The visible viewport after applying `crop` (equal to the document
+  /// dimensions when there is no crop).
   final int canvasWidth;
   final int canvasHeight;
   final String schemaVersion;
@@ -270,6 +275,7 @@ class ProjectDescriptor {
   final bool savedIncludeBorders;
   final int? savedMaxDimension;
   final int? savedSliceHeight;
+  final bool savedFlattenAnnotations;
 
   const ProjectDescriptor({
     required this.projectId,
@@ -277,6 +283,8 @@ class ProjectDescriptor {
     required this.sourceCount,
     required this.stitchCount,
     required this.annotationCount,
+    required this.documentWidth,
+    required this.documentHeight,
     required this.canvasWidth,
     required this.canvasHeight,
     required this.schemaVersion,
@@ -292,6 +300,7 @@ class ProjectDescriptor {
     this.savedIncludeBorders = false,
     this.savedMaxDimension,
     this.savedSliceHeight,
+    this.savedFlattenAnnotations = true,
   });
 }
 
@@ -834,10 +843,6 @@ class StitchEngineException implements Exception {
 abstract interface class StitchEngineGateway {
   EngineAvailability get availability;
   String get availabilityMessage;
-
-  /// Registers an indexed project path so path-based Rust calls survive app
-  /// restarts without exposing the project document to Dart.
-  void registerProject(ProjectSummary project);
 
   Future<ProjectSummary> createProject(ProjectCreationRequest request);
 

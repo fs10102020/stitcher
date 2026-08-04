@@ -205,7 +205,6 @@ class _BootstrapGateway implements StitchEngineGateway {
   final Set<String> recoveryOnlyIds;
   final List<String> loadCalls = [];
   final List<String> recoverCalls = [];
-  final Map<String, ProjectSummary> registered = {};
 
   _BootstrapGateway({this.recoveryOnlyIds = const {}});
 
@@ -214,11 +213,6 @@ class _BootstrapGateway implements StitchEngineGateway {
 
   @override
   String get availabilityMessage => 'Test engine ready.';
-
-  @override
-  void registerProject(ProjectSummary project) {
-    registered[project.id] = project;
-  }
 
   @override
   Future<ProjectDescriptor> loadProject(String projectId) async {
@@ -246,6 +240,8 @@ class _BootstrapGateway implements StitchEngineGateway {
       sourceCount: 2,
       stitchCount: 1,
       annotationCount: 0,
+      documentWidth: 100,
+      documentHeight: 100,
       canvasWidth: 100,
       canvasHeight: 180,
       schemaVersion: '3',

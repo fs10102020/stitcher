@@ -5,10 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+flate2 = "1"
 image.workspace = true
-png.workspace = true
 stitch_core = { path = "../stitch_core" }
-uuid.workspace = true
-
-[dev-dependencies]
 tempfile.workspace = true

@@ -15,8 +15,6 @@ use stitch_core::project;
 use stitch_core::seam;
 use stitch_core::types::*;
 
-type CanvasLayout = (Vec<(u32, u32)>, u32, u32);
-
 #[derive(Parser)]
 #[command(
     name = "stitch-cli",
@@ -73,9 +71,6 @@ enum Commands {
         mode: CliCompositionMode,
         #[arg(long)]
         order: Option<Vec<usize>>,
-        /// Keep the legacy direct compositor instead of the transient project renderer.
-        #[arg(long)]
-        plain: bool,
     },
     Benchmark {
         #[arg(default_value = "fixtures")]
@@ -175,8 +170,7 @@ fn main() -> Result<(), anyhow::Error> {
             output,
             mode,
             order,
-            plain,
-        } => cmd_stitch_command(&directory, &output, mode.into(), order.as_deref(), plain),
+        } => cmd_stitch_command(&directory, &output, mode.into(), order.as_deref()),
         Commands::Benchmark {
             fixtures_dir,
             json,
@@ -311,7 +305,12 @@ fn cmd_group(directory: &Path, output: Option<&Path>) -> Result<(), anyhow::Erro
         })
         .collect::<Result<Vec<_>, anyhow::Error>>()?;
 
-    let groups = grouping::group_screenshots(&sources, &image_paths);
+    let grouping_result = grouping::group_screenshots_detailed(&sources, &image_paths);
+    let groups: Vec<Vec<usize>> = grouping_result
+        .groups
+        .iter()
+        .map(|group| group.source_indices.clone())
+        .collect();
 
     if let Some(output_path) = output {
         let serializable_groups: Vec<Vec<String>> = groups
@@ -334,63 +333,13 @@ fn cmd_group(directory: &Path, output: Option<&Path>) -> Result<(), anyhow::Erro
             println!("  {}", image_paths[idx].display());
         }
     }
-
-    Ok(())
-}
-
-fn cmd_stitch_plain(
-    directory: &Path,
-    output: &Path,
-    mode: CompositionMode,
-    order: Option<&[usize]>,
-) -> Result<(), anyhow::Error> {
-    let mut image_paths = collect_image_paths(directory)?;
-    image_paths.retain(|path| path != output);
-
-    if image_paths.len() < 2 {
-        anyhow::bail!("Need at least 2 images, found {}", image_paths.len());
-    }
-
-    if let Some(order) = order {
-        image_paths = reorder_paths(&image_paths, order)?;
-    }
-
-    println!("Loading {} images...", image_paths.len());
-    let images = image_paths
-        .iter()
-        .map(|path| {
-            stitch_formats::decode_image(path)
-                .map_err(|error| anyhow::anyhow!("failed to decode {}: {error}", path.display()))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-
-    let alignments = if mode == CompositionMode::SmartVertical {
-        align_for_stitching(&images)?
-    } else {
-        Vec::new()
-    };
-    let (placements, canvas_width, canvas_height) = calculate_layout(&images, &alignments, mode)?;
-
-    println!(
-        "\nCompositing {:?} {}x{} canvas...",
-        mode, canvas_width, canvas_height
-    );
-
-    let mut full = image::RgbaImage::from_pixel(
-        canvas_width,
-        canvas_height,
-        image::Rgba([255, 255, 255, 255]),
-    );
-    for (image, &(destination_x, destination_y)) in images.iter().zip(&placements) {
-        let rgba = image.to_rgba8();
-        for (source_x, source_y, pixel) in rgba.enumerate_pixels() {
-            full.put_pixel(destination_x + source_x, destination_y + source_y, *pixel);
+    if !grouping_result.ungrouped.is_empty() {
+        println!("\nUngrouped ({}):", grouping_result.ungrouped.len());
+        for &idx in &grouping_result.ungrouped {
+            println!("  {}", image_paths[idx].display());
         }
     }
 
-    stitch_render::atomic_save_png(&full, output)
-        .map_err(|error| anyhow::anyhow!("save PNG: {error}"))?;
-    println!("Saved to {}", output.display());
     Ok(())
 }
 
@@ -399,17 +348,8 @@ fn cmd_stitch_command(
     output: &Path,
     mode: CompositionMode,
     order: Option<&[usize]>,
-    plain: bool,
 ) -> Result<(), anyhow::Error> {
-    if plain {
-        eprintln!(
-            "warning: --plain is deprecated and will be removed in a future release; \
-             prefer the default project renderer"
-        );
-        cmd_stitch_plain(directory, output, mode, order)
-    } else {
-        cmd_stitch_project(directory, output, mode, order)
-    }
+    cmd_stitch_project(directory, output, mode, order)
 }
 
 fn cmd_stitch_project(
@@ -608,124 +548,6 @@ fn reorder_paths(paths: &[PathBuf], order: &[usize]) -> Result<Vec<PathBuf>, any
         reordered.push(paths[index].clone());
     }
     Ok(reordered)
-}
-
-fn align_for_stitching(
-    images: &[image::DynamicImage],
-) -> Result<Vec<AlignmentResult>, anyhow::Error> {
-    let options = AlignmentOptions {
-        enable_floating_detection: true,
-        ..Default::default()
-    };
-
-    println!("Aligning pairs...");
-    let mut results = Vec::with_capacity(images.len().saturating_sub(1));
-    for index in 0..images.len().saturating_sub(1) {
-        print!("  Pair {}/{}: ", index + 1, images.len() - 1);
-        let result = alignment::align_pair(&images[index], &images[index + 1], &options)
-            .map_err(|error| anyhow::anyhow!("pair {} alignment failed: {error}", index + 1))?;
-        println!(
-            "{:?} confidence={:.3} overlap={}",
-            result.status, result.confidence, result.overlap_height
-        );
-        if result.status.is_rejected() {
-            anyhow::bail!(
-                "pair {} was rejected ({:?}); refusing to create a composite",
-                index + 1,
-                result.status
-            );
-        }
-        if result.status == AlignmentStatus::ReviewRecommended {
-            println!(
-                "  Pair {} should be reviewed before relying on this output",
-                index + 1
-            );
-        }
-        results.push(result);
-    }
-    Ok(results)
-}
-
-fn calculate_layout(
-    images: &[image::DynamicImage],
-    alignments: &[AlignmentResult],
-    mode: CompositionMode,
-) -> Result<CanvasLayout, anyhow::Error> {
-    if images.is_empty() {
-        anyhow::bail!("cannot calculate a layout without images");
-    }
-    if mode == CompositionMode::SmartVertical && alignments.len() != images.len().saturating_sub(1)
-    {
-        anyhow::bail!("smart vertical layout requires one alignment per adjacent pair");
-    }
-
-    let mut raw_positions = Vec::with_capacity(images.len());
-    let mut current_x = 0i64;
-    let mut current_y = 0i64;
-    for (index, image) in images.iter().enumerate() {
-        raw_positions.push((current_x, current_y));
-        if index + 1 == images.len() {
-            continue;
-        }
-
-        match mode {
-            CompositionMode::Vertical => {
-                current_y = current_y
-                    .checked_add(i64::from(image.height()))
-                    .ok_or_else(|| anyhow::anyhow!("vertical canvas height overflow"))?;
-            }
-            CompositionMode::Horizontal => {
-                current_x = current_x
-                    .checked_add(i64::from(image.width()))
-                    .ok_or_else(|| anyhow::anyhow!("horizontal canvas width overflow"))?;
-            }
-            CompositionMode::SmartVertical => {
-                let alignment = &alignments[index];
-                current_x = current_x
-                    .checked_add(i64::from(alignment.offset_x))
-                    .ok_or_else(|| anyhow::anyhow!("smart layout horizontal offset overflow"))?;
-                current_y = current_y
-                    .checked_add(i64::from(alignment.offset_y))
-                    .ok_or_else(|| anyhow::anyhow!("smart layout vertical offset overflow"))?;
-            }
-        }
-    }
-
-    let min_x = raw_positions.iter().map(|(x, _)| *x).min().unwrap_or(0);
-    let min_y = raw_positions.iter().map(|(_, y)| *y).min().unwrap_or(0);
-    let max_x = raw_positions
-        .iter()
-        .zip(images)
-        .map(|((x, _), image)| x + i64::from(image.width()))
-        .max()
-        .unwrap_or(0);
-    let max_y = raw_positions
-        .iter()
-        .zip(images)
-        .map(|((_, y), image)| y + i64::from(image.height()))
-        .max()
-        .unwrap_or(0);
-
-    let canvas_width = u32::try_from(max_x - min_x)
-        .map_err(|_| anyhow::anyhow!("canvas width exceeds supported image dimensions"))?;
-    let canvas_height = u32::try_from(max_y - min_y)
-        .map_err(|_| anyhow::anyhow!("canvas height exceeds supported image dimensions"))?;
-    if canvas_width == 0 || canvas_height == 0 {
-        anyhow::bail!("calculated canvas has zero dimensions");
-    }
-
-    let placements = raw_positions
-        .into_iter()
-        .map(|(x, y)| {
-            let x = u32::try_from(x - min_x)
-                .map_err(|_| anyhow::anyhow!("invalid horizontal placement"))?;
-            let y = u32::try_from(y - min_y)
-                .map_err(|_| anyhow::anyhow!("invalid vertical placement"))?;
-            Ok((x, y))
-        })
-        .collect::<Result<Vec<_>, anyhow::Error>>()?;
-
-    Ok((placements, canvas_width, canvas_height))
 }
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -1581,13 +1403,17 @@ fn cmd_project_create(paths: &[PathBuf], output: Option<&Path>) -> Result<(), an
         PathBuf::from("project")
     };
 
-    let ingest = IngestRequest {
-        source_paths: paths.iter().map(|p| p.to_string_lossy().into()).collect(),
-        source_platform: "cli".into(),
-        original_references: None,
-    };
+    let sources = paths
+        .iter()
+        .map(|path| IngestSource {
+            source_path: path.to_string_lossy().into(),
+            source_platform: "cli".into(),
+            original_reference: None,
+            captured_at_utc: None,
+        })
+        .collect::<Vec<_>>();
 
-    let doc = project::create_project(&ingest, &proj_dir)
+    let doc = project::create_project(&sources, &proj_dir, true, CompositionMode::SmartVertical)
         .map_err(|e| anyhow::anyhow!("create: {:?}", e))?;
 
     println!(
@@ -1777,16 +1603,6 @@ mod tests {
     }
 
     #[test]
-    fn stitch_accepts_plain_flag() {
-        let cli = Cli::try_parse_from(["stitch-cli", "stitch", "screenshots", "--plain"]).unwrap();
-
-        let Commands::Stitch { plain, .. } = cli.command else {
-            panic!("expected stitch command");
-        };
-        assert!(plain);
-    }
-
-    #[test]
     fn align_accepts_diagnostic_dump_directory() {
         let cli = Cli::try_parse_from([
             "stitch-cli",
@@ -1884,53 +1700,6 @@ mod tests {
     }
 
     #[test]
-    fn vertical_layout_places_images_top_to_bottom() {
-        let images = vec![
-            image::DynamicImage::new_rgba8(4, 2),
-            image::DynamicImage::new_rgba8(3, 5),
-        ];
-
-        let layout = calculate_layout(&images, &[], CompositionMode::Vertical).unwrap();
-
-        assert_eq!(layout, (vec![(0, 0), (0, 2)], 4, 7));
-    }
-
-    #[test]
-    fn horizontal_layout_places_images_left_to_right() {
-        let images = vec![
-            image::DynamicImage::new_rgba8(4, 2),
-            image::DynamicImage::new_rgba8(3, 5),
-        ];
-
-        let layout = calculate_layout(&images, &[], CompositionMode::Horizontal).unwrap();
-
-        assert_eq!(layout, (vec![(0, 0), (4, 0)], 7, 5));
-    }
-
-    #[test]
-    fn smart_layout_uses_document_offset_without_double_counting_overlap() {
-        let images = vec![
-            image::DynamicImage::new_rgba8(4, 10),
-            image::DynamicImage::new_rgba8(4, 10),
-        ];
-        let alignments = vec![AlignmentResult {
-            offset_y: 3,
-            offset_x: 0,
-            confidence: 1.0,
-            ambiguity: 0.0,
-            overlap_height: 7,
-            content_coverage: 1.0,
-            fixed_overlay_coverage: 0.0,
-            status: AlignmentStatus::Accepted,
-        }];
-
-        let layout =
-            calculate_layout(&images, &alignments, CompositionMode::SmartVertical).unwrap();
-
-        assert_eq!(layout, (vec![(0, 0), (0, 3)], 4, 13));
-    }
-
-    #[test]
     fn stitch_rejects_a_corrupt_image_instead_of_substituting_a_placeholder() {
         let test_directory = TestDirectory::new();
         let input_directory = test_directory.path().join("input");
@@ -1938,7 +1707,7 @@ mod tests {
         std::fs::write(input_directory.join("broken.png"), b"not an image").unwrap();
         make_test_image(&input_directory.join("valid.png"), 32, 32, [1, 2, 3, 255]);
 
-        let result = cmd_stitch_plain(
+        let result = cmd_stitch_project_silent(
             &input_directory,
             &test_directory.path().join("output.png"),
             CompositionMode::Vertical,
@@ -1956,7 +1725,7 @@ mod tests {
         make_test_image(&input_directory.join("01.png"), 8, 8, [1, 2, 3, 255]);
         make_test_image(&input_directory.join("02.png"), 8, 8, [4, 5, 6, 255]);
 
-        let result = cmd_stitch_plain(
+        let result = cmd_stitch_project_silent(
             &input_directory,
             &test_directory.path().join("output.png"),
             CompositionMode::SmartVertical,
@@ -2059,7 +1828,8 @@ mod tests {
         make_test_image(&input_directory.join("02.png"), 3, 5, [4, 5, 6, 255]);
         let output = test_directory.path().join("vertical.png");
 
-        cmd_stitch_plain(&input_directory, &output, CompositionMode::Vertical, None).unwrap();
+        cmd_stitch_project_silent(&input_directory, &output, CompositionMode::Vertical, None)
+            .unwrap();
 
         let rendered = image::open(output).unwrap();
         assert_eq!((rendered.width(), rendered.height()), (4, 7));
@@ -2074,7 +1844,8 @@ mod tests {
         make_test_image(&input_directory.join("02.png"), 3, 5, [4, 5, 6, 255]);
         let output = test_directory.path().join("horizontal.png");
 
-        cmd_stitch_plain(&input_directory, &output, CompositionMode::Horizontal, None).unwrap();
+        cmd_stitch_project_silent(&input_directory, &output, CompositionMode::Horizontal, None)
+            .unwrap();
 
         let rendered = image::open(output).unwrap();
         assert_eq!((rendered.width(), rendered.height()), (7, 5));

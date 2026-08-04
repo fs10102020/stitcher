@@ -266,6 +266,7 @@
   "exportOperationCancelled": "Exportación cancelada",
   "exportEngineErrorWithDetail": "El motor de imágenes informó: {detail}",
   "exportDestinationErrorWithDetail": "El destino de exportación informó: {detail}",
+  "exportDestinationUnavailable": "Los destinos de exportación no están disponibles en este dispositivo; elige imágenes o un destino compatible.",
   "commonAccept": "Aceptar",
   "commonReject": "Rechazar",
   "commonUndo": "Deshacer",

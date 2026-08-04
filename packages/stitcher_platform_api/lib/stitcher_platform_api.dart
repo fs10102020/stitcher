@@ -132,9 +132,6 @@ abstract interface class ExportDestinationService {
     required String extension,
   });
 
-  /// Finalizes an engine-rendered file and returns its durable path or URI.
-  Future<String> saveExport(String sourcePath, String destination);
-
   /// Finalizes an engine-rendered file when the destination picker returned a
   /// cache path that must be handed off to a platform media store. Desktop
   /// adapters normally do not need this extra handoff.

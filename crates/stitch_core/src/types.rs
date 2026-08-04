@@ -4,10 +4,11 @@ use uuid::Uuid;
 
 /// Portable project-document schema version. This is independent from the
 /// engine/package release version and is persisted in `ProjectDocument.version`.
-pub const PROJECT_SCHEMA_VERSION: &str = "3";
+/// Loading accepts exactly this version; there are no migrations.
+pub const PROJECT_SCHEMA_VERSION: &str = "4";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SourceAsset {
     pub id: Uuid,
     pub content_hash: String,
@@ -39,7 +40,7 @@ impl AlignmentStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AlignmentResult {
     pub offset_y: i32,
     pub offset_x: i32,
@@ -52,21 +53,19 @@ pub struct AlignmentResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Stitch {
     pub id: Uuid,
     pub above_source_id: Uuid,
     pub below_source_id: Uuid,
     pub alignment: AlignmentResult,
     pub seam_path: Vec<(f64, f64)>,
-    #[serde(default)]
     pub seam_origin: SeamOrigin,
     pub floating_masks: Vec<MaskRegion>,
     pub manual_offset_adjustment: (i32, i32),
     /// Explicit confirmation that a rejected alignment may still be enabled.
     /// This is deliberately separate from `seam_origin`: a hand-edited seam
     /// does not implicitly opt into rendering an unrelated/rejected pair.
-    #[serde(default)]
     pub manual_override: bool,
     pub enabled: bool,
 }
@@ -248,7 +247,7 @@ pub enum FloatingControlMode {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MaskRegion {
     pub x: u32,
     pub y: u32,
@@ -281,7 +280,7 @@ pub enum CompositionMode {
 /// from the ordered sources, composition mode, and enabled stitches whenever a
 /// document is loaded or saved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SourcePlacement {
     pub source_id: Uuid,
     pub x: i64,
@@ -290,7 +289,7 @@ pub struct SourcePlacement {
 
 /// Signed global canvas bounds. `max_x` and `max_y` are exclusive.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CanvasBounds {
     pub min_x: i64,
     pub min_y: i64,
@@ -310,29 +309,30 @@ pub enum ExportFormat {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ExportSettings {
     pub format: ExportFormat,
-    pub quality: Option<u8>,
     pub max_dimension: Option<u32>,
     pub slice_height: Option<u32>,
     pub include_borders: bool,
+    /// Whether export burns annotations into the output pixels.
+    pub flatten_annotations: bool,
 }
 
 impl Default for ExportSettings {
     fn default() -> Self {
         Self {
             format: ExportFormat::Png,
-            quality: None,
             max_dimension: None,
             slice_height: None,
             include_borders: false,
+            flatten_annotations: true,
         }
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Annotation {
     pub id: Uuid,
     pub annotation_type: AnnotationType,
@@ -361,7 +361,7 @@ pub enum AnnotationType {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AnnotationGeometry {
     pub x: f64,
     pub y: f64,
@@ -372,7 +372,7 @@ pub struct AnnotationGeometry {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AnnotationStyle {
     pub color: String,
     pub stroke_width: f64,
@@ -420,16 +420,13 @@ impl PartialEq for AnnotationGeometry {
 impl Eq for AnnotationGeometry {}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProjectDocument {
     pub version: String,
     pub engine_version: String,
-    #[serde(default)]
     pub composition_mode: CompositionMode,
-    #[serde(default)]
     pub floating_control_mode: FloatingControlMode,
     pub sources: Vec<SourceAsset>,
-    #[serde(default)]
     pub source_placements: Vec<SourcePlacement>,
     pub stitches: Vec<Stitch>,
     pub annotations: Vec<Annotation>,
@@ -438,7 +435,7 @@ pub struct ProjectDocument {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CropRect {
     pub x: u32,
     pub y: u32,
@@ -450,7 +447,7 @@ impl ProjectDocument {
     pub fn empty() -> Self {
         Self {
             version: PROJECT_SCHEMA_VERSION.into(),
-            engine_version: "1.0.0".into(),
+            engine_version: env!("CARGO_PKG_VERSION").into(),
             composition_mode: CompositionMode::default(),
             floating_control_mode: FloatingControlMode::default(),
             sources: Vec::new(),
@@ -620,27 +617,6 @@ mod seam_contract_tests {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProjectSummary {
-    pub project_id: Uuid,
-    pub source_count: usize,
-    pub stitch_count: usize,
-    pub total_canvas_height: u32,
-    pub total_canvas_width: u32,
-    pub display_name: String,
-    pub created_at: DateTime<Utc>,
-    pub modified_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct IngestRequest {
-    pub source_paths: Vec<String>,
-    pub source_platform: String,
-    pub original_references: Option<Vec<String>>,
-}
-
 /// One source accepted by the project ingestion pipeline.
 ///
 /// This is deliberately path-based: callers may provide a managed copy or a
@@ -690,8 +666,8 @@ pub enum StitchError {
     Serialization(String),
     #[error("project file not found: {0}")]
     ProjectFileMissing(String),
-    #[error("project schema version {found} is newer than supported version {supported}")]
-    UnsupportedProjectVersion { found: String, supported: String },
+    #[error("project schema version {found} is incompatible with supported version {supported}")]
+    ProjectSchemaIncompatible { found: String, supported: String },
     #[error("invalid project: {0}")]
     InvalidProject(String),
     #[error("operation cancelled")]

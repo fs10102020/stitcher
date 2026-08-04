@@ -28,7 +28,7 @@ pub fn render_preview(
     project_dir: &Path,
     max_dimension: u32,
 ) -> Result<(PathBuf, u32, u32), String> {
-    render_preview_with_options(project_dir, max_dimension, true)
+    render_preview_with_options(project_dir, max_dimension, true, PREVIEW_MEMORY_BUDGET)
 }
 
 /// Render a document preview, optionally excluding annotations.
@@ -36,9 +36,13 @@ pub fn render_preview_with_options(
     project_dir: &Path,
     max_dimension: u32,
     include_annotations: bool,
+    memory_budget_bytes: usize,
 ) -> Result<(PathBuf, u32, u32), String> {
     if max_dimension == 0 {
         return Err("preview maximum dimension must be greater than zero".into());
+    }
+    if memory_budget_bytes == 0 {
+        return Err("preview memory budget must be greater than zero".into());
     }
     let doc = project::load_project(project_dir).map_err(|error| format!("{error:?}"))?;
     let mut options = CompositeOptions::default();
@@ -54,7 +58,7 @@ pub fn render_preview_with_options(
     let preview_width = scaled_dimension(view.width, scale);
     let preview_height = scaled_dimension(view.height, scale);
     let preview_bytes = rgba_bytes(preview_width, preview_height)?;
-    if preview_bytes > PREVIEW_MEMORY_BUDGET {
+    if preview_bytes > memory_budget_bytes {
         return Err(format!(
             "bounded preview requires {preview_bytes} bytes, exceeding its memory budget"
         ));
@@ -73,8 +77,14 @@ pub fn render_preview_with_options(
             .ok_or_else(|| format!("missing source path for index {}", placement.source_index))?;
         let scaled_width = scaled_dimension(source.width, scale);
         let scaled_height = scaled_dimension(source.height, scale);
-        let resized =
-            decode_preview_source(source, path, scaled_width, scaled_height, preview_bytes)?;
+        let resized = decode_preview_source(
+            source,
+            path,
+            scaled_width,
+            scaled_height,
+            preview_bytes,
+            memory_budget_bytes,
+        )?;
         composite_scaled_source(
             &mut preview,
             &resized,
@@ -89,7 +99,7 @@ pub fn render_preview_with_options(
         );
     }
 
-    let reconstruction = build_reconstruction_regions(&sources, &doc, &layout, &options)?;
+    let reconstruction = build_reconstruction_regions(&sources, &doc, &layout, &options, || false)?;
     apply_scaled_reconstruction_regions(&mut preview, &reconstruction, view, scale);
 
     if include_annotations && options.enable_annotations && !doc.annotations.is_empty() {
@@ -184,6 +194,7 @@ fn decode_preview_source(
     scaled_width: u32,
     scaled_height: u32,
     persistent_preview_bytes: usize,
+    memory_budget_bytes: usize,
 ) -> Result<RgbaImage, String> {
     let source_bytes = rgba_bytes(source.width, source.height)?;
     let scaled_bytes = rgba_bytes(scaled_width, scaled_height)?;
@@ -193,7 +204,7 @@ fn decode_preview_source(
         .and_then(|value| value.checked_add(persistent_preview_bytes))
         .ok_or_else(|| "preview memory estimate overflows this platform".to_string())?;
 
-    if decoded_peak <= PREVIEW_MEMORY_BUDGET {
+    if decoded_peak <= memory_budget_bytes {
         let decoded = stitch_formats::decode_image(path)?;
         validate_source_dimensions(source, path, decoded.width(), decoded.height())?;
         return Ok(decoded
@@ -215,7 +226,7 @@ fn decode_preview_source(
                 .and_then(|row| value.checked_add(row.saturating_mul(4)))
         })
         .ok_or_else(|| "streaming preview memory estimate overflows this platform".to_string())?;
-    if streaming_peak > PREVIEW_MEMORY_BUDGET {
+    if streaming_peak > memory_budget_bytes {
         return Err(format!(
             "preview source {} cannot be downsampled within the bounded preview budget",
             path.display()
@@ -369,7 +380,23 @@ pub fn render_seam_preview_crop(
     if preview_bounds.2 == 0 || preview_bounds.3 == 0 {
         return Err("selected pair has no pixels to preview".into());
     }
-    let view = viewport.unwrap_or(preview_bounds);
+    let view = match viewport {
+        Some(viewport) => viewport,
+        None => {
+            // Clamp the derived crop to the preview dimension so decoding is
+            // bounded even when the overlap is extremely long. The preview
+            // output scale is applied afterward.
+            let scale = (f64::from(PREVIEW_MAX_DIMENSION)
+                / f64::from(preview_bounds.2.max(preview_bounds.3)))
+            .min(1.0);
+            (
+                preview_bounds.0,
+                preview_bounds.1,
+                scaled_dimension(preview_bounds.2, scale),
+                scaled_dimension(preview_bounds.3, scale),
+            )
+        }
+    };
     if view.2 == 0 || view.3 == 0 {
         return Err("seam viewport must have non-zero dimensions".into());
     }

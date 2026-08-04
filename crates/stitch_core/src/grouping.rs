@@ -95,21 +95,6 @@ impl Default for GroupingOptions {
     }
 }
 
-/// Compatibility wrapper used by the CLI. Detailed callers should use
-/// [`group_screenshots_detailed`] so ambiguity and rejected alternatives are
-/// not lost. Singleton groups are appended here to preserve the historical
-/// guarantee that every input index is returned exactly once.
-pub fn group_screenshots(sources: &[SourceAsset], image_paths: &[PathBuf]) -> Vec<Vec<usize>> {
-    let result = group_screenshots_detailed(sources, image_paths);
-    let mut groups: Vec<Vec<usize>> = result
-        .groups
-        .into_iter()
-        .map(|group| group.source_indices)
-        .collect();
-    groups.extend(result.ungrouped.into_iter().map(|index| vec![index]));
-    groups
-}
-
 pub fn group_screenshots_detailed(
     sources: &[SourceAsset],
     image_paths: &[PathBuf],
@@ -634,23 +619,33 @@ fn histogram_similarity(first: &[f64; HISTOGRAM_BINS], second: &[f64; HISTOGRAM_
 fn edge_strip_overlap_score(first: &DynamicImage, second: &DynamicImage) -> f64 {
     let first = first.thumbnail(96, 96).to_luma8();
     let second = second.thumbnail(96, 96).to_luma8();
-    let first_strip_height = first.height().clamp(8, 48);
-    let second_strip_height = second.height().clamp(8, 48);
+    // The true overlap offset is unknown before alignment, so compare the
+    // bottom strip of the upper capture against strips at several plausible
+    // starting rows of the lower capture and keep the best match. Comparing
+    // only row zero rejects valid pairs whose scroll offset is large.
+    let strip_height = first.height().clamp(8, 48);
     let first_strip = image::imageops::crop_imm(
         &first,
         0,
-        first.height().saturating_sub(first_strip_height),
+        first.height().saturating_sub(strip_height),
         first.width(),
-        first_strip_height,
+        strip_height,
     )
     .to_image();
-    let second_strip =
-        image::imageops::crop_imm(&second, 0, 0, second.width(), second_strip_height).to_image();
     let first_histogram = grayscale_histogram(&first_strip);
-    let second_histogram = grayscale_histogram(&second_strip);
-    let histogram_score = histogram_similarity(&first_histogram, &second_histogram);
-    let correlation_score = edge_strip_correlation(&first_strip, &second_strip);
-    (0.6 * histogram_score + 0.4 * correlation_score).clamp(0.0, 1.0)
+    let mut best = 0.0f64;
+    for offset in [0u32, 8, 16, 24, 32] {
+        let Some(second_strip) = (second.height() >= offset + strip_height).then(|| {
+            image::imageops::crop_imm(&second, 0, offset, second.width(), strip_height).to_image()
+        }) else {
+            continue;
+        };
+        let second_histogram = grayscale_histogram(&second_strip);
+        let histogram_score = histogram_similarity(&first_histogram, &second_histogram);
+        let correlation_score = edge_strip_correlation(&first_strip, &second_strip);
+        best = best.max(0.6 * histogram_score + 0.4 * correlation_score);
+    }
+    best.clamp(0.0, 1.0)
 }
 
 /// Pearson correlation of a compact edge map. The strips are resized to a
@@ -821,13 +816,6 @@ mod tests {
     }
 
     #[test]
-    fn compatibility_wrapper_returns_every_asset_once_on_decode_failure() {
-        let sources = vec![source(100, 200, 1_000), source(100, 200, 1_010)];
-        let groups = group_screenshots(&sources, &[]);
-        assert_eq!(groups, vec![vec![0], vec![1]]);
-    }
-
-    #[test]
     fn cancellable_grouping_stops_before_decode() {
         let sources = vec![source(100, 200, 1_000), source(100, 200, 1_010)];
         let error = group_screenshots_detailed_cancellable(&sources, &[], || true)
@@ -849,6 +837,26 @@ mod tests {
         assert!(color_profile_similarity(&first, &second) < 0.01);
         assert!(edge_strip_overlap_score(&first, &first) > 0.99);
         assert!(edge_strip_overlap_score(&first, &second) < 0.01);
+    }
+
+    #[test]
+    fn edge_strip_score_accepts_a_valid_pair_scrolled_beyond_the_first_rows() {
+        // The upper frame is the lower frame shifted down by 32 rows, so the
+        // corresponding overlap starts 32 rows into the lower capture. The
+        // prefilter must not reject this valid pair by comparing only row zero.
+        let lower = DynamicImage::ImageRgb8(image::RgbImage::from_fn(96, 180, |x, y| {
+            let value = (x * 3 + y * 7) % 251;
+            image::Rgb([value as u8, value as u8, value as u8])
+        }));
+        let upper = DynamicImage::ImageRgb8(
+            image::imageops::crop_imm(&lower.to_rgb8(), 0, 32, 96, 148).to_image(),
+        );
+
+        let score = edge_strip_overlap_score(&upper, &lower);
+        assert!(
+            score >= 0.12,
+            "valid scrolled pair must pass the edge-strip prefilter, got {score}"
+        );
     }
 
     #[test]

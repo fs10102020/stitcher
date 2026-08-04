@@ -1457,7 +1457,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "image",
- "png 0.17.16",
+ "png 0.18.1",
  "proptest",
  "rayon",
  "rustfft",
@@ -1474,11 +1474,10 @@ dependencies = [
 name = "stitch_formats"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "image",
- "png 0.17.16",
  "stitch_core",
  "tempfile",
- "uuid",
 ]
 
 [[package]]
@@ -1487,7 +1486,7 @@ version = "0.1.0"
 dependencies = [
  "ab_glyph",
  "image",
- "png 0.17.16",
+ "png 0.18.1",
  "rustybuzz",
  "stitch_core",
  "stitch_formats",

@@ -235,7 +235,6 @@ class AppIndexRepository {
           StoredSettingsCompanion.insert(
             key: key,
             valueJson: jsonEncode(value),
-            updatedAtUtc: DateTime.now().toUtc(),
           ),
         );
   }
@@ -248,7 +247,6 @@ class AppIndexRepository {
       return List.unmodifiable(paths);
     }
     final query = database.select(database.watchedFolders)
-      ..where((table) => table.enabled.equals(true))
       ..orderBy([(table) => OrderingTerm.asc(table.addedAtUtc)]);
     return List.unmodifiable((await query.get()).map((row) => row.path));
   }
@@ -275,7 +273,6 @@ class AppIndexRepository {
           for (final path in normalized)
             WatchedFoldersCompanion.insert(
               path: path,
-              platform: platform,
               addedAtUtc: now,
             ),
         ]);

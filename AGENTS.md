@@ -1,5 +1,15 @@
 # Cross-Platform Stitch Agent Notes
 
+## Principles
+
+- Do not preserve backward compatibility. Remove obsolete paths instead of adding compatibility layers, fallbacks, or migrations.
+- Choose the simplest implementation that fully meets the current requirements. Avoid speculative abstractions, configuration, and indirection.
+- Grow the system in layers. Start from the smallest version that works end to end, and add each new capability on top of a product that already works. Never trade a working product for unfinished complexity.
+- Keep components modular and concerns clearly separated.
+- Prefer established, well-maintained libraries when they reduce overall complexity or improve reliability. Do not reimplement common functionality without a clear reason.
+- Lean on the dependencies already in the project before writing your own implementation or adding packages. Do not assume a library lacks a capability without checking its documentation and types.
+- Make architectural decisions for the long term. Do not accept a stopgap that only works for now and is meant to be replaced later.
+
 ## Boundaries
 
 - Flutter owns product UI and bounded previews. Rust owns decoding, alignment, project documents, full-resolution rendering, annotations, and export; full-resolution buffers never cross FRB.
@@ -13,15 +23,18 @@
 ## Project Data
 
 - `project.json` is the authoritative portable document. `project.json.recovery` is the previous valid save; writes are atomic. Drift stores only the disposable recent-project/settings/watched-folder index.
-- Rust types in `stitch_core::types` are the schema source of truth. Project JSON is `camelCase` and schema changes require migration/round-trip tests.
+- Rust types in `stitch_core::types` are the schema source of truth. Project JSON is `camelCase`. The loader accepts exactly `PROJECT_SCHEMA_VERSION`; schema changes bump that constant, require all persisted fields (no serde defaults), deny unknown fields, and add rejection/non-mutation tests for old, future, and malformed documents. Migrations are forbidden.
 - Managed sources apply EXIF orientation before storage and hash normalized RGBA pixels together with image dimensions, not original file bytes. Managed copies are always stored as lossless PNG so re-decoding produces pixels matching the hash. Android projects always use managed copies.
+- `ExportSettings.format` is the single quality source: `ExportFormat::Jpeg(u8)` carries the JPEG quality, and `flatten_annotations` is a persisted field. There is no separate quality setting to keep in sync.
 - `AnnotationStyle` and `AnnotationGeometry` contain floats and have manual `PartialEq`/`Eq`; update those implementations when adding fields.
 - Use `AlignmentStatus::is_rejected()` in Rust and `JoinDescriptor.isRejected` in Dart. `JoinDescriptor.seamOrigin` distinguishes automatic from any manually edited seam state.
+- The only seam-editing APIs are `updateSeamConfirmed` (with explicit `manualOverride` for rejected joins) and `requestSelectedSeamPreview`; legacy `updateSeam`/`SeamAdjustment` and viewport-based previews were removed.
 
 ## Tooling
 
-- CI uses Flutter `3.44.7`; FRB is pinned to `2.12.0`. Repository-local tools, when provisioned, are `.tooling/flutter-sdk/flutter/bin/flutter` and `.tooling/frb-codegen/bin/flutter_rust_bridge_codegen`; `.tooling` is ignored and is not guaranteed in a clean checkout.
+- CI uses Flutter `3.44.7`; FRB is pinned to `2.12.0`. Repository-local tools, when provisioned, are `.tooling/flutter-sdk/flutter/bin/flutter` and `.tooling/frb-codegen/bin/flutter_rust_bridge_codegen`; `.tooling` is ignored and is not guaranteed in a clean checkout. Without it, install `cargo-expand 1.0.124` and `flutter_rust_bridge_codegen 2.12.0` with `cargo install <crate> --version <version> --locked`.
 - Put the local Flutter SDK on `PATH` before Flutter or FRB commands: `export PATH="$PWD/.tooling/flutter-sdk/flutter/bin:$PATH"` from the repository root.
+- Android builds use SDK platform/build-tools `36.0.0`, NDK `28.2.13676358`, and JDK 17+. Provisioned local paths are `.tooling/android-sdk` and `.tooling/jdk21/usr/lib/jvm/java-21-openjdk`; set `ANDROID_HOME`, `ANDROID_SDK_ROOT`, and `JAVA_HOME` explicitly.
 - Bound every Cargo build/test phase: `CARGO_BUILD_JOBS=2 RAYON_NUM_THREADS=2`; Rust tests also use `--test-threads=2`.
 - After build/test phases, inspect `pgrep -af 'cargo|rustc|flutter|dart|gradle|chromium|ffmpeg'` and terminate leaked repo-owned jobs. Do not kill the user's unrelated Chromium session.
 - **Do not upgrade AGP or Gradle.** The app requires AGP `8.11.1` with Gradle `8.14.3` because three Cargokit copies (local `rust_builder`, `irondash_engine_context 0.5.5`, `super_native_extensions 0.9.1`) call Gradle's removed `Project.exec`. Flutter's own plugin compiles against AGP `8.11.1`. The `gradlew`, `gradlew.bat`, and `gradle-wrapper.jar` are committed so release CI works from a clean checkout. Also keep `android.newDsl=false` and `android.builtInKotlin=false` in `gradle.properties` while on Flutter 3.44.
@@ -35,7 +48,7 @@ cargo fmt --all -- --check
 CARGO_BUILD_JOBS=2 RAYON_NUM_THREADS=2 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 CARGO_BUILD_JOBS=2 RAYON_NUM_THREADS=2 cargo build --workspace --all-targets --all-features --locked
 CARGO_BUILD_JOBS=2 RAYON_NUM_THREADS=2 cargo test --workspace --all-features --locked -- --test-threads=2
-cargo run --locked --bin stitch-cli -- --help
+CARGO_BUILD_JOBS=2 RAYON_NUM_THREADS=2 cargo run --locked --bin stitch-cli -- --help
 ```
 
 Focused Rust test:
@@ -58,10 +71,10 @@ flutter build linux --debug
 xvfb-run -a flutter test integration_test/app_journey_test.dart -d linux
 ```
 
-- Android host tests run from `apps/stitcher/android/`: `./gradlew :app:testDebugUnitTest --no-daemon --stacktrace`.
+- Android host tests run from `apps/stitcher/android/`: `./gradlew :app:testDebugUnitTest --no-daemon --stacktrace` and `./gradlew :app:lintDebug --no-daemon --stacktrace` (lint is a CI gate).
 - Android real-engine smoke tests run against the pinned API 34 x86_64 emulator: `flutter test integration_test/android_smoke_test.dart -d emulator-5554` from `apps/stitcher/`.
-- Fixture behavior is checked with `cargo run --locked --bin stitch-cli -- benchmark fixtures/`. CI also compares `fixtures/baseline.json` with tolerance `0.15`; this includes wall-clock timings and can be noisy locally.
-- Release metadata checks are `python3 packaging/verify_release_version.py <version>` then `python3 packaging/validate_distribution.py <version>`.
+- Fixture behavior is checked with `CARGO_BUILD_JOBS=2 RAYON_NUM_THREADS=2 cargo run --locked --bin stitch-cli -- benchmark fixtures/`. CI compares against `fixtures/baseline.json` with `--baseline compare --baseline-tolerance 0.15`; this includes wall-clock timings and can be noisy locally.
+- Release tags must be annotated and signed `v<version>` tags. Publication also requires a successful `Quality gates` run for the exact tag SHA and successful Android/Linux/Windows release runs. Metadata checks are `python3 packaging/verify_release_version.py <version>` then `python3 packaging/validate_distribution.py <version>`.
 
 ## Generated Files
 
@@ -73,7 +86,7 @@ export PATH="$PWD/.tooling/flutter-sdk/flutter/bin:$PATH"
 ```
 
 - After ARB changes, run `flutter gen-l10n` from `apps/stitcher/`; generated localization Dart files are committed.
-- After Drift schema/query changes, run `dart run build_runner build --delete-conflicting-outputs` from `apps/stitcher/`; `app_index_database.g.dart` is committed.
+- After Drift schema/query changes, run `dart run build_runner build` from `apps/stitcher/`; `app_index_database.g.dart` is committed. Current `build_runner` has removed and ignores `--delete-conflicting-outputs`. The index is disposable: there is no Drift migration; an older schema fails open and the bootstrap quarantine/rebuild path recreates it.
 - After dependency changes, run `flutter pub get`, then `flutter pub get --enforce-lockfile`; commit `apps/stitcher/pubspec.lock`. Package-level lockfiles are not authoritative.
 - Never hand-edit generated FRB, localization, Drift, or plugin registrant output.
 
@@ -94,8 +107,12 @@ export PATH="$PWD/.tooling/flutter-sdk/flutter/bin:$PATH"
 - Export follows a commit-wins contract: Rust guarantees the output is durable when a `succeeded` terminal event is emitted. Flutter must not override this with a late cancellation request.
 - FRB's `Uint64List` conflicts with `dart:typed_data`; import `flutter_rust_bridge_for_generated.dart` with `show Uint64List` for calls such as mask deletion.
 - Annotation editor previews must pass `includeAnnotations: false`; Flutter paints live annotations over an annotation-free Rust preview.
+- `SolidRedaction` is always fully opaque regardless of style opacity; the annotation editor disables the opacity slider for that tool.
 - `tiny-skia` annotation pixels are premultiplied alpha. Convert explicitly when moving between it and `image::RgbaImage`.
-- `TiledCanvas` has a bounded LRU source cache and streamed PDF/sliced export paths. Preserve memory-budget accounting and avoid whole-canvas buffers. PDF page spools are registered for cleanup before rendering; cancellation or mid-page errors never leak spool files.
+- Smart vertical rendering errors with `joinRequiresReview` when any adjacent pair has no enabled stitch — it must never silently degrade to plain stacking.
+- Annotations are stored in document pixels; the annotation editor and crop UI transform by `crop.x/crop.y` (`_toDocument`, `_AnnotationPainter.cropOffset`) and use the descriptor's `documentWidth/documentHeight` for full-canvas bounds.
+- `TiledCanvas` has a bounded LRU source cache and streamed PDF/sliced export paths. Preserve memory-budget accounting and avoid whole-canvas buffers. PDF page spools are registered for cleanup before rendering; cancellation or mid-page errors never leak spool files. Annotation overlay assets share the same byte-accounted cache.
+- JPEG exports are spooled and only limited by the 65 535-pixel axis cap (`jpegDimensionLimit`), never by whole-canvas budget; preflight dimensions before rendering.
 - Desktop sliced export selects an existing parent but gives Rust a non-existing child directory. Android renders only to app cache, then the adapter publishes validated slices through SAF; tree URIs never enter Rust and publication is not resumed after process death.
 - Original deletion is offered only after durable export. Eligibility belongs to `DeleteOriginalAssetsService.canDeleteReference`; Android accepts item-level MediaStore URIs and returns whether system consent was approved.
 - When copying `JoinDescriptor` or `ProjectDescriptor`, preserve every field — especially `seamOrigin` (which defaults to `'auto'` if omitted) and saved export settings (`savedExportFormat`, `savedExportQuality`, etc.).

@@ -99,10 +99,13 @@ jobs:
           key: ${{ runner.os }}-cargo-release-${{ hashFiles('Cargo.lock') }}
 
       - name: Run strict Rust release gates
+        env:
+          CARGO_BUILD_JOBS: "2"
+          RAYON_NUM_THREADS: "2"
         run: |
           cargo fmt --all -- --check
           cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-          cargo test --workspace --all-features --locked --release
+          cargo test --workspace --all-features --locked --release -- --test-threads=2
           cargo build --workspace --all-targets --all-features --locked --release
 
       - name: Resolve locked Flutter dependencies
@@ -112,7 +115,7 @@ jobs:
       - name: Regenerate and verify Drift sources
         working-directory: apps/stitcher
         run: |
-          dart run build_runner build --delete-conflicting-outputs
+          dart run build_runner build
           git diff --exit-code -- lib/application/persistence/app_index_database.g.dart pubspec.lock
 
       - name: Analyze and test Flutter

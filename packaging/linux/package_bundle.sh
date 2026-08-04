@@ -47,6 +47,7 @@ package_root="${stage_root}/CrossPlatformStitch"
 mkdir -p "${package_root}" "${output_dir}"
 cp -a -- "${bundle_dir}/." "${package_root}/"
 install -m 0755 -- "${cli_path}" "${package_root}/stitch-cli"
+install -m 0644 -- "$(dirname "${BASH_SOURCE[0]}")/../../LICENSE" "${package_root}/LICENSE"
 
 cat > "${package_root}/BUILD-METADATA.txt" <<EOF
 Product: Cross-Platform Stitch

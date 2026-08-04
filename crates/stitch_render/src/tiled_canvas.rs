@@ -22,39 +22,6 @@ use crate::compositing::CompositeOptions;
 const DEFAULT_TILE_HEIGHT: u32 = 1024;
 const CODEC_FIXED_OVERHEAD: usize = 256 * 1024;
 
-/// Describes the bounded stripe grid used while rendering an output canvas.
-pub struct TiledCanvas {
-    pub width: u32,
-    pub height: u32,
-    pub tile_rows: u32,
-    pub tile_height: u32,
-    pub memory_budget_bytes: usize,
-    cache: SourceCache,
-}
-
-impl TiledCanvas {
-    pub fn new(width: u32, height: u32, memory_budget_mb: usize) -> Self {
-        let memory_budget_bytes = memory_budget_mb.saturating_mul(1024 * 1024);
-        let plan = stripe_plan(width, height, width, memory_budget_bytes, true, 0).ok();
-        let tile_height = plan.as_ref().map_or(1, |plan| plan.height);
-        let tile_rows = if height == 0 {
-            0
-        } else {
-            height.div_ceil(tile_height)
-        };
-        let cache = SourceCache::new(plan.map_or(0, |plan| plan.cache_bytes));
-
-        Self {
-            width,
-            height,
-            tile_rows,
-            tile_height,
-            memory_budget_bytes,
-            cache,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ViewRect {
     pub x: i64,
@@ -105,6 +72,7 @@ impl SourceCache {
     fn new(max_bytes: usize) -> Self {
         Self {
             max_bytes,
+            annotation_assets: AnnotationAssetCache::with_budget(max_bytes),
             ..Self::default()
         }
     }
@@ -260,14 +228,16 @@ fn compute_layout(
                             )?,
                         )
                     } else {
-                        (
-                            previous_position.0,
-                            checked_add_coordinate(
-                                previous_position.1,
-                                i64::from(previous.height),
-                                "fallback vertical placement",
-                            )?,
-                        )
+                        // Smart vertical must never silently degrade to plain
+                        // stacking: an unresolved adjacency means the user has
+                        // not accepted or overridden the alignment for this
+                        // pair. Reviewing the join or switching to a plain
+                        // composition mode are the only valid paths forward.
+                        return Err(format!(
+                            "joinRequiresReview: smart vertical pair {}-{} has no enabled stitch; \
+                             review the alignment or use a plain composition mode",
+                            previous.id, source.id
+                        ));
                     }
                 }
             }
@@ -383,6 +353,7 @@ pub(crate) fn build_reconstruction_regions(
     doc: &ProjectDocument,
     layout: &CanvasLayout,
     options: &CompositeOptions,
+    mut is_cancelled: impl FnMut() -> bool,
 ) -> Result<Vec<ReconstructedRegion>, String> {
     if !options.enable_floating_removal
         || doc.floating_control_mode == FloatingControlMode::PreserveEverything
@@ -412,6 +383,9 @@ pub(crate) fn build_reconstruction_regions(
 
     let mut reconstructed = Vec::new();
     for placement in &layout.placements {
+        if is_cancelled() {
+            return Err("operationCancelled".into());
+        }
         let Some(stitch) = placement
             .outgoing_stitch
             .and_then(|index| doc.stitches.get(index))
@@ -441,10 +415,10 @@ pub(crate) fn build_reconstruction_regions(
             (placement.x, placement.y),
             &active_masks,
             &candidates,
-            |candidate_index| {
+            |candidate_index, x, y, width, height| {
                 let candidate_placement = &layout.placements[candidate_index];
                 let (_, path) = &sources[candidate_placement.source_index];
-                stitch_formats::decode_image(path).map(image::DynamicImage::into_rgba8)
+                stitch_formats::decode_image_region(path, x, y, width, height)
             },
         )?;
         reconstructed.append(&mut regions);
@@ -593,7 +567,21 @@ fn render_region(
     apply_reconstruction_regions(&mut stripe, reconstruction, view);
 
     if options.enable_annotations && !annotations.is_empty() {
-        let shifted = shifted_annotations(annotations, view.x, view.y);
+        let visible: Vec<Annotation> = annotations
+            .iter()
+            .filter(|annotation| {
+                annotation.visible
+                    && rectangles_intersect(
+                        annotation.geometry.x.round() as i64,
+                        annotation.geometry.y.round() as i64,
+                        (annotation.geometry.width.round() as u32).max(1),
+                        (annotation.geometry.height.round() as u32).max(1),
+                        view,
+                    )
+            })
+            .cloned()
+            .collect();
+        let shifted = shifted_annotations(&visible, view.x, view.y);
         render_annotations_with_assets(
             &mut stripe,
             &shifted,
@@ -992,8 +980,6 @@ pub fn render_to_file(
 
 /// Renders an export while reporting rows completed after each rendered stripe.
 /// The callback returns `false` to cancel before the next stripe is committed.
-/// The legacy `render_to_file` entry point above remains unchanged for callers
-/// that do not need progress reporting.
 pub fn render_to_file_with_progress<F>(
     project_dir: &Path,
     doc: &ProjectDocument,
@@ -1020,7 +1006,9 @@ where
         return Err("memory budget must be greater than zero".into());
     }
     let sources = project_sources(project_dir, doc);
-    let reconstruction = build_reconstruction_regions(&sources, doc, &layout, options)?;
+    let reconstruction = build_reconstruction_regions(&sources, doc, &layout, options, || {
+        !progress(0, view.height)
+    })?;
 
     if let Some(maximum) = doc.export_settings.max_dimension {
         if maximum == 0 {
@@ -1127,10 +1115,7 @@ fn render_streaming_png(
         options.enable_annotations && !doc.annotations.is_empty(),
         0,
     )?;
-    let mut canvas = TiledCanvas::new(view.width, view.height, options.memory_budget_mb);
-    canvas.tile_height = plan.height;
-    canvas.tile_rows = view.height.div_ceil(plan.height);
-    canvas.cache = SourceCache::new(plan.cache_bytes);
+    let mut cache = SourceCache::new(plan.cache_bytes);
 
     let pending = PendingPath::file(output_path)?;
     let file = OpenOptions::new()
@@ -1149,7 +1134,7 @@ fn render_streaming_png(
         view.height,
         options,
         plan.height,
-        &mut canvas.cache,
+        &mut cache,
         reconstruction,
         progress,
     )?;
@@ -1320,6 +1305,9 @@ fn render_scaled_export(
     let scale = f64::from(maximum) / f64::from(view.width.max(view.height));
     let output_width = ((f64::from(view.width) * scale).round() as u32).max(1);
     let output_height = ((f64::from(view.height) * scale).round() as u32).max(1);
+    if matches!(doc.export_settings.format, ExportFormat::Jpeg(_)) {
+        validate_jpeg_output_dimensions(output_width, output_height)?;
+    }
     let plan = scaled_stripe_plan(
         view.width,
         view.height,
@@ -1418,23 +1406,16 @@ fn render_scaled_export(
             ExportFormat::Jpeg(quality) => {
                 let pending = PendingPath::file(output_path)?;
                 let rgb_spool = temporary_sibling(output_path, "scaled-rgb-spool")?;
-                let encode_result = (|| -> Result<(), String> {
-                    convert_rgba_spool_to_rgb(
-                        &spool_path,
-                        &rgb_spool,
-                        output_width,
-                        output_height,
-                    )?;
-                    encode_jpeg_spool(
-                        &rgb_spool,
-                        output_width,
-                        output_height,
-                        quality,
-                        pending.path(),
-                    )
-                })();
-                let _ = fs::remove_file(&rgb_spool);
-                encode_result?;
+                let _rgb_spool_guard = SpoolGuard(&rgb_spool);
+                convert_rgba_spool_to_rgb(&spool_path, &rgb_spool, output_width, output_height)?;
+                encode_jpeg_spool(
+                    &rgb_spool,
+                    output_width,
+                    output_height,
+                    quality,
+                    pending.path(),
+                )?;
+                drop(_rgb_spool_guard);
                 sync_file(pending.path())?;
                 pending.commit(output_path)
             }
@@ -1481,18 +1462,10 @@ fn render_streaming_jpeg(
     quality: u8,
     progress: &mut dyn FnMut(u32, u32) -> bool,
 ) -> Result<(), String> {
-    // Preserve the existing safety gate for unusually wide JPEGs whose source
-    // would otherwise exceed the caller's budget before any stripe can be
-    // encoded. Narrow, very tall documents remain fully streaming.
-    let total_rgb = rgba_bytes(view.width, view.height)?
-        .checked_mul(3)
-        .and_then(|bytes| bytes.checked_div(4))
-        .ok_or_else(|| "JPEG dimensions overflow this platform".to_string())?;
-    if view.width > 256 && total_rgb > budget {
-        return Err(format!(
-            "JPEG export requires an estimated {total_rgb} bytes, exceeding the configured {budget}-byte memory budget"
-        ));
-    }
+    // JPEG cannot address axes beyond 65535. Fail before rendering so the
+    // caller can recommend scaled export, sliced PNG, or PDF instead of
+    // discovering the limit after a full render.
+    validate_jpeg_output_dimensions(view.width, view.height)?;
     let plan = stripe_plan(
         view.width,
         view.height,
@@ -1508,6 +1481,7 @@ fn render_streaming_jpeg(
         .create_new(true)
         .open(&spool_path)
         .map_err(|error| format!("create temporary JPEG spool: {error}"))?;
+    let _spool_guard = SpoolGuard(&spool_path);
     let mut spool = BufWriter::new(spool_file);
     let row_bytes = usize::try_from(view.width)
         .ok()
@@ -1576,23 +1550,30 @@ fn render_streaming_jpeg(
         Ok(())
     })();
     drop(spool);
-    if let Err(error) = render_result {
-        let _ = fs::remove_file(&spool_path);
-        return Err(error);
-    }
+    render_result?;
 
     let pending = PendingPath::file(output_path)?;
-    let encode_result = encode_jpeg_spool(
+    encode_jpeg_spool(
         &spool_path,
         view.width,
         view.height,
         quality,
         pending.path(),
-    );
-    let _ = fs::remove_file(&spool_path);
-    encode_result?;
+    )?;
+    drop(_spool_guard);
     sync_file(pending.path())?;
     pending.commit(output_path)
+}
+
+pub fn validate_jpeg_output_dimensions(width: u32, height: u32) -> Result<(), String> {
+    if width > 65_535 || height > 65_535 {
+        return Err(
+            "jpegDimensionLimit: JPEG export is limited to 65535 pixels per axis; \
+             export at a reduced scale, as sliced PNGs, or as a PDF instead"
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 fn encode_jpeg_spool(
@@ -1708,7 +1689,9 @@ fn render_multipage_pdf(
         page_writer
             .flush()
             .map_err(|error| format!("flush PDF page spool: {error}"))?;
-        page_spools.paths.last_mut().map(|e| e.1 = current_page_height);
+        if let Some(entry) = page_spools.paths.last_mut() {
+            entry.1 = current_page_height;
+        }
         page_y += current_page_height;
     }
     drop(cache);
@@ -1970,7 +1953,10 @@ struct SpoolRgbImage {
     height: u32,
     row_bytes: usize,
     reader: RefCell<BufReader<File>>,
-    cached_row: RefCell<Option<(u32, Vec<u8>)>>,
+    /// JPEG encoding traverses 8x8 blocks, so rows are revisited roughly
+    /// `width / 8` times. Cache a whole 8-row band to avoid a disk read per
+    /// block row; a single-row cache causes `ceil(width / 8)` rereads per row.
+    cached_band: RefCell<Option<(u32, Vec<u8>)>>,
 }
 
 impl SpoolRgbImage {
@@ -1979,6 +1965,18 @@ impl SpoolRgbImage {
             .ok()
             .and_then(|width| width.checked_mul(3))
             .ok_or_else(|| "JPEG dimensions overflow this platform".to_string())?;
+        let expected = u64::try_from(row_bytes)
+            .ok()
+            .and_then(|row| row.checked_mul(u64::from(height)))
+            .ok_or_else(|| "JPEG dimensions overflow this platform".to_string())?;
+        let actual = fs::metadata(path)
+            .map_err(|error| format!("stat JPEG spool: {error}"))?
+            .len();
+        if actual != expected {
+            return Err(format!(
+                "JPEG spool size {actual} does not match the expected {expected} bytes"
+            ));
+        }
         Ok(Self {
             width,
             height,
@@ -1986,7 +1984,7 @@ impl SpoolRgbImage {
             reader: RefCell::new(BufReader::new(
                 File::open(path).map_err(|error| format!("open JPEG spool: {error}"))?,
             )),
-            cached_row: RefCell::new(None),
+            cached_band: RefCell::new(None),
         })
     }
 }
@@ -2003,22 +2001,26 @@ impl GenericImageView for SpoolRgbImage {
             x < self.width && y < self.height,
             "JPEG spool pixel out of bounds"
         );
-        let mut cached = self.cached_row.borrow_mut();
-        if cached.as_ref().map(|(row, _)| *row) != Some(y) {
+        const BAND_ROWS: u32 = 8;
+        let band_start = y / BAND_ROWS * BAND_ROWS;
+        let mut cached = self.cached_band.borrow_mut();
+        if cached.as_ref().map(|(start, _)| *start) != Some(band_start) {
             let mut reader = self.reader.borrow_mut();
-            let offset = u64::from(y)
+            let offset = u64::from(band_start)
                 .checked_mul(self.row_bytes as u64)
                 .expect("JPEG spool offset overflow");
             reader
                 .seek(SeekFrom::Start(offset))
-                .expect("seek JPEG spool row");
-            let mut row = vec![0u8; self.row_bytes];
-            reader.read_exact(&mut row).expect("read JPEG spool row");
-            *cached = Some((y, row));
+                .expect("seek JPEG spool band");
+            let band_height = BAND_ROWS.min(self.height - band_start);
+            let mut band = vec![0u8; self.row_bytes * band_height as usize];
+            reader.read_exact(&mut band).expect("read JPEG spool band");
+            *cached = Some((band_start, band));
         }
-        let row = &cached.as_ref().expect("JPEG spool row cache").1;
-        let start = x as usize * 3;
-        Rgb([row[start], row[start + 1], row[start + 2]])
+        let (band_start, band) = cached.as_ref().expect("JPEG spool band cache");
+        let row_offset = (y - band_start) as usize * self.row_bytes;
+        let start = row_offset + x as usize * 3;
+        Rgb([band[start], band[start + 1], band[start + 2]])
     }
 }
 
@@ -2087,9 +2089,25 @@ pub(crate) fn has_png_signature(path: &Path) -> Result<bool, String> {
 }
 
 fn sync_file(path: &Path) -> Result<(), String> {
-    File::open(path)
+    // Windows FlushFileBuffers requires GENERIC_WRITE, so the handle must be
+    // opened writable even though we never write through it here.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)
         .and_then(|file| file.sync_all())
         .map_err(|error| format!("flush temporary output {}: {error}", path.display()))
+}
+
+#[cfg(unix)]
+fn sync_directory(path: &Path) -> Result<(), String> {
+    std::fs::File::open(path)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|error| format!("flush output directory {}: {error}", path.display()))
+}
+
+#[cfg(not(unix))]
+fn sync_directory(_path: &Path) -> Result<(), String> {
+    Ok(())
 }
 
 pub fn atomic_save_png(image: &RgbaImage, destination: &Path) -> Result<(), String> {
@@ -2117,6 +2135,16 @@ impl Drop for TemporaryPaths {
         for (path, _) in &self.paths {
             let _ = fs::remove_file(path);
         }
+    }
+}
+
+/// RAII cleanup for a temporary spool file that must be removed on every
+/// error path, including after the point where `PendingPath` is created.
+struct SpoolGuard<'a>(&'a Path);
+
+impl Drop for SpoolGuard<'_> {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(self.0);
     }
 }
 
@@ -2154,7 +2182,13 @@ impl PendingPath {
             )
         })?;
         self.committed = true;
-        Ok(())
+        // The rename itself is not durable until the parent directory entry
+        // has been flushed; otherwise a crash can resurrect the old file.
+        let parent = destination
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        sync_directory(parent)
     }
 }
 

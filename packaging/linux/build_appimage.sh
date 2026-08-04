@@ -52,6 +52,7 @@ install -m 0755 "$cli_path" "$appdir/usr/bin/stitch-cli"
 install -Dm644 "$(dirname "$0")/com.crossplatformstitch.Stitcher.desktop" "$appdir/usr/share/applications/com.crossplatformstitch.Stitcher.desktop"
 install -Dm644 "$(dirname "$0")/com.crossplatformstitch.Stitcher.metainfo.xml" "$appdir/usr/share/metainfo/com.crossplatformstitch.Stitcher.metainfo.xml"
 install -Dm644 "$(dirname "$0")/com.crossplatformstitch.Stitcher.svg" "$appdir/usr/share/icons/hicolor/scalable/apps/com.crossplatformstitch.Stitcher.svg"
+install -Dm644 "$(dirname "$0")/../../LICENSE" "$appdir/usr/share/licenses/cross-platform-stitch/LICENSE"
 cat > "$custom_apprun" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail

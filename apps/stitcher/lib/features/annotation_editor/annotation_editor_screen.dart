@@ -949,12 +949,17 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
 
   Offset _toDocument(Offset local, Size displaySize) {
     final descriptor = _descriptor!;
+    final crop = descriptor.crop;
+    final cropX = crop?.x.toDouble() ?? 0;
+    final cropY = crop?.y.toDouble() ?? 0;
     final x = (local.dx / displaySize.width * descriptor.canvasWidth)
         .clamp(0, descriptor.canvasWidth.toDouble())
-        .toDouble();
+        .toDouble() +
+        cropX;
     final y = (local.dy / displaySize.height * descriptor.canvasHeight)
         .clamp(0, descriptor.canvasHeight.toDouble())
-        .toDouble();
+        .toDouble() +
+        cropY;
     return Offset(x, y);
   }
 
@@ -1017,6 +1022,12 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
       );
     }
     final descriptor = _descriptor!;
+    final cropOffset = descriptor.crop == null
+        ? Offset.zero
+        : Offset(
+            descriptor.crop!.x.toDouble(),
+            descriptor.crop!.y.toDouble(),
+          );
     return ColoredBox(
       color: Theme.of(context).colorScheme.surfaceContainerLowest,
       child: LayoutBuilder(
@@ -1088,6 +1099,7 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
                         selectedId: _selectedId,
                         canvasWidth: descriptor.canvasWidth.toDouble(),
                         canvasHeight: descriptor.canvasHeight.toDouble(),
+                        cropOffset: cropOffset,
                       ),
                     ),
                     if (_interaction == _CanvasInteraction.none &&
@@ -1286,12 +1298,16 @@ class _AnnotationProperties extends StatelessWidget {
         Text(strings.annotationOpacityLabel((opacity * 100).round())),
         Slider(
           key: const Key('annotation-opacity'),
+          // Redaction is always fully opaque so protected content can never
+          // be revealed by lowering a shared opacity control.
           value: opacity.clamp(0.05, 1).toDouble(),
           min: 0.05,
           max: 1,
           divisions: 19,
           label: '${(opacity * 100).round()} percent',
-          onChanged: enabled ? onOpacityChanged : null,
+          onChanged: enabled && activeTool != AnnotationTool.solidRedaction
+              ? onOpacityChanged
+              : null,
         ),
         Text(
           enabled
@@ -1335,12 +1351,17 @@ class _AnnotationPainter extends CustomPainter {
   final String? selectedId;
   final double canvasWidth;
   final double canvasHeight;
+  /// Document-space origin of the cropped viewport; annotations are stored
+  /// in document coordinates and are translated by this offset before
+  /// painting onto the crop-local canvas.
+  final Offset cropOffset;
 
   _AnnotationPainter({
     required this.annotations,
     required this.selectedId,
     required this.canvasWidth,
     required this.canvasHeight,
+    required this.cropOffset,
   });
 
   @override
@@ -1348,6 +1369,7 @@ class _AnnotationPainter extends CustomPainter {
     final sx = size.width / canvasWidth.max(1);
     final sy = size.height / canvasHeight.max(1);
     canvas.save();
+    canvas.translate(-cropOffset.dx * sx, -cropOffset.dy * sy);
     canvas.scale(sx, sy);
     for (final annotation in annotations) {
       _paintAnnotation(canvas, annotation);

@@ -460,6 +460,8 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
           .toDouble();
       ref.read(includeBordersProvider.notifier).state =
           descriptor.savedIncludeBorders;
+      ref.read(flattenAnnotationsProvider.notifier).state =
+          descriptor.savedFlattenAnnotations;
       ref.read(exportMaxDimensionProvider.notifier).state =
           descriptor.savedMaxDimension ?? 0;
       ref.read(exportSliceHeightProvider.notifier).state =
@@ -653,6 +655,8 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
                         : strings.exportUnavailable,
                     message: project == null
                         ? strings.exportReviewedSelectionNotProject
+                        : !hasDestinationService
+                        ? strings.exportDestinationUnavailable
                         : EngineStatusLabel.localized(
                             engine.availability,
                             () => strings.composerEngineReady,

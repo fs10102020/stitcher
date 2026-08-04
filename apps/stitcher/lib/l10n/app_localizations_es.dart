@@ -1011,6 +1011,10 @@ class AppLocalizationsEs extends AppLocalizations {
   }
 
   @override
+  String get exportDestinationUnavailable =>
+      'Los destinos de exportación no están disponibles en este dispositivo; elige imágenes o un destino compatible.';
+
+  @override
   String get commonAccept => 'Aceptar';
 
   @override

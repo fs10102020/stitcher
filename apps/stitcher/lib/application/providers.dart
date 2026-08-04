@@ -74,7 +74,6 @@ final projectListProvider =
     StateNotifierProvider<ProjectListController, List<ProjectSummary>>((ref) {
       final controller = ProjectListController(
         ref.watch(appIndexRepositoryProvider),
-        ref.watch(stitchEngineProvider),
       );
       ref.listen<ProjectIndexBootstrapState>(appIndexBootstrapProvider, (
         _,
@@ -155,11 +154,10 @@ class ProcessingOperationController extends StateNotifier<OperationStatus> {
 
 class ProjectListController extends StateNotifier<List<ProjectSummary>> {
   final AppIndexRepository _repository;
-  final StitchEngineGateway _engine;
   final Set<String> _locallyChangedProjectIds = {};
   int _bootstrapGeneration = 0;
 
-  ProjectListController(this._repository, this._engine) : super(const []);
+  ProjectListController(this._repository) : super(const []);
 
   void applyBootstrap(ProjectIndexBootstrapState bootstrap) {
     final canApply =
@@ -179,9 +177,6 @@ class ProjectListController extends StateNotifier<List<ProjectSummary>> {
       for (final project in bootstrap.projects)
         if (!_locallyChangedProjectIds.contains(project.id)) project,
     ];
-    for (final project in projects) {
-      _engine.registerProject(project);
-    }
     replaceAll(projects);
   }
 
@@ -198,7 +193,6 @@ class ProjectListController extends StateNotifier<List<ProjectSummary>> {
     ProjectProcessingState processingState = ProjectProcessingState.idle,
   }) async {
     _locallyChangedProjectIds.add(project.id);
-    _engine.registerProject(project);
     replaceAll([
       project,
       ...state.where((candidate) => candidate.id != project.id),
@@ -420,9 +414,6 @@ class UnavailableStitchEngineGateway implements StitchEngineGateway {
 
   @override
   String get availabilityMessage => _availabilityMessage;
-
-  @override
-  void registerProject(ProjectSummary project) {}
 
   @override
   Stream<OperationStatus> analyzeProject(

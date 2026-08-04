@@ -56,6 +56,8 @@ try {
     New-Item -ItemType Directory -Force -Path $packageRoot | Out-Null
     Copy-Item -Path (Join-Path $resolvedBundle "*") -Destination $packageRoot -Recurse -Force
     Copy-Item -LiteralPath $resolvedCli -Destination (Join-Path $packageRoot "stitch-cli.exe") -Force
+    $repoRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\.."))
+    Copy-Item -LiteralPath (Join-Path $repoRoot "LICENSE") -Destination (Join-Path $packageRoot "LICENSE") -Force
 
     $metadata = @(
         "Product: Cross-Platform Stitch"

@@ -317,10 +317,6 @@ class _TestDestination implements ExportDestinationService {
   const _TestDestination();
 
   @override
-  Future<String> saveExport(String sourcePath, String destination) async =>
-      destination;
-
-  @override
   Future<String> finalizeEngineOutput(String sourcePath) =>
       Future<String>.error(UnimplementedError());
 
@@ -388,7 +384,6 @@ class _MockGateway implements StitchEngineGateway {
   }) => exportEvents.stream;
 
   @override
-  void registerProject(ProjectSummary project) {}
 
   @override
   Future<String> requestPreviewPath(
@@ -479,6 +474,8 @@ class _MockGateway implements StitchEngineGateway {
     sourceCount: 1,
     stitchCount: 0,
     annotationCount: 0,
+    documentWidth: 1000,
+    documentHeight: 600,
     canvasWidth: 1000,
     canvasHeight: 600,
     schemaVersion: '1',
@@ -512,6 +509,8 @@ class _ExportReadyGateway extends _MockGateway {
         sourceCount: 1,
         stitchCount: 0,
         annotationCount: 0,
+        documentWidth: 1000,
+        documentHeight: 600,
         canvasWidth: 1000,
         canvasHeight: 600,
         schemaVersion: '3',

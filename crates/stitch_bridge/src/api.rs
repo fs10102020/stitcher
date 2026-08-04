@@ -7,8 +7,7 @@ use serde::{Deserialize, Serialize};
 use stitch_core::types::{
     above_source_overlap, fit_seam_path_to_overlap, validate_manual_seam_path, AlignmentOptions,
     AlignmentStatus, Annotation, CompositionMode, CropRect, ExportFormat, ExportSettings,
-    FloatingControlMode, IngestRequest, IngestSource, MaskRegion, MaskType, ProjectDocument,
-    SeamOrigin, Stitch,
+    FloatingControlMode, IngestSource, MaskRegion, MaskType, ProjectDocument, SeamOrigin, Stitch,
 };
 use stitch_core::video::{
     select_video_keyframes_cancellable, DecodedVideoFrame, VideoKeyframeOptions,
@@ -20,7 +19,6 @@ use crate::operation::{
 };
 
 const MAX_PREVIEW_DIMENSION: u32 = 4096;
-const MAX_SEAM_PREVIEW_DIMENSION: u32 = 4096;
 /// Unified limit across Android (MediaCodec) and desktop (FFmpeg) import paths.
 const MAX_VIDEO_FRAME_CANDIDATES: usize = 120;
 const VIDEO_ANALYSIS_MAX_DIMENSION: u32 = 512;
@@ -318,6 +316,11 @@ pub struct ProjectDescriptor {
     pub source_count: usize,
     pub stitch_count: usize,
     pub annotation_count: usize,
+    /// The full uncropped document canvas dimensions.
+    pub document_width: u32,
+    pub document_height: u32,
+    /// The visible viewport after applying `crop` (equal to the document
+    /// dimensions when there is no crop).
     pub canvas_width: u32,
     pub canvas_height: u32,
     pub schema_version: String,
@@ -339,6 +342,7 @@ pub struct BridgeExportSettingsDescriptor {
     pub include_borders: bool,
     pub max_dimension: Option<u32>,
     pub slice_height: Option<u32>,
+    pub flatten_annotations: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -408,19 +412,6 @@ pub struct SeamPreviewDescriptor {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SeamAdjustment {
-    pub offset_x: i32,
-    pub offset_y: i32,
-    pub enabled: bool,
-    pub seam_path: Option<Vec<(f64, f64)>>,
-    pub floating_masks: Option<Vec<BridgeMaskRegion>>,
-}
-
-/// Additive v2 seam update request. The existing generated bridge request is
-/// retained for compatibility; callers that need to explicitly confirm an
-/// enabled rejected join use `update_seam_confirmed` below.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ConfirmedSeamUpdate {
     pub offset_x: i32,
     pub offset_y: i32,
@@ -436,16 +427,6 @@ pub struct ConfirmedSeamUpdateResult {
     pub seam_id: String,
     pub enabled: bool,
     pub manual_override: bool,
-    pub offset_x: i32,
-    pub offset_y: i32,
-    pub revision: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SeamUpdateResult {
-    pub seam_id: String,
-    pub enabled: bool,
     pub offset_x: i32,
     pub offset_y: i32,
     pub revision: String,
@@ -544,10 +525,10 @@ impl BridgeExportOptions {
         Ok((
             ExportSettings {
                 format,
-                quality: Some(quality),
                 max_dimension: self.max_dimension,
                 slice_height: self.slice_height,
                 include_borders: self.include_borders,
+                flatten_annotations: self.flatten_annotations,
             },
             memory_budget_mb,
         ))
@@ -575,11 +556,11 @@ pub fn create_project(
             "Android sources must be copied into the managed project workspace",
         ));
     }
-    let captured_at_utc = request
+    let ingest_sources = request
         .sources
         .iter()
         .map(|source| {
-            source
+            let captured_at_utc = source
                 .captured_at_utc
                 .as_deref()
                 .map(chrono::DateTime::parse_from_rfc3339)
@@ -588,56 +569,27 @@ pub fn create_project(
                 .map_err(|error| {
                     BridgeError::recoverable("invalidCaptureTime", "capture timestamp is invalid")
                         .with_details(error.to_string())
-                })
+                })?;
+            Ok(IngestSource {
+                source_path: source.local_path.clone(),
+                source_platform: source.source_platform.clone(),
+                original_reference: source.original_reference.clone(),
+                captured_at_utc,
+            })
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let source_platform = request
-        .sources
-        .first()
-        .map(|source| source.source_platform.clone())
-        .unwrap_or_default();
-    let source_paths = request
-        .sources
-        .iter()
-        .map(|source| source.local_path.clone())
-        .collect();
-    let original_references = Some(
-        request
-            .sources
-            .iter()
-            .map(|source| source.original_reference.clone().unwrap_or_default())
-            .collect(),
-    );
     let project_dir = PathBuf::from(project_dir);
-    let ingest = IngestRequest {
-        source_paths,
-        source_platform,
-        original_references,
-    };
     let project_access = crate::project_access::for_project(&project_dir)?;
     let _project_write = project_access
         .write()
         .map_err(|_| crate::project_access::write_failed())?;
-    let mut document = stitch_core::project::create_project_with_copy_mode(
-        &ingest,
+    let document = stitch_core::project::create_project(
+        &ingest_sources,
         &project_dir,
         request.copy_sources_into_project,
+        request.composition_mode.into(),
     )
     .map_err(|error| core_error("projectCreateFailed", error))?;
-    document.composition_mode = request.composition_mode.into();
-    for ((asset, input), captured_at_utc) in document
-        .sources
-        .iter_mut()
-        .zip(request.sources)
-        .zip(captured_at_utc)
-    {
-        asset.original_reference = input.original_reference;
-        asset.source_platform = input.source_platform;
-        asset.captured_at_utc = captured_at_utc;
-    }
-    document.rebuild_source_placements();
-    stitch_core::project::save_project(&document, &project_dir)
-        .map_err(|error| core_error("projectSaveFailed", error))?;
     descriptor(&project_dir, &document)
 }
 
@@ -737,6 +689,9 @@ pub fn set_composition_mode(
         .map_err(|_| crate::project_access::write_failed())?;
     let mut document = load_document(&project_dir)?;
     document.composition_mode = mode.into();
+    // A crop describes the current layout's viewport; switching layouts makes
+    // the old crop coordinates meaningless, so reset to the full new canvas.
+    document.crop = None;
     document.rebuild_source_placements();
     stitch_core::project::save_project(&document, &project_dir)
         .map_err(|error| core_error("projectSaveFailed", error))?;
@@ -876,12 +831,13 @@ pub fn group_assets(assets: Vec<GroupingAssetInput>) -> Result<OperationHandle, 
         let mut sources = Vec::with_capacity(assets.len());
         let mut image_paths = Vec::with_capacity(assets.len());
         let mut asset_ids: Vec<String> = Vec::with_capacity(assets.len());
+        let mut skipped_ids: Vec<String> = Vec::new();
         for (index, (asset, captured_at_utc)) in assets.into_iter().zip(captured_at_utc).enumerate()
         {
             reporter.check_cancelled()?;
             let path = PathBuf::from(&asset.local_path);
-            let (width, height) = match image::image_dimensions(&path) {
-                Ok(dims) => dims,
+            let probe = match stitch_formats::probe_image_metadata(&path) {
+                Ok(probe) => probe,
                 Err(_) => {
                     reporter.emit(
                         BridgeOperationState::InProgress,
@@ -889,10 +845,10 @@ pub fn group_assets(assets: Vec<GroupingAssetInput>) -> Result<OperationHandle, 
                         format!("skipped unreadable screenshot {}", index + 1),
                         None,
                     );
+                    skipped_ids.push(asset.source_id.clone());
                     continue;
                 }
             };
-            let mime_type = grouping_mime_type(&path)?;
             asset_ids.push(asset.source_id.clone());
             sources.push(stitch_core::types::SourceAsset {
                 id: Uuid::new_v4(),
@@ -900,10 +856,10 @@ pub fn group_assets(assets: Vec<GroupingAssetInput>) -> Result<OperationHandle, 
                 local_path: asset.local_path,
                 original_reference: None,
                 captured_at_utc,
-                width,
-                height,
+                width: probe.width,
+                height: probe.height,
                 orientation: 1,
-                mime_type: mime_type.into(),
+                mime_type: probe.mime_type.into(),
                 source_platform: asset.source_platform,
             });
             image_paths.push(path);
@@ -933,7 +889,10 @@ pub fn group_assets(assets: Vec<GroupingAssetInput>) -> Result<OperationHandle, 
             }
         })?;
         reporter.check_cancelled()?;
-        let result = grouping_descriptor(grouped, &asset_ids)?;
+        let mut result = grouping_descriptor(grouped, &asset_ids)?;
+        // Unreadable inputs were skipped before grouping; they belong in the
+        // ungrouped set so every submitted screenshot ID appears in the result.
+        result.ungrouped_source_ids.extend(skipped_ids);
         reporter.set_result(&result)?;
         reporter.emit(
             BridgeOperationState::InProgress,
@@ -1120,8 +1079,15 @@ pub fn request_preview(
     project_dir: String,
     max_dimension: u32,
     include_annotations: Option<bool>,
+    memory_budget_mb: Option<usize>,
 ) -> Result<PreviewDescriptor, BridgeError> {
     let max_dimension = max_dimension.clamp(1, MAX_PREVIEW_DIMENSION);
+    let memory_budget_bytes = memory_budget_mb
+        .unwrap_or(256)
+        .checked_mul(1024 * 1024)
+        .ok_or_else(|| {
+            BridgeError::recoverable("invalidMemoryBudget", "preview memory budget is invalid")
+        })?;
     let project_dir = PathBuf::from(project_dir);
     let project_access = crate::project_access::for_project(&project_dir)?;
     let _project_read = project_access
@@ -1131,6 +1097,7 @@ pub fn request_preview(
         &project_dir,
         max_dimension,
         include_annotations.unwrap_or(true),
+        memory_budget_bytes,
     )
     .map_err(|error| BridgeError::new("previewRenderFailed", error))?;
     Ok(PreviewDescriptor {
@@ -1140,107 +1107,6 @@ pub fn request_preview(
     })
 }
 
-pub fn request_seam_preview(
-    project_dir: String,
-    seam_id: String,
-    viewport: PreviewViewport,
-) -> Result<String, BridgeError> {
-    if viewport.width == 0 || viewport.height == 0 {
-        return Err(BridgeError::recoverable(
-            "invalidViewport",
-            "seam viewport must have non-zero dimensions",
-        ));
-    }
-    if viewport.width > MAX_SEAM_PREVIEW_DIMENSION
-        || viewport.height > MAX_SEAM_PREVIEW_DIMENSION
-        || viewport.x.checked_add(viewport.width).is_none()
-        || viewport.y.checked_add(viewport.height).is_none()
-    {
-        return Err(BridgeError::recoverable(
-            "invalidViewport",
-            "seam preview bounds exceed the supported 4096 pixel viewport",
-        ));
-    }
-    let seam_id = parse_uuid(&seam_id, "invalidSeamId")?;
-    let project_dir = PathBuf::from(project_dir);
-    let project_access = crate::project_access::for_project(&project_dir)?;
-    let _project_read = project_access
-        .read()
-        .map_err(|_| crate::project_access::read_failed())?;
-    let path = stitch_render::preview::render_seam_preview(
-        &project_dir,
-        seam_id,
-        (viewport.x, viewport.y, viewport.width, viewport.height),
-    )
-    .map_err(|error| BridgeError::new("seamPreviewFailed", error))?;
-    Ok(path.to_string_lossy().into_owned())
-}
-
-/// Returns pair-focused seam metadata without changing the legacy path-only
-/// request above. `viewport` is above-source-local and may be bounded to the
-/// selected overlap by the renderer.
-pub fn request_seam_preview_metadata(
-    project_dir: String,
-    seam_id: String,
-    viewport: PreviewViewport,
-) -> Result<SeamPreviewDescriptor, BridgeError> {
-    if viewport.width == 0 || viewport.height == 0 {
-        return Err(BridgeError::recoverable(
-            "invalidViewport",
-            "seam viewport must have non-zero dimensions",
-        ));
-    }
-    if viewport.width > MAX_SEAM_PREVIEW_DIMENSION
-        || viewport.height > MAX_SEAM_PREVIEW_DIMENSION
-        || viewport.x.checked_add(viewport.width).is_none()
-        || viewport.y.checked_add(viewport.height).is_none()
-    {
-        return Err(BridgeError::recoverable(
-            "invalidViewport",
-            "seam preview bounds exceed the supported 4096 pixel viewport",
-        ));
-    }
-    let seam_id = parse_uuid(&seam_id, "invalidSeamId")?;
-    let project_dir = PathBuf::from(project_dir);
-    let project_access = crate::project_access::for_project(&project_dir)?;
-    let _project_read = project_access
-        .read()
-        .map_err(|_| crate::project_access::read_failed())?;
-    let rendered = stitch_render::preview::render_seam_preview_crop(
-        &project_dir,
-        seam_id,
-        Some((viewport.x, viewport.y, viewport.width, viewport.height)),
-    )
-    .map_err(|error| BridgeError::new("seamPreviewFailed", error))?;
-    Ok(SeamPreviewDescriptor {
-        path: rendered.path.to_string_lossy().into_owned(),
-        cache_identity: rendered.cache_identity,
-        cache_path: rendered.path.to_string_lossy().into_owned(),
-        width: rendered.width,
-        height: rendered.height,
-        viewport: PreviewViewport {
-            x: rendered.viewport.0,
-            y: rendered.viewport.1,
-            width: rendered.viewport.2,
-            height: rendered.viewport.3,
-        },
-        overlap: PreviewViewport {
-            x: rendered.overlap.0,
-            y: rendered.overlap.1,
-            width: rendered.overlap.2,
-            height: rendered.overlap.3,
-        },
-        seam_path: rendered.seam_path,
-        floating_masks: rendered
-            .floating_masks
-            .into_iter()
-            .map(Into::into)
-            .collect(),
-    })
-}
-
-/// Derives a bounded overlap crop for a selected join. This is useful when a
-/// caller has only the join ID and wants the full-resolution pair viewport.
 pub fn request_selected_seam_preview(
     project_dir: String,
     seam_id: String,
@@ -1280,55 +1146,6 @@ pub fn request_selected_seam_preview(
     })
 }
 
-pub fn update_seam(
-    project_dir: String,
-    seam_id: String,
-    adjustment: SeamAdjustment,
-) -> Result<SeamUpdateResult, BridgeError> {
-    let project_dir = PathBuf::from(project_dir);
-    let project_access = crate::project_access::for_project(&project_dir)?;
-    let _project_write = project_access
-        .write()
-        .map_err(|_| crate::project_access::write_failed())?;
-    let seam_id = parse_uuid(&seam_id, "invalidSeamId")?;
-    let mut document = load_document(&project_dir)?;
-    let existing_override = document
-        .stitches
-        .iter()
-        .find(|stitch| stitch.id == seam_id)
-        .is_some_and(|stitch| stitch.manual_override);
-    apply_seam_update(
-        &mut document,
-        seam_id,
-        SeamEdit {
-            offset_x: adjustment.offset_x,
-            offset_y: adjustment.offset_y,
-            enabled: adjustment.enabled,
-            seam_path: adjustment.seam_path,
-            floating_masks: adjustment.floating_masks,
-            manual_override: existing_override,
-        },
-    )?;
-    let stitch = document
-        .stitches
-        .iter()
-        .find(|stitch| stitch.id == seam_id)
-        .expect("seam update located its stitch");
-    let result = SeamUpdateResult {
-        seam_id: stitch.id.to_string(),
-        enabled: stitch.enabled,
-        offset_x: stitch.manual_offset_adjustment.0,
-        offset_y: stitch.manual_offset_adjustment.1,
-        revision: Uuid::new_v4().to_string(),
-    };
-    stitch_core::project::save_project(&document, &project_dir)
-        .map_err(|error| core_error("projectSaveFailed", error))?;
-    Ok(result)
-}
-
-/// Applies a seam edit with an explicit rejected-alignment confirmation. This
-/// additive API avoids changing the generated FRB signature while making the
-/// confirmation durable and auditable in `Stitch.manual_override`.
 pub fn update_seam_confirmed(
     project_dir: String,
     seam_id: String,
@@ -1914,13 +1731,6 @@ fn analyze_project_worker(
     reporter.check_cancelled()?;
     stitch_core::project::save_project(&document, project_dir)
         .map_err(|error| core_error("projectSaveFailed", error))?;
-    let joins_json = serde_json::to_vec_pretty(&document.stitches)
-        .map_err(|e| BridgeError::new("serializationFailed", e.to_string()))?;
-    stitch_core::project::atomic_write(
-        &project_dir.join("analysis").join("joins.json"),
-        &joins_json,
-    )
-    .map_err(|error| core_error("joinsWriteFailed", error))?;
     reporter.emit(
         BridgeOperationState::InProgress,
         0.98,
@@ -1959,6 +1769,8 @@ fn descriptor(
         canvas_height: document
             .crop
             .map_or_else(|| document.total_canvas_height(), |crop| crop.height),
+        document_width: document.total_canvas_width(),
+        document_height: document.total_canvas_height(),
         schema_version: document.version.clone(),
         engine_version: document.engine_version.clone(),
         composition_mode: match document.composition_mode {
@@ -2023,10 +1835,14 @@ fn descriptor(
                 ExportFormat::Pdf => BridgeExportFormat::Pdf,
                 ExportFormat::SlicedPng => BridgeExportFormat::SlicedPng,
             },
-            quality: Some(document.export_settings.quality.unwrap_or(92)),
+            quality: Some(match document.export_settings.format {
+                ExportFormat::Jpeg(quality) => quality,
+                _ => 92,
+            }),
             include_borders: document.export_settings.include_borders,
             max_dimension: document.export_settings.max_dimension,
             slice_height: document.export_settings.slice_height,
+            flatten_annotations: document.export_settings.flatten_annotations,
         }),
     })
 }
@@ -2041,8 +1857,8 @@ fn core_error(code: &str, error: impl std::fmt::Display) -> BridgeError {
 
 fn project_load_error(error: stitch_core::StitchError) -> BridgeError {
     match error {
-        error @ stitch_core::StitchError::UnsupportedProjectVersion { .. } => {
-            BridgeError::new("projectSchemaTooNew", error.to_string())
+        error @ stitch_core::StitchError::ProjectSchemaIncompatible { .. } => {
+            BridgeError::new("projectSchemaIncompatible", error.to_string())
         }
         error @ stitch_core::StitchError::ProjectFileMissing(_) => {
             BridgeError::recoverable("projectPrimaryMissing", error.to_string())
@@ -2057,26 +1873,10 @@ fn project_load_error(error: stitch_core::StitchError) -> BridgeError {
 
 fn project_recovery_error(error: stitch_core::StitchError) -> BridgeError {
     match error {
-        error @ stitch_core::StitchError::UnsupportedProjectVersion { .. } => {
-            BridgeError::new("projectSchemaTooNew", error.to_string())
+        error @ stitch_core::StitchError::ProjectSchemaIncompatible { .. } => {
+            BridgeError::new("projectSchemaIncompatible", error.to_string())
         }
         error => core_error("projectRecoveryFailed", error),
-    }
-}
-
-fn grouping_mime_type(path: &Path) -> Result<&'static str, BridgeError> {
-    match path
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .map(str::to_ascii_lowercase)
-        .as_deref()
-    {
-        Some("png") => Ok("image/png"),
-        Some("jpg" | "jpeg") => Ok("image/jpeg"),
-        _ => Err(BridgeError::recoverable(
-            "unsupportedGroupingImage",
-            "screenshot grouping supports PNG and JPEG sources",
-        )),
     }
 }
 
@@ -2351,7 +2151,7 @@ mod tests {
 
         let error = load_project(directory.path().to_string_lossy().into_owned()).unwrap_err();
 
-        assert_eq!(error.code, "projectSchemaTooNew");
+        assert_eq!(error.code, "projectSchemaIncompatible");
         assert!(!error.recoverable);
         assert!(error.message.contains(&future_version));
     }
@@ -2383,7 +2183,7 @@ mod tests {
     }
 
     #[test]
-    fn recover_preserves_future_primary_and_recovery_bytes() {
+    fn recover_preserves_incompatible_primary_and_recovery_bytes() {
         let directory = synthetic_project(1, 16, 16);
         let (_, primary_bytes, recovery_bytes) =
             replace_primary_with_incompatible_future_schema(directory.path());
@@ -2394,7 +2194,7 @@ mod tests {
 
         assert_eq!(
             (error.code.as_str(), error.recoverable),
-            ("projectSchemaTooNew", false)
+            ("projectSchemaIncompatible", false)
         );
         assert_eq!(
             (
@@ -2689,22 +2489,6 @@ mod tests {
     }
 
     #[test]
-    fn oversized_seam_preview_is_rejected_without_rendering() {
-        let error = request_seam_preview(
-            "unused".into(),
-            Uuid::new_v4().to_string(),
-            PreviewViewport {
-                x: 0,
-                y: 0,
-                width: MAX_SEAM_PREVIEW_DIMENSION + 1,
-                height: 1,
-            },
-        )
-        .unwrap_err();
-        assert_eq!(error.code, "invalidViewport");
-    }
-
-    #[test]
     fn floating_control_mode_round_trips_through_project_json() {
         let directory = tempfile::tempdir().expect("temporary directory");
         let mut document = ProjectDocument::empty();
@@ -2935,15 +2719,16 @@ mod tests {
         stitch_core::project::save_project(&document, directory.path())
             .expect("project should save");
 
-        update_seam(
+        update_seam_confirmed(
             directory.path().to_string_lossy().into_owned(),
             stitch_id.to_string(),
-            SeamAdjustment {
+            ConfirmedSeamUpdate {
                 offset_x: 2,
                 offset_y: -1,
                 enabled: true,
                 seam_path: None,
                 floating_masks: None,
+                manual_override: false,
             },
         )
         .expect("seam nudge should save");
@@ -3011,15 +2796,16 @@ mod tests {
         stitch_core::project::save_project(&document, directory.path())
             .expect("rejected project should save while disabled");
         let path = directory.path().to_string_lossy().into_owned();
-        let error = update_seam(
+        let error = update_seam_confirmed(
             path.clone(),
             stitch_id.to_string(),
-            SeamAdjustment {
+            ConfirmedSeamUpdate {
                 offset_x: 0,
                 offset_y: 0,
                 enabled: true,
                 seam_path: Some(vec![(0.0, 4.0), (9.0, 4.0)]),
                 floating_masks: None,
+                manual_override: false,
             },
         )
         .unwrap_err();
@@ -3161,10 +2947,12 @@ mod tests {
         )
         .expect("wide selected preview");
 
+        // The derived viewport is bounded to the preview dimension so a long
+        // overlap never decodes in full; the reported overlap stays complete.
         assert_eq!(preview.overlap.width, 5_000);
-        assert_eq!(preview.viewport.width, 5_000);
-        assert_eq!(preview.width, MAX_SEAM_PREVIEW_DIMENSION);
-        assert!(preview.height < preview.viewport.height);
+        assert_eq!(preview.viewport.width, MAX_PREVIEW_DIMENSION);
+        assert_eq!(preview.width, MAX_PREVIEW_DIMENSION);
+        assert_eq!(preview.height, preview.viewport.height);
     }
 
     #[test]
@@ -3572,7 +3360,7 @@ mod tests {
     }
 
     #[test]
-    fn load_migrates_v2_project_through_bridge() {
+    fn load_rejects_an_older_schema_without_mutating_project_files() {
         let directory = tempfile::tempdir().expect("temporary directory");
         let sources_dir = directory.path().join("sources");
         fs::create_dir_all(&sources_dir).expect("sources directory");
@@ -3641,23 +3429,17 @@ mod tests {
         fs::write(directory.path().join("project.json"), &v2_json).unwrap();
         fs::write(directory.path().join("project.json.recovery"), &v2_json).unwrap();
 
-        let descriptor = load_project(directory.path().to_string_lossy().into_owned())
-            .expect("v2 project should load and migrate through bridge");
+        let error = load_project(directory.path().to_string_lossy().into_owned()).unwrap_err();
 
-        assert_eq!(descriptor.source_count, 2);
-        assert_eq!(descriptor.stitch_count, 1);
+        assert_eq!(error.code, "projectSchemaIncompatible");
+        // Neither file may be rewritten by a rejected load.
         assert_eq!(
-            descriptor.schema_version,
-            stitch_core::PROJECT_SCHEMA_VERSION
+            fs::read(directory.path().join("project.json")).unwrap(),
+            v2_json
         );
-
-        let reloaded =
-            stitch_core::project::load_project(directory.path()).expect("migrated reload");
-        assert_eq!(reloaded.version, stitch_core::PROJECT_SCHEMA_VERSION);
-        // v2 doc coords → above-local: x-5 (min_x=-5, above.x=0)
         assert_eq!(
-            reloaded.stitches[0].seam_path,
-            vec![(0.0, 10.0), (14.0, 10.0)]
+            fs::read(directory.path().join("project.json.recovery")).unwrap(),
+            v2_json
         );
     }
 }

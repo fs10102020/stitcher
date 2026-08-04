@@ -679,7 +679,6 @@ The first public release should include:
 * editable saved projects;  
 * completely offline processing;  
 * no account, ads, telemetry or watermark.  
-Defer:  
 * live capture;  
 * web-page capture;  
 * device mockup library;  

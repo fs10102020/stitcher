@@ -3,7 +3,6 @@ package com.stitcher.stitcher
 import android.content.ContentResolver
 import android.content.Context
 import android.graphics.BitmapFactory
-import android.media.ExifInterface
 import android.net.Uri
 import android.provider.OpenableColumns
 import java.io.File
@@ -170,7 +169,6 @@ internal class MediaAssetNormalizer(private val context: Context) {
                 "capturedAtUtc" to capturedAt?.let(::formatUtc),
                 "width" to (hints.width?.takeIf { it > 0 } ?: bounds.first),
                 "height" to (hints.height?.takeIf { it > 0 } ?: bounds.second),
-                "orientation" to readOrientation(destination),
                 "byteLength" to destination.length(),
                 "mimeType" to imageFormat.mimeType,
                 "sourcePlatform" to "android",
@@ -229,14 +227,6 @@ internal class MediaAssetNormalizer(private val context: Context) {
             val byteCount = input.read(header).coerceAtLeast(0)
             ScreenshotClassifier.detectInputImageFormat(header.copyOf(byteCount))
         }
-
-    private fun readOrientation(file: File): Int =
-        runCatching {
-            ExifInterface(file.absolutePath).getAttributeInt(
-                ExifInterface.TAG_ORIENTATION,
-                ExifInterface.ORIENTATION_NORMAL,
-            )
-        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
 
     private fun formatUtc(epochMillis: Long): String =
         SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)

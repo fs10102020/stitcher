@@ -1,8 +1,8 @@
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::Path;
 
-use uuid::Uuid;
+use flate2::write::ZlibEncoder;
 
 pub const MAX_PDF_PAGE_POINTS: f64 = 14_400.0;
 type RgbaWriter = Box<dyn FnMut(&mut dyn Write) -> Result<(), String>>;
@@ -107,20 +107,14 @@ where
             drawing.as_bytes(),
         )?;
 
-        let spool_path = temporary_page_path(path, index)?;
-        let compressed_len = match flatten_page_to_spool(&mut page, &spool_path) {
-            Ok(length) => length,
-            Err(error) => {
-                let _ = fs::remove_file(&spool_path);
-                return Err(error);
-            }
-        };
+        let (mut spool, spool_path) = temporary_page_spool(path, index)?;
+        let compressed_len = flatten_page_to_spool(&mut page, spool.as_file_mut())?;
         let dictionary = format!(
             "/Type /XObject /Subtype /Image /Width {} /Height {} \
              /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode",
             page.width, page.height
         );
-        let result = write_spooled_stream_object(
+        write_spooled_stream_object(
             &mut writer,
             &mut position,
             &mut offsets,
@@ -128,9 +122,8 @@ where
             &dictionary,
             &spool_path,
             compressed_len,
-        );
-        let _ = fs::remove_file(&spool_path);
-        result?;
+        )?;
+        drop(spool);
     }
 
     let info = format!(
@@ -180,9 +173,8 @@ fn pdf_page_size(width: u32, height: u32) -> (f64, f64) {
     (width * scale, height * scale)
 }
 
-/// Produces a standards-compliant zlib stream using uncompressed DEFLATE
-/// blocks. This keeps screenshot pixels lossless without adding a native PDF or
-/// compression dependency; downstream PDF viewers may recompress the document.
+/// Produces a standards-compliant zlib stream via `flate2`. Screenshot pixels
+/// stay lossless and PDF viewers may recompress the document.
 fn escape_pdf_text(value: &str) -> String {
     value
         .replace('\\', "\\\\")
@@ -248,157 +240,103 @@ fn write_spooled_stream_object(
     write_counted(writer, position, b"\nendstream\nendobj\n")
 }
 
-fn temporary_page_path(destination: &Path, index: usize) -> Result<std::path::PathBuf, String> {
+fn temporary_page_spool(
+    destination: &Path,
+    index: usize,
+) -> Result<(tempfile::NamedTempFile, std::path::PathBuf), String> {
     let parent = destination.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent).map_err(|error| format!("create PDF directory: {error}"))?;
-    for _ in 0..8 {
-        let candidate = parent.join(format!(
-            ".{}.{index}.{}.pdf-page",
-            destination
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("output"),
-            Uuid::new_v4()
-        ));
-        if !candidate.exists() {
-            return Ok(candidate);
-        }
-    }
-    Err("could not reserve a temporary PDF page spool".into())
+    let name = destination
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("output");
+    let file = tempfile::Builder::new()
+        .prefix(&format!(".{name}.{index}."))
+        .suffix(".pdf-page")
+        .tempfile_in(parent)
+        .map_err(|error| format!("reserve temporary PDF page spool: {error}"))?;
+    let path = file.path().to_path_buf();
+    Ok((file, path))
 }
 
-fn flatten_page_to_spool(page: &mut PdfPageSource, path: &Path) -> Result<u64, String> {
-    let file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(|error| format!("create PDF page spool: {error}"))?;
+fn flatten_page_to_spool(page: &mut PdfPageSource, file: &mut File) -> Result<u64, String> {
     let expected_rgba = u64::from(page.width)
         .checked_mul(u64::from(page.height))
         .and_then(|pixels| pixels.checked_mul(4))
         .ok_or_else(|| "PDF page dimensions overflow this platform".to_string())?;
-    let mut zlib = ZlibStoreWriter::new(BufWriter::new(file), expected_rgba)
-        .map_err(|error| format!("create PDF image stream: {error}"))?;
-    (page.write_rgba)(&mut zlib)?;
+    let mut zlib = ZlibEncoder::new(BufWriter::new(file), flate2::Compression::default());
+    let mut rgb = RgbaToRgb::new(&mut zlib, expected_rgba);
+    (page.write_rgba)(&mut rgb).map_err(|error| format!("write PDF page pixels: {error}"))?;
+    rgb.finish()
+        .map_err(|error| format!("finish PDF image stream: {error}"))?;
+    zlib.try_finish()
+        .map_err(|error| format!("finish PDF image stream: {error}"))?;
+    let compressed_len = zlib.total_out();
     zlib.finish()
+        .map_err(|error| format!("finalize PDF image stream: {error}"))?
+        .flush()
+        .map_err(|error| format!("flush PDF image stream: {error}"))?;
+    Ok(compressed_len)
 }
 
-struct ZlibStoreWriter<W: Write> {
-    writer: W,
-    block: Vec<u8>,
-    pending_block: Option<Vec<u8>>,
-    rgba_pending: [u8; 4],
-    rgba_pending_len: usize,
+/// Writes an RGBA stream to the zlib encoder as RGB, compositing alpha over a
+/// white background so the rendered page matches a straight-RGBA composite.
+struct RgbaToRgb<'a, W: Write> {
+    inner: &'a mut W,
+    pending: [u8; 4],
+    pending_len: usize,
     rgba_bytes: u64,
     expected_rgba: u64,
-    adler_a: u32,
-    adler_b: u32,
-    written: u64,
 }
 
-impl<W: Write> ZlibStoreWriter<W> {
-    fn new(mut writer: W, expected_rgba: u64) -> std::io::Result<Self> {
-        writer.write_all(&[0x78, 0x01])?;
-        Ok(Self {
-            writer,
-            block: Vec::with_capacity(u16::MAX as usize),
-            pending_block: None,
-            rgba_pending: [0; 4],
-            rgba_pending_len: 0,
+impl<W: Write> RgbaToRgb<'_, W> {
+    fn new(inner: &mut W, expected_rgba: u64) -> RgbaToRgb<'_, W> {
+        RgbaToRgb {
+            inner,
+            pending: [0; 4],
+            pending_len: 0,
             rgba_bytes: 0,
             expected_rgba,
-            adler_a: 1,
-            adler_b: 0,
-            written: 2,
-        })
+        }
     }
 
-    fn push_rgb(&mut self, rgb: [u8; 3]) -> std::io::Result<()> {
-        for byte in rgb {
-            self.block.push(byte);
-            self.adler_a = (self.adler_a + u32::from(byte)) % 65_521;
-            self.adler_b = (self.adler_b + self.adler_a) % 65_521;
-            if self.block.len() == u16::MAX as usize {
-                let full =
-                    std::mem::replace(&mut self.block, Vec::with_capacity(u16::MAX as usize));
-                if let Some(previous) = self.pending_block.replace(full) {
-                    self.write_zlib_block(&previous, false)?;
-                }
-            }
+    fn finish(self) -> std::io::Result<()> {
+        if self.pending_len != 0 || self.rgba_bytes != self.expected_rgba {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "PDF page pixel stream ended mid-pixel",
+            ));
         }
-        Ok(())
-    }
-
-    fn finish(mut self) -> Result<u64, String> {
-        if self.rgba_pending_len != 0 || self.rgba_bytes != self.expected_rgba {
-            return Err("PDF page pixel stream ended mid-pixel".into());
-        }
-        let mut wrote_block = false;
-        if let Some(previous) = self.pending_block.take() {
-            self.write_zlib_block(&previous, self.block.is_empty())
-                .map_err(|error| format!("write PDF image stream: {error}"))?;
-            wrote_block = true;
-        }
-        if !self.block.is_empty() {
-            let block = std::mem::take(&mut self.block);
-            self.write_zlib_block(&block, true)
-                .map_err(|error| format!("write PDF image stream: {error}"))?;
-            wrote_block = true;
-        }
-        if !wrote_block {
-            self.write_zlib_block(&[], true)
-                .map_err(|error| format!("write PDF image stream: {error}"))?;
-        }
-        self.writer
-            .write_all(&((self.adler_b << 16) | self.adler_a).to_be_bytes())
-            .map_err(|error| format!("write PDF image checksum: {error}"))?;
-        self.writer
-            .flush()
-            .map_err(|error| format!("flush PDF image stream: {error}"))?;
-        Ok(self.written + 4)
-    }
-
-    fn write_zlib_block(&mut self, data: &[u8], is_last: bool) -> std::io::Result<()> {
-        write_zlib_block(&mut self.writer, data, is_last)?;
-        self.written = self
-            .written
-            .saturating_add(5 + u64::try_from(data.len()).unwrap_or(u64::MAX));
         Ok(())
     }
 }
 
-impl<W: Write> Write for ZlibStoreWriter<W> {
+impl<W: Write> Write for RgbaToRgb<'_, W> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let mut written = 0usize;
         for byte in bytes {
-            self.rgba_pending[self.rgba_pending_len] = *byte;
-            self.rgba_pending_len += 1;
+            self.pending[self.pending_len] = *byte;
+            self.pending_len += 1;
             self.rgba_bytes = self.rgba_bytes.saturating_add(1);
-            if self.rgba_pending_len == 4 {
-                let [red, green, blue, alpha] = self.rgba_pending;
+            if self.pending_len == 4 {
+                let [red, green, blue, alpha] = self.pending;
                 let alpha = u16::from(alpha);
                 let rgb = [
                     ((u16::from(red) * alpha + 255 * (255 - alpha) + 127) / 255) as u8,
                     ((u16::from(green) * alpha + 255 * (255 - alpha) + 127) / 255) as u8,
                     ((u16::from(blue) * alpha + 255 * (255 - alpha) + 127) / 255) as u8,
                 ];
-                self.rgba_pending_len = 0;
-                self.push_rgb(rgb)?;
+                self.inner.write_all(&rgb)?;
+                self.pending_len = 0;
             }
+            written += 1;
         }
-        Ok(bytes.len())
+        Ok(written)
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        self.writer.flush()
+        self.inner.flush()
     }
-}
-
-fn write_zlib_block(writer: &mut impl Write, data: &[u8], is_last: bool) -> std::io::Result<()> {
-    writer.write_all(&[u8::from(is_last)])?;
-    let length = data.len() as u16;
-    writer.write_all(&length.to_le_bytes())?;
-    writer.write_all(&(!length).to_le_bytes())?;
-    writer.write_all(data)
 }
 
 fn write_counted(writer: &mut impl Write, position: &mut u64, bytes: &[u8]) -> Result<(), String> {

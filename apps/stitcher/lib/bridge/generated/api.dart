@@ -7,9 +7,9 @@ import 'frb_generated.dart';
 import 'operation.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `analyze_project_worker`, `apply_seam_update`, `core_error`, `descriptor`, `grouping_descriptor`, `grouping_mime_type`, `load_document`, `parse_uuid`, `project_load_error`, `project_recovery_error`, `reanalyze_join_inner`, `resolve`, `resolve`
+// These functions are ignored because they are not marked as `pub`: `analyze_project_worker`, `apply_seam_update`, `core_error`, `descriptor`, `grouping_descriptor`, `load_document`, `parse_uuid`, `project_load_error`, `project_recovery_error`, `reanalyze_join_inner`, `resolve`, `resolve`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `BridgePairDecision`, `GroupingAlignmentDescriptor`, `GroupingPairEvidenceDescriptor`, `GroupingResultDescriptor`, `ScreenshotGroupDescriptor`, `SeamEdit`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 Future<ProjectDescriptor> createProject({
   required String projectDir,
@@ -90,56 +90,20 @@ Future<PreviewDescriptor> requestPreview({
   required String projectDir,
   required int maxDimension,
   bool? includeAnnotations,
+  BigInt? memoryBudgetMb,
 }) => RustLib.instance.api.crateApiRequestPreview(
   projectDir: projectDir,
   maxDimension: maxDimension,
   includeAnnotations: includeAnnotations,
+  memoryBudgetMb: memoryBudgetMb,
 );
 
-Future<String> requestSeamPreview({
-  required String projectDir,
-  required String seamId,
-  required PreviewViewport viewport,
-}) => RustLib.instance.api.crateApiRequestSeamPreview(
-  projectDir: projectDir,
-  seamId: seamId,
-  viewport: viewport,
-);
-
-/// Returns pair-focused seam metadata without changing the legacy path-only
-/// request above. `viewport` is above-source-local and may be bounded to the
-/// selected overlap by the renderer.
-Future<SeamPreviewDescriptor> requestSeamPreviewMetadata({
-  required String projectDir,
-  required String seamId,
-  required PreviewViewport viewport,
-}) => RustLib.instance.api.crateApiRequestSeamPreviewMetadata(
-  projectDir: projectDir,
-  seamId: seamId,
-  viewport: viewport,
-);
-
-/// Derives a bounded overlap crop for a selected join. This is useful when a
-/// caller has only the join ID and wants the full-resolution pair viewport.
 Future<SeamPreviewDescriptor> requestSelectedSeamPreview({
   required String projectDir,
   required String seamId,
 }) =>
     RustLib.instance.api.crateApiRequestSelectedSeamPreview(projectDir: projectDir, seamId: seamId);
 
-Future<SeamUpdateResult> updateSeam({
-  required String projectDir,
-  required String seamId,
-  required SeamAdjustment adjustment,
-}) => RustLib.instance.api.crateApiUpdateSeam(
-  projectDir: projectDir,
-  seamId: seamId,
-  adjustment: adjustment,
-);
-
-/// Applies a seam edit with an explicit rejected-alignment confirmation. This
-/// additive API avoids changing the generated FRB signature while making the
-/// confirmation durable and auditable in `Stitch.manual_override`.
 Future<ConfirmedSeamUpdateResult> updateSeamConfirmed({
   required String projectDir,
   required String seamId,
@@ -321,6 +285,7 @@ class BridgeExportSettingsDescriptor {
   final bool includeBorders;
   final int? maxDimension;
   final int? sliceHeight;
+  final bool flattenAnnotations;
 
   const BridgeExportSettingsDescriptor({
     required this.format,
@@ -328,6 +293,7 @@ class BridgeExportSettingsDescriptor {
     required this.includeBorders,
     this.maxDimension,
     this.sliceHeight,
+    required this.flattenAnnotations,
   });
 
   @override
@@ -336,7 +302,8 @@ class BridgeExportSettingsDescriptor {
       quality.hashCode ^
       includeBorders.hashCode ^
       maxDimension.hashCode ^
-      sliceHeight.hashCode;
+      sliceHeight.hashCode ^
+      flattenAnnotations.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -347,7 +314,8 @@ class BridgeExportSettingsDescriptor {
           quality == other.quality &&
           includeBorders == other.includeBorders &&
           maxDimension == other.maxDimension &&
-          sliceHeight == other.sliceHeight;
+          sliceHeight == other.sliceHeight &&
+          flattenAnnotations == other.flattenAnnotations;
 }
 
 enum BridgeFloatingControlMode { removeRepeated, keepOneRepresentative, preserveEverything, manual }
@@ -394,9 +362,6 @@ class BridgeMaskRegion {
 
 enum BridgeMaskType { floatingControl, ignore, keep }
 
-/// Additive v2 seam update request. The existing generated bridge request is
-/// retained for compatibility; callers that need to explicitly confirm an
-/// enabled rejected join use `update_seam_confirmed` below.
 class ConfirmedSeamUpdate {
   final int offsetX;
   final int offsetY;
@@ -677,6 +642,13 @@ class ProjectDescriptor {
   final BigInt sourceCount;
   final BigInt stitchCount;
   final BigInt annotationCount;
+
+  /// The full uncropped document canvas dimensions.
+  final int documentWidth;
+  final int documentHeight;
+
+  /// The visible viewport after applying `crop` (equal to the document
+  /// dimensions when there is no crop).
   final int canvasWidth;
   final int canvasHeight;
   final String schemaVersion;
@@ -695,6 +667,8 @@ class ProjectDescriptor {
     required this.sourceCount,
     required this.stitchCount,
     required this.annotationCount,
+    required this.documentWidth,
+    required this.documentHeight,
     required this.canvasWidth,
     required this.canvasHeight,
     required this.schemaVersion,
@@ -715,6 +689,8 @@ class ProjectDescriptor {
       sourceCount.hashCode ^
       stitchCount.hashCode ^
       annotationCount.hashCode ^
+      documentWidth.hashCode ^
+      documentHeight.hashCode ^
       canvasWidth.hashCode ^
       canvasHeight.hashCode ^
       schemaVersion.hashCode ^
@@ -737,6 +713,8 @@ class ProjectDescriptor {
           sourceCount == other.sourceCount &&
           stitchCount == other.stitchCount &&
           annotationCount == other.annotationCount &&
+          documentWidth == other.documentWidth &&
+          documentHeight == other.documentHeight &&
           canvasWidth == other.canvasWidth &&
           canvasHeight == other.canvasHeight &&
           schemaVersion == other.schemaVersion &&
@@ -748,41 +726,6 @@ class ProjectDescriptor {
           joins == other.joins &&
           annotationsJson == other.annotationsJson &&
           exportSettings == other.exportSettings;
-}
-
-class SeamAdjustment {
-  final int offsetX;
-  final int offsetY;
-  final bool enabled;
-  final List<(double, double)>? seamPath;
-  final List<BridgeMaskRegion>? floatingMasks;
-
-  const SeamAdjustment({
-    required this.offsetX,
-    required this.offsetY,
-    required this.enabled,
-    this.seamPath,
-    this.floatingMasks,
-  });
-
-  @override
-  int get hashCode =>
-      offsetX.hashCode ^
-      offsetY.hashCode ^
-      enabled.hashCode ^
-      seamPath.hashCode ^
-      floatingMasks.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is SeamAdjustment &&
-          runtimeType == other.runtimeType &&
-          offsetX == other.offsetX &&
-          offsetY == other.offsetY &&
-          enabled == other.enabled &&
-          seamPath == other.seamPath &&
-          floatingMasks == other.floatingMasks;
 }
 
 /// Pair-focused, full-resolution seam crop metadata. All geometry fields are
@@ -837,37 +780,6 @@ class SeamPreviewDescriptor {
           overlap == other.overlap &&
           seamPath == other.seamPath &&
           floatingMasks == other.floatingMasks;
-}
-
-class SeamUpdateResult {
-  final String seamId;
-  final bool enabled;
-  final int offsetX;
-  final int offsetY;
-  final String revision;
-
-  const SeamUpdateResult({
-    required this.seamId,
-    required this.enabled,
-    required this.offsetX,
-    required this.offsetY,
-    required this.revision,
-  });
-
-  @override
-  int get hashCode =>
-      seamId.hashCode ^ enabled.hashCode ^ offsetX.hashCode ^ offsetY.hashCode ^ revision.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is SeamUpdateResult &&
-          runtimeType == other.runtimeType &&
-          seamId == other.seamId &&
-          enabled == other.enabled &&
-          offsetX == other.offsetX &&
-          offsetY == other.offsetY &&
-          revision == other.revision;
 }
 
 /// Bounded, presentation-safe metadata for one ordered project source.

@@ -34,6 +34,7 @@ modules:
       - install -Dm644 com.crossplatformstitch.Stitcher.desktop /app/share/applications/com.crossplatformstitch.Stitcher.desktop
       - install -Dm644 com.crossplatformstitch.Stitcher.metainfo.xml /app/share/metainfo/com.crossplatformstitch.Stitcher.metainfo.xml
       - install -Dm644 com.crossplatformstitch.Stitcher.svg /app/share/icons/hicolor/scalable/apps/com.crossplatformstitch.Stitcher.svg
+      - install -Dm644 LICENSE /app/share/licenses/com.crossplatformstitch.Stitcher/LICENSE
     sources:
       - type: file
         path: com.crossplatformstitch.Stitcher.desktop
@@ -41,6 +42,8 @@ modules:
         path: com.crossplatformstitch.Stitcher.metainfo.xml
       - type: file
         path: com.crossplatformstitch.Stitcher.svg
+      - type: file
+        path: ../../LICENSE
   - name: stitch-cli
     buildsystem: simple
     build-commands:

@@ -73,6 +73,8 @@ struct OperationControl {
     cancelled: Arc<AtomicBool>,
     events: Arc<Mutex<VecDeque<BridgeProgressEvent>>>,
     result_json: Arc<Mutex<Option<String>>>,
+    finished: bool,
+    forget_requested: bool,
 }
 
 static OPERATIONS: OnceLock<Mutex<HashMap<Uuid, OperationControl>>> = OnceLock::new();
@@ -173,6 +175,8 @@ pub(crate) fn spawn_operation(
                 cancelled,
                 events,
                 result_json,
+                finished: false,
+                forget_requested: false,
             },
         );
 
@@ -216,6 +220,7 @@ pub(crate) fn spawn_operation(
                     )),
                 ),
             }
+            finish_operation(id);
         })
         .map_err(|error| {
             if let Ok(mut registry) = operations().lock() {
@@ -273,19 +278,35 @@ pub fn take_operation_result(operation_id: String) -> Result<Option<String>, Bri
     Ok(result.take())
 }
 
+/// Requests registry cleanup. A running worker remains addressable until it
+/// emits its terminal event, then removes its own entry.
 pub fn forget_operation(operation_id: String) -> Result<(), BridgeError> {
     let id = parse_operation_id(&operation_id)?;
-    let removed = operations()
+    let mut registry = operations()
         .lock()
-        .map_err(|_| BridgeError::new("operationRegistryPoisoned", "operation registry failed"))?
-        .remove(&id);
-    if removed.is_none() {
-        return Err(BridgeError::recoverable(
-            "operationNotFound",
-            "operation not found",
-        ));
+        .map_err(|_| BridgeError::new("operationRegistryPoisoned", "operation registry failed"))?;
+    let control = registry
+        .get_mut(&id)
+        .ok_or_else(|| BridgeError::recoverable("operationNotFound", "operation not found"))?;
+    if control.finished {
+        registry.remove(&id);
+    } else {
+        control.forget_requested = true;
     }
     Ok(())
+}
+
+fn finish_operation(id: Uuid) {
+    let Ok(mut registry) = operations().lock() else {
+        return;
+    };
+    let should_remove = registry.get_mut(&id).is_some_and(|control| {
+        control.finished = true;
+        control.forget_requested
+    });
+    if should_remove {
+        registry.remove(&id);
+    }
 }
 
 fn parse_operation_id(value: &str) -> Result<Uuid, BridgeError> {
@@ -297,8 +318,9 @@ fn parse_operation_id(value: &str) -> Result<Uuid, BridgeError> {
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
     use std::sync::Arc;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use super::*;
 
@@ -390,5 +412,35 @@ mod tests {
         assert!(!events
             .iter()
             .any(|event| event.state == BridgeOperationState::Cancelled));
+    }
+
+    #[test]
+    fn forgetting_running_operation_defers_removal_until_worker_finishes() {
+        let (started_sender, started_receiver) = mpsc::channel();
+        let (release_sender, release_receiver) = mpsc::channel();
+        let handle = spawn_operation("deferred-forget", move |reporter| {
+            started_sender.send(()).expect("signal worker start");
+            release_receiver.recv().expect("release worker");
+            reporter.check_cancelled()
+        })
+        .expect("operation should start");
+        started_receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("worker should start");
+
+        cancel_operation(handle.operation_id.clone()).expect("cancel operation");
+        forget_operation(handle.operation_id.clone()).expect("request operation cleanup");
+        assert!(poll_operation(handle.operation_id.clone()).is_ok());
+
+        release_sender.send(()).expect("release worker");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match poll_operation(handle.operation_id.clone()) {
+                Err(error) if error.code == "operationNotFound" => break,
+                Ok(_) if Instant::now() < deadline => std::thread::yield_now(),
+                Ok(_) => panic!("finished operation was not removed"),
+                Err(error) => panic!("unexpected poll error: {error}"),
+            }
+        }
     }
 }

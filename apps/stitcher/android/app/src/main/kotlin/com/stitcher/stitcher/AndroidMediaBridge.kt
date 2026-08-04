@@ -119,7 +119,7 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
         try {
             ioExecutor.execute {
                 val accepted = mutableListOf<Map<String, Any?>>()
-                var rejectedCount = overflowCount
+                var rejectedCount = 0
                 try {
                     for (uri in uris) {
                         try {
@@ -216,6 +216,10 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
     fun onForeground() {
         isForeground = true
         registerMediaObserver()
+        // Screenshots captured or access narrowed while the app was
+        // backgrounded produced no notifications; invalidate discovery state
+        // so Flutter refreshes the recent-screenshot view on return.
+        emitHostEvent("mediaStoreChanged", mapOf("source" to "foreground"))
     }
 
     fun onBackground() {
@@ -401,7 +405,7 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
             )
             return
         }
-        if (photoAccessState() == "full") {
+        if (photoAccessState() in setOf("full", "limited")) {
             result.success(photoAccessPayload())
             return
         }
@@ -530,6 +534,7 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
                 ?: (System.currentTimeMillis() - DEFAULT_RECENT_WINDOW_MILLIS)
         runIo("queryRecentScreenshots", result) {
             val rows = mediaStore.queryRecentScreenshots(limit, since.coerceAtLeast(0L))
+            val seenIds = mutableSetOf<String>()
             rows.mapNotNull { row ->
                 runCatching {
                     normalizer.normalize(
@@ -546,7 +551,13 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
                             relativePath = row.relativePath,
                         ),
                     )
-                }.getOrNull()
+                }.getOrNull()?.also { asset ->
+                    // Byte-identical screenshots (e.g. a duplicated capture)
+                    // share a content-hash id; the grouping engine rejects
+                    // duplicate ids, so present only the first row.
+                    val id = asset["id"] as? String
+                    if (id != null && !seenIds.add(id)) return@mapNotNull null
+                }
             }
         }
     }

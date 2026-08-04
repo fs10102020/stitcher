@@ -206,10 +206,6 @@ class _ExportDestination implements ExportDestinationService {
   }
 
   @override
-  Future<String> saveExport(String sourcePath, String destination) async =>
-      destination;
-
-  @override
   Future<String> finalizeEngineOutput(String sourcePath) async {
     finalizedSource = sourcePath;
     return 'content://media/stitch.png';

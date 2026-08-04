@@ -207,10 +207,10 @@ proptest! {
                 2 => ExportFormat::Pdf,
                 _ => ExportFormat::SlicedPng,
             },
-            quality: Some(quality),
             max_dimension: Some(width.max(height)),
             slice_height: Some(height),
             include_borders: format_kind % 2 == 0,
+            flatten_annotations: true,
         };
         document.rebuild_source_placements();
 

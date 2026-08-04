@@ -29,6 +29,50 @@ pub struct DecodedImage {
     pub format: ImageFormat,
 }
 
+/// Header-only metadata used by grouping and discovery. Dimensions are
+/// reported after applying EXIF orientation so prefilter decisions match what
+/// ingestion will actually store.
+#[derive(Debug, Clone, Copy)]
+pub struct ProbedImageMetadata {
+    pub width: u32,
+    pub height: u32,
+    pub mime_type: &'static str,
+}
+
+/// Read dimensions and MIME from the image signature without decoding pixels.
+/// JPEG orientation is applied to the reported dimensions; PNG is assumed
+/// upright (matching [`decode_image_with_metadata`]).
+pub fn probe_image_metadata(path: &Path) -> Result<ProbedImageMetadata, String> {
+    let reader = ImageReader::open(path)
+        .map_err(|error| format!("failed to open {}: {error}", path.display()))?
+        .with_guessed_format()
+        .map_err(|error| format!("failed to inspect {}: {error}", path.display()))?;
+    let format = reader
+        .format()
+        .ok_or_else(|| format!("could not identify image format for {}", path.display()))?;
+    let mime_type =
+        mime_type_for(format).ok_or_else(|| format!("unsupported image format {:?}", format))?;
+    let (width, height) = reader
+        .into_dimensions()
+        .map_err(|error| format!("failed to read dimensions {}: {error}", path.display()))?;
+    let orientation = if format == ImageFormat::Jpeg {
+        read_jpeg_exif(path)
+            .and_then(|exif| exif.orientation)
+            .unwrap_or(1)
+    } else {
+        1
+    };
+    let (width, height) = match orientation {
+        5..=8 => (height, width),
+        _ => (width, height),
+    };
+    Ok(ProbedImageMetadata {
+        width,
+        height,
+        mime_type,
+    })
+}
+
 /// Decode an image using its content signature, normalize its EXIF
 /// orientation, and collect capture metadata.
 pub fn decode_image_with_metadata(path: &Path) -> Result<DecodedImage, String> {
@@ -126,6 +170,12 @@ pub fn decode_image_region(
         .map_err(|error| format!("failed to read PNG header {}: {error}", path.display()))?;
     let img_width = reader.info().width;
     let img_height = reader.info().height;
+    if reader.info().interlaced {
+        return Err(format!(
+            "PNG {} is interlaced; region decoding is unsupported",
+            path.display()
+        ));
+    }
     let (color_type, bit_depth) = reader.output_color_type();
     if bit_depth != png::BitDepth::Eight {
         return Err(format!("PNG {} is not 8-bit", path.display()));
@@ -216,13 +266,10 @@ fn png_row_pixel_region(
                 samples[offset + 1],
             ]))
         }
-        png::ColorType::Indexed => {
-            unreachable!(
-                "palette PNG should have been expanded to RGBA by EXPAND; \
-                 the decoder reported Indexed but EXPAND+ALPHA normalization \
-                 must produce Rgba/Rgb/GrayscaleAlpha/Grayscale only"
-            );
-        }
+        png::ColorType::Indexed => Err(
+            "palette PNG was not expanded to RGBA by the decoder; refusing to misread pixels"
+                .to_string(),
+        ),
     }
 }
 
@@ -240,10 +287,16 @@ struct ExifFields {
 }
 
 fn read_jpeg_exif(path: &Path) -> Option<ExifFields> {
-    let bytes = fs::read(path).ok()?;
-    if bytes.len() < 4 || bytes[0..2] != [0xff, 0xd8] {
+    // Never load the whole file for a non-JPEG input; the signature check
+    // happens before any allocation.
+    let mut file = fs::File::open(path).ok()?;
+    let mut signature = [0u8; 2];
+    file.read_exact(&mut signature).ok()?;
+    if signature != [0xff, 0xd8] {
         return None;
     }
+    drop(file);
+    let bytes = fs::read(path).ok()?;
     let mut cursor = 2usize;
     while cursor + 4 <= bytes.len() {
         if bytes[cursor] != 0xff {
@@ -447,6 +500,69 @@ mod tests {
         assert_eq!(decoded.metadata.mime_type, "image/png");
         assert_eq!(decoded.metadata.orientation, 1);
         assert!(decoded.metadata.captured_at_utc.is_some());
+    }
+
+    #[test]
+    fn region_decode_rejects_interlaced_png_instead_of_misreading_passes() {
+        let directory = tempdir().expect("tempdir");
+        let path = directory.path().join("interlaced.png");
+        // 1x1 grayscale interlaced PNG: IHDR interlace flag is 1 (Adam7).
+        std::fs::write(&path, interlaced_png_bytes()).expect("write interlaced png");
+
+        let error = decode_image_region(&path, 0, 0, 1, 1)
+            .expect_err("interlaced PNG region decode must be rejected");
+
+        assert!(error.contains("interlaced"));
+    }
+
+    /// Minimal 1x1 8-bit grayscale PNG with interlace method Adam7.
+    fn interlaced_png_bytes() -> Vec<u8> {
+        const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'];
+        let ihdr = {
+            let mut data = Vec::new();
+            data.extend_from_slice(&1u32.to_be_bytes()); // width
+            data.extend_from_slice(&1u32.to_be_bytes()); // height
+            data.push(8); // bit depth
+            data.push(0); // color type: grayscale
+            data.push(0); // compression
+            data.push(0); // filter
+            data.push(1); // interlace: Adam7
+            data
+        };
+        let idat = {
+            // zlib stream (deflate, no compression) of filter byte + one pixel.
+            let mut data = Vec::new();
+            data.extend_from_slice(&[0x78, 0x01, 0x01, 0x01, 0x00, 0xfb, 0xff, 0x12, 0x00]);
+            data
+        };
+        let mut output = SIGNATURE.to_vec();
+        let empty: &[u8] = &[];
+        for (kind, data) in [
+            (&b"IHDR"[..], ihdr.as_slice()),
+            (&b"IDAT"[..], idat.as_slice()),
+            (&b"IEND"[..], empty),
+        ] {
+            output.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            output.extend_from_slice(kind);
+            output.extend_from_slice(data);
+            output.extend_from_slice(&crc32(kind, data).to_be_bytes());
+        }
+        output
+    }
+
+    fn crc32(kind: &[u8], data: &[u8]) -> u32 {
+        let mut crc = 0xffff_ffffu32;
+        for byte in kind.iter().chain(data) {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 {
+                    (crc >> 1) ^ 0xedb8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
     }
 
     #[test]

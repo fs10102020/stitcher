@@ -989,6 +989,10 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get exportDestinationUnavailable =>
+      'Export destinations are unavailable on this device; choose images or a destination that supports saving.';
+
+  @override
   String get commonAccept => 'Accept';
 
   @override

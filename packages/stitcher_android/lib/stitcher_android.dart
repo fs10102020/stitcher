@@ -438,15 +438,6 @@ class AndroidExportDestinationService implements ExportDestinationService {
   }
 
   @override
-  Future<String> saveExport(String sourcePath, String destination) async {
-    return _saveToMediaStore(
-      sourcePath,
-      displayName: p.basename(destination),
-      mimeType: storage_helpers.mimeTypeFor(destination),
-    );
-  }
-
-  @override
   Future<String> finalizeEngineOutput(String sourcePath) {
     return _saveToMediaStore(
       sourcePath,

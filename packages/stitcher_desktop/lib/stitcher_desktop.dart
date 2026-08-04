@@ -264,22 +264,6 @@ class DesktopExportDestinationService implements ExportDestinationService {
   }
 
   @override
-  Future<String> saveExport(String sourcePath, String destination) async {
-    try {
-      if (sourcePath != destination) {
-        await File(sourcePath).copy(destination);
-      }
-      return destination;
-    } catch (error) {
-      throw PlatformServiceException(
-        code: 'desktop_export_save_failed',
-        message: 'The exported file could not be copied to its destination.',
-        cause: error,
-      );
-    }
-  }
-
-  @override
   Future<String> finalizeEngineOutput(String sourcePath) =>
       Future<String>.error(
         const PlatformServiceException(

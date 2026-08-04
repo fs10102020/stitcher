@@ -28,17 +28,18 @@ pub struct ReconstructedRegion {
 /// Reconstructs floating-control masks from the clearest aligned frame that
 /// fully covers the same document region without an ignore/floating mask.
 ///
-/// Images are requested through `load_candidate` one at a time, so callers can
-/// keep full-resolution decoding bounded instead of retaining the whole frame
-/// sequence. `Keep` masks are deliberately not reconstructed.
+/// Candidate pixels are requested one region at a time through
+/// `load_region`, so callers can keep full-resolution decoding bounded instead
+/// of retaining whole frames. `Keep` masks always win: removable masks are
+/// subtracted from them at the rectangle level before reconstruction.
 pub fn reconstruct_obscured_regions<E, F>(
     owner_document_origin: (i64, i64),
     masks: &[MaskRegion],
     candidates: &[ReconstructionCandidate<'_>],
-    mut load_candidate: F,
+    mut load_region: F,
 ) -> Result<Vec<ReconstructedRegion>, E>
 where
-    F: FnMut(usize) -> Result<RgbaImage, E>,
+    F: FnMut(usize, u32, u32, u32, u32) -> Result<RgbaImage, E>,
 {
     #[derive(Debug)]
     struct BestRegion {
@@ -50,73 +51,67 @@ where
         pixels: Option<RgbaImage>,
     }
 
-    let mut best: Vec<BestRegion> = masks
+    let keep_masks: Vec<(u32, u32, u32, u32)> = masks
+        .iter()
+        .filter(|mask| mask.mask_type == MaskType::Keep)
+        .map(|mask| (mask.x, mask.y, mask.width, mask.height))
+        .collect();
+    let mut regions: Vec<BestRegion> = masks
         .iter()
         .filter(|mask| {
             matches!(mask.mask_type, MaskType::FloatingControl | MaskType::Ignore)
                 && mask.width > 0
                 && mask.height > 0
-                && !masks.iter().any(|keep| {
-                    keep.mask_type == MaskType::Keep
-                        && rectangle_contains(
-                            (keep.x, keep.y, keep.width, keep.height),
-                            (mask.x, mask.y, mask.width, mask.height),
-                        )
-                })
         })
-        .map(|mask| BestRegion {
-            document_x: owner_document_origin.0.saturating_add(i64::from(mask.x)),
-            document_y: owner_document_origin.1.saturating_add(i64::from(mask.y)),
-            width: mask.width,
-            height: mask.height,
-            score: None,
-            pixels: None,
+        .flat_map(|mask| {
+            subtract_rects((mask.x, mask.y, mask.width, mask.height), &keep_masks)
+                .into_iter()
+                .map(|(x, y, width, height)| BestRegion {
+                    document_x: owner_document_origin.0.saturating_add(i64::from(x)),
+                    document_y: owner_document_origin.1.saturating_add(i64::from(y)),
+                    width,
+                    height,
+                    score: None,
+                    pixels: None,
+                })
         })
         .collect();
 
-    for (candidate_index, candidate) in candidates.iter().enumerate() {
-        let applicable: Vec<usize> = best
-            .iter()
-            .enumerate()
-            .filter_map(|(index, region)| {
-                candidate_can_reconstruct(
-                    candidate,
-                    (
-                        region.document_x,
-                        region.document_y,
-                        region.width,
-                        region.height,
-                    ),
-                )
-                .then_some(index)
-            })
-            .collect();
-        if applicable.is_empty() {
-            continue;
-        }
-
-        let image = load_candidate(candidate_index)?;
-        if image.width() != candidate.width || image.height() != candidate.height {
-            continue;
-        }
-
-        for index in applicable {
-            let region = &mut best[index];
+    for region in &mut regions {
+        for (candidate_index, candidate) in candidates.iter().enumerate() {
+            if !candidate_can_reconstruct(
+                candidate,
+                (
+                    region.document_x,
+                    region.document_y,
+                    region.width,
+                    region.height,
+                ),
+            ) {
+                continue;
+            }
             let source_x = (region.document_x - candidate.document_x) as u32;
             let source_y = (region.document_y - candidate.document_y) as u32;
-            let score = local_detail_score(&image, source_x, source_y, region.width, region.height);
+            let image = load_region(
+                candidate_index,
+                source_x,
+                source_y,
+                region.width,
+                region.height,
+            )?;
+            if image.width() != region.width || image.height() != region.height {
+                continue;
+            }
+            let score = local_detail_score(&image, 0, 0, region.width, region.height);
             if region.score.is_some_and(|current| current >= score) {
                 continue;
             }
             region.score = Some(score);
-            region.pixels = Some(
-                image::imageops::crop_imm(&image, source_x, source_y, region.width, region.height)
-                    .to_image(),
-            );
+            region.pixels = Some(image);
         }
     }
 
-    Ok(best
+    Ok(regions
         .into_iter()
         .filter_map(|region| {
             region.pixels.map(|pixels| ReconstructedRegion {
@@ -126,6 +121,49 @@ where
             })
         })
         .collect())
+}
+
+/// Subtracts every `removals` rectangle from `subject`, returning the
+/// remainder as a minimal set of non-overlapping rectangles. A subject fully
+/// covered by removals yields nothing.
+fn subtract_rects(
+    (subject_x, subject_y, subject_width, subject_height): (u32, u32, u32, u32),
+    removals: &[(u32, u32, u32, u32)],
+) -> Vec<(u32, u32, u32, u32)> {
+    let mut remainder = vec![(subject_x, subject_y, subject_width, subject_height)];
+    for &(removal_x, removal_y, removal_width, removal_height) in removals {
+        let mut next = Vec::new();
+        for &(x, y, width, height) in &remainder {
+            let right = x.saturating_add(width);
+            let bottom = y.saturating_add(height);
+            let removal_right = removal_x.saturating_add(removal_width);
+            let removal_bottom = removal_y.saturating_add(removal_height);
+            if removal_x >= right
+                || x >= removal_right
+                || removal_y >= bottom
+                || y >= removal_bottom
+            {
+                next.push((x, y, width, height));
+                continue;
+            }
+            if removal_x > x {
+                next.push((x, y, removal_x - x, height));
+            }
+            if removal_right < right {
+                next.push((removal_right, y, right - removal_right, height));
+            }
+            let clipped_top = y.max(removal_y);
+            let clipped_bottom = bottom.min(removal_bottom);
+            if clipped_top > y {
+                next.push((x, y, width, clipped_top - y));
+            }
+            if clipped_bottom < bottom {
+                next.push((x, clipped_bottom, width, bottom - clipped_bottom));
+            }
+        }
+        remainder = next;
+    }
+    remainder
 }
 
 fn candidate_can_reconstruct(
@@ -360,13 +398,24 @@ pub struct FloatingMaskPolicy {
 
 impl FloatingMaskPolicy {
     /// Resolves the policy for a project document. The representative is the
-    /// first automatically detected floating-control mask in document stitch
-    /// order and only exists under
-    /// [`FloatingControlMode::KeepOneRepresentative`].
+    /// first automatically detected floating-control mask on an enabled
+    /// stitch connecting consecutive sources in document order, and only
+    /// exists under [`FloatingControlMode::KeepOneRepresentative`].
     pub fn for_document(doc: &ProjectDocument) -> Self {
         let representative =
             if doc.floating_control_mode == FloatingControlMode::KeepOneRepresentative {
                 doc.stitches.iter().find_map(|stitch| {
+                    let above_index = doc
+                        .sources
+                        .iter()
+                        .position(|source| source.id == stitch.above_source_id)?;
+                    let adjacent = doc
+                        .sources
+                        .get(above_index + 1)
+                        .is_some_and(|source| source.id == stitch.below_source_id);
+                    if !stitch.enabled || !adjacent {
+                        return None;
+                    }
                     stitch
                         .floating_masks
                         .iter()
@@ -510,7 +559,9 @@ mod tests {
     use image::Rgba;
 
     use super::*;
-    use crate::types::{AlignmentResult, AlignmentStatus, CompositionMode, ExportSettings, Stitch};
+    use crate::types::{
+        AlignmentResult, AlignmentStatus, CompositionMode, ExportSettings, SourceAsset, Stitch,
+    };
 
     #[test]
     fn edge_aware_expansion_includes_a_high_contrast_halo() {
@@ -596,11 +647,11 @@ mod tests {
             (0, 0),
             &[owner_mask],
             &candidates,
-            |index| -> Result<RgbaImage, ()> {
+            |index, x, y, width, height| -> Result<RgbaImage, ()> {
                 Ok(if index == 0 {
-                    flat.clone()
+                    crop(&flat, x, y, width, height)
                 } else {
-                    detailed.clone()
+                    crop(&detailed, x, y, width, height)
                 })
             },
         )
@@ -612,6 +663,10 @@ mod tests {
             regions[0].pixels,
             image::imageops::crop_imm(&detailed, 2, 2, 4, 4).to_image()
         );
+    }
+
+    fn crop(image: &RgbaImage, x: u32, y: u32, width: u32, height: u32) -> RgbaImage {
+        image::imageops::crop_imm(image, x, y, width, height).to_image()
     }
 
     #[test]
@@ -640,19 +695,88 @@ mod tests {
             (0, 0),
             std::slice::from_ref(&floating),
             &candidates,
-            |_| -> Result<RgbaImage, ()> { Ok(image.clone()) },
+            |_, x, y, width, height| -> Result<RgbaImage, ()> {
+                Ok(crop(&image, x, y, width, height))
+            },
         )
         .expect("reconstruction should succeed");
         let kept = reconstruct_obscured_regions(
             (0, 0),
             &[keep],
             &candidates,
-            |_| -> Result<RgbaImage, ()> { Ok(image.clone()) },
+            |_, x, y, width, height| -> Result<RgbaImage, ()> {
+                Ok(crop(&image, x, y, width, height))
+            },
         )
         .expect("reconstruction should succeed");
 
         assert!(masked.is_empty());
         assert!(kept.is_empty());
+    }
+
+    #[test]
+    fn partial_keep_mask_leaves_only_the_unkept_part_reconstructed() {
+        let floating = MaskRegion {
+            x: 0,
+            y: 0,
+            width: 8,
+            height: 8,
+            mask_type: MaskType::FloatingControl,
+        };
+        let keep = MaskRegion {
+            x: 2,
+            y: 2,
+            width: 4,
+            height: 8,
+            mask_type: MaskType::Keep,
+        };
+        let detailed = RgbaImage::from_fn(10, 10, |x, y| {
+            if (x + y) % 2 == 0 {
+                Rgba([10, 20, 30, 255])
+            } else {
+                Rgba([220, 230, 240, 255])
+            }
+        });
+        let candidates = [ReconstructionCandidate {
+            document_x: 0,
+            document_y: 0,
+            width: 10,
+            height: 10,
+            excluded_regions: &[],
+        }];
+
+        let regions = reconstruct_obscured_regions(
+            (0, 0),
+            &[floating, keep],
+            &candidates,
+            |_, x, y, width, height| -> Result<RgbaImage, ()> {
+                Ok(crop(&detailed, x, y, width, height))
+            },
+        )
+        .expect("reconstruction should succeed");
+
+        assert!(!regions.is_empty());
+        let mut covered = [[false; 8]; 8];
+        for region in &regions {
+            let right = region.document_x + i64::from(region.pixels.width());
+            let bottom = region.document_y + i64::from(region.pixels.height());
+            let overlaps_keep =
+                region.document_x < 6 && 2 < right && region.document_y < 10 && 2 < bottom;
+            assert!(!overlaps_keep, "no region may overlap the keep rectangle");
+            let y_start = region.document_y.max(0) as usize;
+            let y_end = bottom.min(8) as usize;
+            let x_start = region.document_x.max(0) as usize;
+            let x_end = right.min(8) as usize;
+            for row in covered.iter_mut().take(y_end).skip(y_start) {
+                row[x_start..x_end].fill(true);
+            }
+        }
+        for (y, row) in covered.iter().enumerate() {
+            for (x, covered) in row.iter().enumerate() {
+                let inside_keep = (2..6).contains(&x) && (2..8).contains(&y);
+                assert_eq!(*covered, !inside_keep, "coverage at ({x}, {y})");
+            }
+        }
     }
 
     fn stitch_with_masks(masks: Vec<MaskRegion>) -> Stitch {
@@ -680,12 +804,49 @@ mod tests {
     }
 
     fn policy_document(mode: FloatingControlMode, stitches: Vec<Stitch>) -> ProjectDocument {
+        let mut sources = Vec::new();
+        for stitch in &stitches {
+            if !sources
+                .iter()
+                .any(|s: &SourceAsset| s.id == stitch.above_source_id)
+            {
+                sources.push(SourceAsset {
+                    id: stitch.above_source_id,
+                    content_hash: "sha256:placeholder".into(),
+                    local_path: "sources/a.png".into(),
+                    original_reference: None,
+                    captured_at_utc: None,
+                    width: 8,
+                    height: 8,
+                    orientation: 1,
+                    mime_type: "image/png".into(),
+                    source_platform: "test".into(),
+                });
+            }
+            if !sources
+                .iter()
+                .any(|s: &SourceAsset| s.id == stitch.below_source_id)
+            {
+                sources.push(SourceAsset {
+                    id: stitch.below_source_id,
+                    content_hash: "sha256:placeholder".into(),
+                    local_path: "sources/b.png".into(),
+                    original_reference: None,
+                    captured_at_utc: None,
+                    width: 8,
+                    height: 8,
+                    orientation: 1,
+                    mime_type: "image/png".into(),
+                    source_platform: "test".into(),
+                });
+            }
+        }
         ProjectDocument {
-            version: "1".into(),
+            version: crate::types::PROJECT_SCHEMA_VERSION.into(),
             engine_version: "1".into(),
             composition_mode: CompositionMode::SmartVertical,
             floating_control_mode: mode,
-            sources: Vec::new(),
+            sources,
             source_placements: Vec::new(),
             stitches,
             annotations: Vec::new(),

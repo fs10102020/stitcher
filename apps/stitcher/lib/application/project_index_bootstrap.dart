@@ -131,9 +131,6 @@ class ProjectIndexBootstrapController
 
     final storage = _projectStorage;
     if (storage == null) {
-      for (final project in projectsById.values) {
-        _engine.registerProject(project);
-      }
       return _ProjectReconciliation(
         projects: _sorted(projectsById.values),
         validatedCount: 0,
@@ -163,7 +160,6 @@ class ProjectIndexBootstrapController
             indexedProject?.lastOpenedAtUtc ?? directory.lastModifiedAtUtc,
         sourceCount: indexedProject?.sourceCount ?? 0,
       );
-      _engine.registerProject(seed);
 
       ProjectDescriptor? descriptor;
       ProjectProcessingState processingState = ProjectProcessingState.ready;
@@ -191,7 +187,6 @@ class ProjectIndexBootstrapController
               lastOpenedAtUtc: seed.lastOpenedAtUtc,
               sourceCount: descriptor.sourceCount,
             );
-      _engine.registerProject(project);
       projectsById[directory.projectId] = project;
       await _repository.upsertRecentProject(
         project,

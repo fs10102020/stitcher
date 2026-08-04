@@ -77,7 +77,7 @@ void main() {
     },
   );
 
-  test('migrates v1 data and adds processing state without data loss', () async {
+  test('an older index schema is not migrated; it fails open and rebuilds', () async {
     await repository.close();
     final temporary = await Directory.systemTemp.createTemp(
       'stitcher-index-test-',
@@ -85,39 +85,35 @@ void main() {
     addTearDown(() => temporary.delete(recursive: true));
     final file = File('${temporary.path}/index.sqlite');
 
-    final versionOne = AppIndexDatabase(
-      NativeDatabase(file),
-      schemaVersionForTesting: 1,
+    // Create a database with the old v2 schema (processing_state column and
+    // dead columns included) and a row that must not survive.
+    final legacy = NativeDatabase(file);
+    await legacy.ensureOpen(_RawUser());
+    await legacy.runCustom(
+      'CREATE TABLE recent_projects ('
+      'id TEXT NOT NULL PRIMARY KEY,'
+      'display_name TEXT NOT NULL,'
+      'project_path TEXT NOT NULL UNIQUE,'
+      'thumbnail_path TEXT NULL,'
+      'last_opened_at_utc INTEGER NOT NULL,'
+      'source_count INTEGER NOT NULL,'
+      "processing_state TEXT NOT NULL DEFAULT 'idle'"
+      ')',
     );
-    await versionOne.customSelect('SELECT 1').getSingle();
-    await versionOne.customStatement(
-      'INSERT INTO recent_projects '
-      '(id, display_name, project_path, thumbnail_path, last_opened_at_utc, source_count) '
-      'VALUES (?, ?, ?, ?, ?, ?)',
-      ['legacy', 'Legacy project', '/projects/legacy', null, 1784642400, 2],
+    await legacy.runCustom(
+      'INSERT INTO recent_projects VALUES '
+      "('legacy', 'Legacy project', '/projects/legacy', NULL, 1784642400, 2, 'idle')",
     );
-    await versionOne.close();
+    await legacy.runCustom('PRAGMA user_version = 2');
+    await legacy.close();
 
+    // A v3 database refuses to open the v2 file (no migration path), which is
+    // the signal that drives the bootstrap quarantine and rebuild.
     database = AppIndexDatabase(NativeDatabase(file));
     repository = AppIndexRepository(database);
-    await repository.ensureReady();
-
-    final migrated = await repository.listRecentProjects();
-    expect(migrated.single.project.id, 'legacy');
-    expect(migrated.single.processingState, ProjectProcessingState.idle);
-    final columns = await database
-        .customSelect('PRAGMA table_info(recent_projects)')
-        .get();
-    expect(
-      columns.map((row) => row.read<String>('name')),
-      contains('processing_state'),
-    );
-    final version = await database
-        .customSelect('PRAGMA user_version')
-        .getSingle();
-    expect(
-      version.read<int>('user_version'),
-      AppIndexDatabase.currentSchemaVersion,
+    await expectLater(
+      repository.ensureReady(),
+      throwsA(anything),
     );
   });
 
@@ -137,6 +133,14 @@ void main() {
     await repository.writeSetting('reopened', true);
     expect(await repository.readSetting('reopened'), isTrue);
   });
+}
+
+class _RawUser extends QueryExecutorUser {
+  @override
+  int get schemaVersion => 0;
+
+  @override
+  Future<void> beforeOpen(QueryExecutor executor, OpeningDetails details) async {}
 }
 
 class _FailingThenMemoryIndexStorage implements ApplicationIndexStorageService {

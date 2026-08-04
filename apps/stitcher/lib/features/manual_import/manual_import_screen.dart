@@ -28,6 +28,8 @@ final manualImportProvider =
         sharedImageQueueService: services.sharedImageQueueService,
         projectListController: ref.read(projectListProvider.notifier),
         operations: ref.read(processingOperationProvider.notifier),
+        memoryBudgetMiB: ref.read(memoryBudgetMiBProvider),
+        enableFloatingDetection: ref.read(floatingUiRemovalEnabledProvider),
         retainOperation: () {
           final link = ref.keepAlive();
           return link.close;
@@ -90,6 +92,8 @@ class ManualImportController extends StateNotifier<ManualImportState> {
   final ProjectListController? _projectListController;
   final ProcessingOperationController _operations;
   final VoidCallback Function()? _retainOperation;
+  final int memoryBudgetMiB;
+  final bool enableFloatingDetection;
 
   ManualImportController(
     this._importService, {
@@ -101,6 +105,8 @@ class ManualImportController extends StateNotifier<ManualImportState> {
     ProjectListController? projectListController,
     ProcessingOperationController? operations,
     VoidCallback Function()? retainOperation,
+    this.memoryBudgetMiB = 256,
+    this.enableFloatingDetection = true,
   }) : _videoImportService = videoImportService,
        _clipboardImageImportService = clipboardImageImportService,
        _externalFileImportService = externalFileImportService,
@@ -485,7 +491,13 @@ class ManualImportController extends StateNotifier<ManualImportState> {
         processingState: ProjectProcessingState.analyzing,
       );
       var analysisSucceeded = false;
-      await for (final status in engine.analyzeProject(project.id)) {
+      await for (final status in engine.analyzeProject(
+        project.id,
+        options: AnalyzeOptions(
+          memoryBudgetMiB: memoryBudgetMiB,
+          enableFloatingDetection: enableFloatingDetection,
+        ),
+      )) {
         _updateOperation(
           status.message.isEmpty
               ? OperationStatus(

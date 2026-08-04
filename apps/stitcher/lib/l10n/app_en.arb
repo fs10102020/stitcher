@@ -379,6 +379,7 @@
   "@exportDestinationErrorWithDetail": {
     "placeholders": {"detail": {"type": "String"}}
   },
+  "exportDestinationUnavailable": "Export destinations are unavailable on this device; choose images or a destination that supports saving.",
   "commonAccept": "Accept",
   "commonReject": "Reject",
   "commonUndo": "Undo",

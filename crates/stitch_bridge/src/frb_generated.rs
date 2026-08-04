@@ -38,7 +38,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.12.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1252274247;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1883286505;
 
 // Section: executor
 
@@ -593,6 +593,7 @@ fn wire__crate__api__request_preview_impl(
             let api_project_dir = <String>::sse_decode(&mut deserializer);
             let api_max_dimension = <u32>::sse_decode(&mut deserializer);
             let api_include_annotations = <Option<bool>>::sse_decode(&mut deserializer);
+            let api_memory_budget_mb = <Option<usize>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, crate::operation::BridgeError>((move || {
@@ -600,84 +601,7 @@ fn wire__crate__api__request_preview_impl(
                         api_project_dir,
                         api_max_dimension,
                         api_include_annotations,
-                    )?;
-                    Ok(output_ok)
-                })())
-            }
-        },
-    )
-}
-fn wire__crate__api__request_seam_preview_impl(
-    port_: flutter_rust_bridge::for_generated::MessagePort,
-    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
-    rust_vec_len_: i32,
-    data_len_: i32,
-) {
-    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
-        flutter_rust_bridge::for_generated::TaskInfo {
-            debug_name: "request_seam_preview",
-            port: Some(port_),
-            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
-        },
-        move || {
-            let message = unsafe {
-                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
-                    ptr_,
-                    rust_vec_len_,
-                    data_len_,
-                )
-            };
-            let mut deserializer =
-                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
-            let api_project_dir = <String>::sse_decode(&mut deserializer);
-            let api_seam_id = <String>::sse_decode(&mut deserializer);
-            let api_viewport = <crate::api::PreviewViewport>::sse_decode(&mut deserializer);
-            deserializer.end();
-            move |context| {
-                transform_result_sse::<_, crate::operation::BridgeError>((move || {
-                    let output_ok = crate::api::request_seam_preview(
-                        api_project_dir,
-                        api_seam_id,
-                        api_viewport,
-                    )?;
-                    Ok(output_ok)
-                })())
-            }
-        },
-    )
-}
-fn wire__crate__api__request_seam_preview_metadata_impl(
-    port_: flutter_rust_bridge::for_generated::MessagePort,
-    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
-    rust_vec_len_: i32,
-    data_len_: i32,
-) {
-    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
-        flutter_rust_bridge::for_generated::TaskInfo {
-            debug_name: "request_seam_preview_metadata",
-            port: Some(port_),
-            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
-        },
-        move || {
-            let message = unsafe {
-                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
-                    ptr_,
-                    rust_vec_len_,
-                    data_len_,
-                )
-            };
-            let mut deserializer =
-                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
-            let api_project_dir = <String>::sse_decode(&mut deserializer);
-            let api_seam_id = <String>::sse_decode(&mut deserializer);
-            let api_viewport = <crate::api::PreviewViewport>::sse_decode(&mut deserializer);
-            deserializer.end();
-            move |context| {
-                transform_result_sse::<_, crate::operation::BridgeError>((move || {
-                    let output_ok = crate::api::request_seam_preview_metadata(
-                        api_project_dir,
-                        api_seam_id,
-                        api_viewport,
+                        api_memory_budget_mb,
                     )?;
                     Ok(output_ok)
                 })())
@@ -1059,42 +983,6 @@ fn wire__crate__api__update_crop_impl(
         },
     )
 }
-fn wire__crate__api__update_seam_impl(
-    port_: flutter_rust_bridge::for_generated::MessagePort,
-    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
-    rust_vec_len_: i32,
-    data_len_: i32,
-) {
-    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
-        flutter_rust_bridge::for_generated::TaskInfo {
-            debug_name: "update_seam",
-            port: Some(port_),
-            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
-        },
-        move || {
-            let message = unsafe {
-                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
-                    ptr_,
-                    rust_vec_len_,
-                    data_len_,
-                )
-            };
-            let mut deserializer =
-                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
-            let api_project_dir = <String>::sse_decode(&mut deserializer);
-            let api_seam_id = <String>::sse_decode(&mut deserializer);
-            let api_adjustment = <crate::api::SeamAdjustment>::sse_decode(&mut deserializer);
-            deserializer.end();
-            move |context| {
-                transform_result_sse::<_, crate::operation::BridgeError>((move || {
-                    let output_ok =
-                        crate::api::update_seam(api_project_dir, api_seam_id, api_adjustment)?;
-                    Ok(output_ok)
-                })())
-            }
-        },
-    )
-}
 fn wire__crate__api__update_seam_confirmed_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -1272,12 +1160,14 @@ impl SseDecode for crate::api::BridgeExportSettingsDescriptor {
         let mut var_includeBorders = <bool>::sse_decode(deserializer);
         let mut var_maxDimension = <Option<u32>>::sse_decode(deserializer);
         let mut var_sliceHeight = <Option<u32>>::sse_decode(deserializer);
+        let mut var_flattenAnnotations = <bool>::sse_decode(deserializer);
         return crate::api::BridgeExportSettingsDescriptor {
             format: var_format,
             quality: var_quality,
             include_borders: var_includeBorders,
             max_dimension: var_maxDimension,
             slice_height: var_sliceHeight,
+            flatten_annotations: var_flattenAnnotations,
         };
     }
 }
@@ -1885,6 +1775,8 @@ impl SseDecode for crate::api::ProjectDescriptor {
         let mut var_sourceCount = <usize>::sse_decode(deserializer);
         let mut var_stitchCount = <usize>::sse_decode(deserializer);
         let mut var_annotationCount = <usize>::sse_decode(deserializer);
+        let mut var_documentWidth = <u32>::sse_decode(deserializer);
+        let mut var_documentHeight = <u32>::sse_decode(deserializer);
         let mut var_canvasWidth = <u32>::sse_decode(deserializer);
         let mut var_canvasHeight = <u32>::sse_decode(deserializer);
         let mut var_schemaVersion = <String>::sse_decode(deserializer);
@@ -1904,6 +1796,8 @@ impl SseDecode for crate::api::ProjectDescriptor {
             source_count: var_sourceCount,
             stitch_count: var_stitchCount,
             annotation_count: var_annotationCount,
+            document_width: var_documentWidth,
+            document_height: var_documentHeight,
             canvas_width: var_canvasWidth,
             canvas_height: var_canvasHeight,
             schema_version: var_schemaVersion,
@@ -1925,25 +1819,6 @@ impl SseDecode for (f64, f64) {
         let mut var_field0 = <f64>::sse_decode(deserializer);
         let mut var_field1 = <f64>::sse_decode(deserializer);
         return (var_field0, var_field1);
-    }
-}
-
-impl SseDecode for crate::api::SeamAdjustment {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
-        let mut var_offsetX = <i32>::sse_decode(deserializer);
-        let mut var_offsetY = <i32>::sse_decode(deserializer);
-        let mut var_enabled = <bool>::sse_decode(deserializer);
-        let mut var_seamPath = <Option<Vec<(f64, f64)>>>::sse_decode(deserializer);
-        let mut var_floatingMasks =
-            <Option<Vec<crate::api::BridgeMaskRegion>>>::sse_decode(deserializer);
-        return crate::api::SeamAdjustment {
-            offset_x: var_offsetX,
-            offset_y: var_offsetY,
-            enabled: var_enabled,
-            seam_path: var_seamPath,
-            floating_masks: var_floatingMasks,
-        };
     }
 }
 
@@ -1969,24 +1844,6 @@ impl SseDecode for crate::api::SeamPreviewDescriptor {
             overlap: var_overlap,
             seam_path: var_seamPath,
             floating_masks: var_floatingMasks,
-        };
-    }
-}
-
-impl SseDecode for crate::api::SeamUpdateResult {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
-        let mut var_seamId = <String>::sse_decode(deserializer);
-        let mut var_enabled = <bool>::sse_decode(deserializer);
-        let mut var_offsetX = <i32>::sse_decode(deserializer);
-        let mut var_offsetY = <i32>::sse_decode(deserializer);
-        let mut var_revision = <String>::sse_decode(deserializer);
-        return crate::api::SeamUpdateResult {
-            seam_id: var_seamId,
-            enabled: var_enabled,
-            offset_x: var_offsetX,
-            offset_y: var_offsetY,
-            revision: var_revision,
         };
     }
 }
@@ -2083,25 +1940,20 @@ fn pde_ffi_dispatcher_primary_impl(
         14 => wire__crate__api__recover_project_impl(port, ptr, rust_vec_len, data_len),
         15 => wire__crate__api__reorder_project_sources_impl(port, ptr, rust_vec_len, data_len),
         16 => wire__crate__api__request_preview_impl(port, ptr, rust_vec_len, data_len),
-        17 => wire__crate__api__request_seam_preview_impl(port, ptr, rust_vec_len, data_len),
-        18 => {
-            wire__crate__api__request_seam_preview_metadata_impl(port, ptr, rust_vec_len, data_len)
-        }
-        19 => {
+        17 => {
             wire__crate__api__request_selected_seam_preview_impl(port, ptr, rust_vec_len, data_len)
         }
-        20 => wire__crate__api__reset_seam_to_automatic_impl(port, ptr, rust_vec_len, data_len),
-        21 => wire__crate__api__select_video_keyframes_impl(port, ptr, rust_vec_len, data_len),
-        22 => wire__crate__api__set_composition_mode_impl(port, ptr, rust_vec_len, data_len),
-        23 => wire__crate__api__set_export_settings_impl(port, ptr, rust_vec_len, data_len),
-        24 => wire__crate__api__set_floating_control_mode_impl(port, ptr, rust_vec_len, data_len),
-        25 => wire__crate__watch__start_folder_watch_impl(port, ptr, rust_vec_len, data_len),
-        26 => wire__crate__watch__stop_folder_watch_impl(port, ptr, rust_vec_len, data_len),
-        27 => wire__crate__operation__take_operation_result_impl(port, ptr, rust_vec_len, data_len),
-        28 => wire__crate__api__update_annotations_impl(port, ptr, rust_vec_len, data_len),
-        29 => wire__crate__api__update_crop_impl(port, ptr, rust_vec_len, data_len),
-        30 => wire__crate__api__update_seam_impl(port, ptr, rust_vec_len, data_len),
-        31 => wire__crate__api__update_seam_confirmed_impl(port, ptr, rust_vec_len, data_len),
+        18 => wire__crate__api__reset_seam_to_automatic_impl(port, ptr, rust_vec_len, data_len),
+        19 => wire__crate__api__select_video_keyframes_impl(port, ptr, rust_vec_len, data_len),
+        20 => wire__crate__api__set_composition_mode_impl(port, ptr, rust_vec_len, data_len),
+        21 => wire__crate__api__set_export_settings_impl(port, ptr, rust_vec_len, data_len),
+        22 => wire__crate__api__set_floating_control_mode_impl(port, ptr, rust_vec_len, data_len),
+        23 => wire__crate__watch__start_folder_watch_impl(port, ptr, rust_vec_len, data_len),
+        24 => wire__crate__watch__stop_folder_watch_impl(port, ptr, rust_vec_len, data_len),
+        25 => wire__crate__operation__take_operation_result_impl(port, ptr, rust_vec_len, data_len),
+        26 => wire__crate__api__update_annotations_impl(port, ptr, rust_vec_len, data_len),
+        27 => wire__crate__api__update_crop_impl(port, ptr, rust_vec_len, data_len),
+        28 => wire__crate__api__update_seam_confirmed_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -2262,6 +2114,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::BridgeExportSettingsDescripto
             self.include_borders.into_into_dart().into_dart(),
             self.max_dimension.into_into_dart().into_dart(),
             self.slice_height.into_into_dart().into_dart(),
+            self.flatten_annotations.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -2658,6 +2511,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::ProjectDescriptor {
             self.source_count.into_into_dart().into_dart(),
             self.stitch_count.into_into_dart().into_dart(),
             self.annotation_count.into_into_dart().into_dart(),
+            self.document_width.into_into_dart().into_dart(),
+            self.document_height.into_into_dart().into_dart(),
             self.canvas_width.into_into_dart().into_dart(),
             self.canvas_height.into_into_dart().into_dart(),
             self.schema_version.into_into_dart().into_dart(),
@@ -2678,25 +2533,6 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::ProjectDescriptor>
     for crate::api::ProjectDescriptor
 {
     fn into_into_dart(self) -> crate::api::ProjectDescriptor {
-        self
-    }
-}
-// Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::api::SeamAdjustment {
-    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
-        [
-            self.offset_x.into_into_dart().into_dart(),
-            self.offset_y.into_into_dart().into_dart(),
-            self.enabled.into_into_dart().into_dart(),
-            self.seam_path.into_into_dart().into_dart(),
-            self.floating_masks.into_into_dart().into_dart(),
-        ]
-        .into_dart()
-    }
-}
-impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::SeamAdjustment {}
-impl flutter_rust_bridge::IntoIntoDart<crate::api::SeamAdjustment> for crate::api::SeamAdjustment {
-    fn into_into_dart(self) -> crate::api::SeamAdjustment {
         self
     }
 }
@@ -2725,27 +2561,6 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::SeamPreviewDescriptor>
     for crate::api::SeamPreviewDescriptor
 {
     fn into_into_dart(self) -> crate::api::SeamPreviewDescriptor {
-        self
-    }
-}
-// Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::api::SeamUpdateResult {
-    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
-        [
-            self.seam_id.into_into_dart().into_dart(),
-            self.enabled.into_into_dart().into_dart(),
-            self.offset_x.into_into_dart().into_dart(),
-            self.offset_y.into_into_dart().into_dart(),
-            self.revision.into_into_dart().into_dart(),
-        ]
-        .into_dart()
-    }
-}
-impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::SeamUpdateResult {}
-impl flutter_rust_bridge::IntoIntoDart<crate::api::SeamUpdateResult>
-    for crate::api::SeamUpdateResult
-{
-    fn into_into_dart(self) -> crate::api::SeamUpdateResult {
         self
     }
 }
@@ -2899,6 +2714,7 @@ impl SseEncode for crate::api::BridgeExportSettingsDescriptor {
         <bool>::sse_encode(self.include_borders, serializer);
         <Option<u32>>::sse_encode(self.max_dimension, serializer);
         <Option<u32>>::sse_encode(self.slice_height, serializer);
+        <bool>::sse_encode(self.flatten_annotations, serializer);
     }
 }
 
@@ -3392,6 +3208,8 @@ impl SseEncode for crate::api::ProjectDescriptor {
         <usize>::sse_encode(self.source_count, serializer);
         <usize>::sse_encode(self.stitch_count, serializer);
         <usize>::sse_encode(self.annotation_count, serializer);
+        <u32>::sse_encode(self.document_width, serializer);
+        <u32>::sse_encode(self.document_height, serializer);
         <u32>::sse_encode(self.canvas_width, serializer);
         <u32>::sse_encode(self.canvas_height, serializer);
         <String>::sse_encode(self.schema_version, serializer);
@@ -3417,17 +3235,6 @@ impl SseEncode for (f64, f64) {
     }
 }
 
-impl SseEncode for crate::api::SeamAdjustment {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
-        <i32>::sse_encode(self.offset_x, serializer);
-        <i32>::sse_encode(self.offset_y, serializer);
-        <bool>::sse_encode(self.enabled, serializer);
-        <Option<Vec<(f64, f64)>>>::sse_encode(self.seam_path, serializer);
-        <Option<Vec<crate::api::BridgeMaskRegion>>>::sse_encode(self.floating_masks, serializer);
-    }
-}
-
 impl SseEncode for crate::api::SeamPreviewDescriptor {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -3440,17 +3247,6 @@ impl SseEncode for crate::api::SeamPreviewDescriptor {
         <crate::api::PreviewViewport>::sse_encode(self.overlap, serializer);
         <Vec<(f64, f64)>>::sse_encode(self.seam_path, serializer);
         <Vec<crate::api::BridgeMaskRegion>>::sse_encode(self.floating_masks, serializer);
-    }
-}
-
-impl SseEncode for crate::api::SeamUpdateResult {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
-        <String>::sse_encode(self.seam_id, serializer);
-        <bool>::sse_encode(self.enabled, serializer);
-        <i32>::sse_encode(self.offset_x, serializer);
-        <i32>::sse_encode(self.offset_y, serializer);
-        <String>::sse_encode(self.revision, serializer);
     }
 }
 

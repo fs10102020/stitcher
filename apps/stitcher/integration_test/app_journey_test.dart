@@ -144,12 +144,6 @@ class _FixedDestination implements ExportDestinationService {
   }
 
   @override
-  Future<String> saveExport(String sourcePath, String destination) async {
-    await File(sourcePath).copy(destination);
-    return destination;
-  }
-
-  @override
   Future<String> finalizeEngineOutput(String sourcePath) {
     return Future<String>.error(
       const PlatformServiceException(

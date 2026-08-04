@@ -315,7 +315,6 @@ class _AnnotationGateway extends UnavailableStitchEngineGateway {
   String get availabilityMessage => 'Annotation test engine ready.';
 
   @override
-  void registerProject(ProjectSummary project) {}
 
   @override
   Future<ProjectSummary> createProject(ProjectCreationRequest request) =>
@@ -355,6 +354,8 @@ class _AnnotationGateway extends UnavailableStitchEngineGateway {
         sourceCount: 1,
         stitchCount: 0,
         annotationCount: 0,
+        documentWidth: 1000,
+        documentHeight: 600,
         canvasWidth: 1000,
         canvasHeight: 600,
         schemaVersion: '1',
@@ -376,7 +377,9 @@ class _AnnotationGateway extends UnavailableStitchEngineGateway {
       sourceCount: 0,
       stitchCount: 0,
       annotationCount: 0,
+      documentWidth: 100,
       canvasWidth: 0,
+      documentHeight: 100,
       canvasHeight: 0,
       schemaVersion: '',
       engineVersion: '',

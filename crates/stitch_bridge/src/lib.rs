@@ -13,11 +13,3 @@ pub mod watch;
 pub use api::*;
 pub use operation::*;
 pub use watch::*;
-
-use flutter_rust_bridge::frb;
-
-/// Version of the Flutter-facing bridge contract.
-#[frb(sync)]
-pub fn bridge_api_version() -> String {
-    "1.0.0".into()
-}

@@ -105,7 +105,7 @@ jobs:
 
       - name: Regenerate Drift sources
         working-directory: apps/stitcher
-        run: dart run build_runner build --delete-conflicting-outputs
+        run: dart run build_runner build
 
       - name: Install pinned FRB codegen and cargo-expand
         run: |
@@ -210,6 +210,10 @@ jobs:
       - name: Run Android adapter unit tests
         working-directory: apps/stitcher/android
         run: ./gradlew testDebugUnitTest --no-daemon --stacktrace
+
+      - name: Run Android lint
+        working-directory: apps/stitcher/android
+        run: ./gradlew :app:lintDebug --no-daemon --stacktrace
 
   android-integration:
     name: Android emulator boot and real-engine smoke test

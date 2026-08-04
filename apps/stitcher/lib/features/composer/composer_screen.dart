@@ -105,14 +105,14 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
     final fullCanvas = CropRect(
       x: 0,
       y: 0,
-      width: descriptor.canvasWidth,
-      height: descriptor.canvasHeight,
+      width: descriptor.documentWidth,
+      height: descriptor.documentHeight,
     );
     final selection = await showDialog<_CropSelection>(
       context: context,
       builder: (context) => _CropDialog(
-        canvasWidth: descriptor.canvasWidth,
-        canvasHeight: descriptor.canvasHeight,
+        canvasWidth: descriptor.documentWidth,
+        canvasHeight: descriptor.documentHeight,
         initialCrop: descriptor.crop ?? fullCanvas,
       ),
     );
@@ -191,6 +191,17 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
         _descriptor = descriptor;
         _previewRevision += 1;
       });
+      await ref.read(projectListProvider.notifier).addOrReplace(
+            ProjectSummary(
+              id: project.id,
+              displayName: project.displayName,
+              projectPath: project.projectPath,
+              thumbnailPath: project.thumbnailPath,
+              lastOpenedAtUtc: DateTime.now().toUtc(),
+              sourceCount: descriptor.sourceCount,
+            ),
+            processingState: ProjectProcessingState.analyzing,
+          );
 
       if (_mode == CompositionMode.smartVertical &&
           descriptor.sources.length > 1) {
@@ -260,6 +271,17 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
           _descriptor = descriptor;
           _previewRevision += 1;
         });
+        await ref.read(projectListProvider.notifier).addOrReplace(
+              ProjectSummary(
+                id: project.id,
+                displayName: project.displayName,
+                projectPath: project.projectPath,
+                thumbnailPath: project.thumbnailPath,
+                lastOpenedAtUtc: DateTime.now().toUtc(),
+                sourceCount: descriptor.sourceCount,
+              ),
+              processingState: ProjectProcessingState.ready,
+            );
       }
 
       if (mounted && previous.crop != null && descriptor.crop == null) {
@@ -385,27 +407,76 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
       var descriptor = await engine.addProjectSources(project.id, [
         for (final asset in assets) _sourceDraft(asset),
       ], copySourcesIntoProject: copySources);
+      await ref.read(projectListProvider.notifier).addOrReplace(
+            ProjectSummary(
+              id: project.id,
+              displayName: project.displayName,
+              projectPath: project.projectPath,
+              thumbnailPath: project.thumbnailPath,
+              lastOpenedAtUtc: DateTime.now().toUtc(),
+              sourceCount: descriptor.sourceCount,
+            ),
+            processingState: ProjectProcessingState.analyzing,
+          );
       final operations = ref.read(processingOperationProvider.notifier);
       final memoryBudgetMb = ref.read(memoryBudgetMiBProvider);
       final enableFloatingDetection = ref.read(
         floatingUiRemovalEnabledProvider,
       );
-      await for (final status in engine.analyzeProject(
-        project.id,
-        options: AnalyzeOptions(
-          memoryBudgetMiB: memoryBudgetMb,
-          enableFloatingDetection: enableFloatingDetection,
-        ),
-      )) {
-        operations.update(status);
-        if (status.phase == OperationPhase.failed ||
-            status.phase == OperationPhase.cancelled) {
-          throw StitchEngineException(
-            code: status.failureCode ?? 'analysis_failed',
-            message: strings.composerAddedImagesAnalysisFailed,
-            recoverable: true,
+      final completer = Completer<void>();
+      var analysisSucceeded = false;
+      _analysisSubscription = engine
+          .analyzeProject(
+            project.id,
+            options: AnalyzeOptions(
+              memoryBudgetMiB: memoryBudgetMb,
+              enableFloatingDetection: enableFloatingDetection,
+            ),
+          )
+          .listen(
+            (status) {
+              operations.update(status);
+              if (status.phase == OperationPhase.succeeded) {
+                analysisSucceeded = true;
+              }
+              if (status.phase == OperationPhase.failed ||
+                  status.phase == OperationPhase.cancelled) {
+                if (!completer.isCompleted) {
+                  completer.completeError(
+                    StitchEngineException(
+                      code: status.failureCode ?? 'analysis_failed',
+                      message: strings.composerAddedImagesAnalysisFailed,
+                      recoverable: true,
+                    ),
+                  );
+                }
+              }
+            },
+            onError: (Object error) {
+              if (!completer.isCompleted) completer.completeError(error);
+            },
+            onDone: () {
+              if (!completer.isCompleted) {
+                if (analysisSucceeded) {
+                  completer.complete();
+                } else {
+                  completer.completeError(
+                    const StitchEngineException(
+                      code: 'analysis_incomplete',
+                      message:
+                          'Source analysis ended without a result.',
+                      recoverable: true,
+                    ),
+                  );
+                }
+              }
+            },
+            cancelOnError: true,
           );
-        }
+      try {
+        await completer.future;
+      } finally {
+        _analysisSubscription = null;
       }
       descriptor = await engine.loadProject(project.id);
       final updated = ProjectSummary(
@@ -416,9 +487,10 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
         lastOpenedAtUtc: DateTime.now().toUtc(),
         sourceCount: descriptor.sourceCount,
       );
-      await ref
-          .read(projectListProvider.notifier)
-          .addOrReplace(updated, processingState: ProjectProcessingState.ready);
+      await ref.read(projectListProvider.notifier).addOrReplace(
+            updated,
+            processingState: ProjectProcessingState.ready,
+          );
       ref.read(currentProjectProvider.notifier).state = updated;
       if (temporaryPaths.isNotEmpty && services.temporaryAssetService != null) {
         try {
@@ -453,6 +525,7 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
         setState(() => _dropError = strings.composerDropImportFailed);
       }
     } finally {
+      ref.read(processingOperationProvider.notifier).reset();
       if (mounted) setState(() => _dropBusy = false);
     }
   }

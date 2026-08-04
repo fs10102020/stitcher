@@ -14,38 +14,30 @@ const PROJECT_FILE: &str = "project.json";
 const RECOVERY_FILE: &str = "project.json.recovery";
 const THUMBNAIL_MAX_DIMENSION: u32 = 512;
 
+/// Creates a project from validated image sources and persists it in a single
+/// commit.
+///
+/// Every source is ingested first (managed copies are written when
+/// `copy_sources_into_project` is set, otherwise each source keeps its
+/// canonical absolute path); the project document is then saved exactly once.
+/// Managed copies remain the safe default and are mandatory for Android
+/// callers at the bridge layer.
 pub fn create_project(
-    ingest: &IngestRequest,
-    project_dir: &Path,
-) -> Result<ProjectDocument, StitchError> {
-    create_project_with_copy_mode(ingest, project_dir, true)
-}
-
-/// Creates a project while allowing desktop callers to keep canonical source
-/// references instead of copying them. Managed copies remain the safe default
-/// and are mandatory for Android callers at the bridge layer.
-pub fn create_project_with_copy_mode(
-    ingest: &IngestRequest,
+    sources: &[IngestSource],
     project_dir: &Path,
     copy_sources_into_project: bool,
+    composition_mode: CompositionMode,
 ) -> Result<ProjectDocument, StitchError> {
     ensure_project_layout(project_dir)?;
 
     let mut doc = ProjectDocument::empty();
-    let refs = ingest.original_references.as_ref();
-
-    for (i, source_path) in ingest.source_paths.iter().enumerate() {
-        let source = ingest_single(
-            &IngestSource {
-                source_path: source_path.clone(),
-                source_platform: ingest.source_platform.clone(),
-                original_reference: refs.and_then(|r| r.get(i).cloned()),
-                captured_at_utc: None,
-            },
+    doc.composition_mode = composition_mode;
+    for source in sources {
+        doc.sources.push(ingest_single(
+            source,
             project_dir,
             copy_sources_into_project,
-        )?;
-        doc.sources.push(source);
+        )?);
     }
 
     doc.rebuild_source_placements();
@@ -86,38 +78,35 @@ pub fn append_sources(
 
     let mut appended = Vec::with_capacity(sources.len());
     for source in sources {
-        let mut asset = match ingest_single(source, project_dir, copy_sources_into_project) {
+        let asset = match ingest_single(source, project_dir, copy_sources_into_project) {
             Ok(asset) => asset,
             Err(error) => {
-                rollback_append(
+                return Err(rollback_append(
                     document,
                     original_document.clone(),
                     project_dir,
                     &managed_before,
                     original_project.as_deref(),
                     original_recovery.as_deref(),
-                );
-                return Err(error);
+                    error,
+                ));
             }
         };
-        if source.captured_at_utc.is_some() {
-            asset.captured_at_utc = source.captured_at_utc;
-        }
         appended.push(asset);
     }
 
     document.sources.extend(appended);
     document.rebuild_source_placements();
     if let Err(error) = save_project(document, project_dir) {
-        rollback_append(
+        return Err(rollback_append(
             document,
             original_document,
             project_dir,
             &managed_before,
             original_project.as_deref(),
             original_recovery.as_deref(),
-        );
-        return Err(error);
+            error,
+        ));
     }
     Ok(())
 }
@@ -138,6 +127,9 @@ fn managed_files(project_dir: &Path) -> HashSet<PathBuf> {
     files
 }
 
+/// Restores the pre-append document, managed files, and project files after a
+/// failed append. The `primary` error is preserved as the returned error;
+/// rollback failures are folded into it instead of being discarded silently.
 fn rollback_append(
     document: &mut ProjectDocument,
     original_document: ProjectDocument,
@@ -145,40 +137,52 @@ fn rollback_append(
     managed_before: &HashSet<PathBuf>,
     original_project: Option<&[u8]>,
     original_recovery: Option<&[u8]>,
-) {
+    primary: StitchError,
+) -> StitchError {
     *document = original_document;
+    let mut rollback_failures = Vec::new();
     for path in managed_files(project_dir).difference(managed_before) {
-        let _ = fs::remove_file(path);
+        if let Err(error) = fs::remove_file(path) {
+            rollback_failures.push(format!("remove {}: {error}", path.display()));
+        }
     }
-    restore_file(&project_dir.join(PROJECT_FILE), original_project);
-    restore_file(&project_dir.join(RECOVERY_FILE), original_recovery);
+    for (path, data) in [
+        (project_dir.join(PROJECT_FILE), original_project),
+        (project_dir.join(RECOVERY_FILE), original_recovery),
+    ] {
+        if let Err(error) = restore_file(&path, data) {
+            rollback_failures.push(format!("restore {}: {error}", path.display()));
+        }
+    }
+    if rollback_failures.is_empty() {
+        primary
+    } else {
+        StitchError::InvalidProject(format!(
+            "{primary}; rollback also failed: {}",
+            rollback_failures.join("; ")
+        ))
+    }
 }
 
-fn restore_file(path: &Path, data: Option<&[u8]>) {
+fn restore_file(path: &Path, data: Option<&[u8]>) -> Result<(), StitchError> {
     match data {
-        Some(data) => {
-            let _ = atomic_write(path, data);
-        }
-        None => {
-            let _ = fs::remove_file(path);
-        }
+        Some(data) => atomic_write(path, data),
+        None => match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
+        },
     }
 }
 
 pub fn load_project(project_dir: &Path) -> Result<ProjectDocument, StitchError> {
     let project_path = project_dir.join(PROJECT_FILE);
-    let (document, migrated) = match read_document(&project_path) {
-        Err(StitchError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Err(StitchError::ProjectFileMissing(
-                project_path.display().to_string(),
-            ));
-        }
-        result => result?,
-    };
-    if migrated {
-        save_project(&document, project_dir)?;
+    match read_document(&project_path) {
+        Err(StitchError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Err(
+            StitchError::ProjectFileMissing(project_path.display().to_string()),
+        ),
+        result => result,
     }
-    Ok(document)
 }
 
 pub fn save_project(doc: &ProjectDocument, project_dir: &Path) -> Result<(), StitchError> {
@@ -186,11 +190,6 @@ pub fn save_project(doc: &ProjectDocument, project_dir: &Path) -> Result<(), Sti
     // clone so callers cannot accidentally persist stale geometry after an
     // alignment, manual seam, reorder, or composition-mode change.
     let mut normalized = doc.clone();
-    let schema_version = schema_version_number(&normalized.version)?;
-    if schema_version > current_schema_version_number() {
-        return Err(unsupported_project_version(&normalized.version));
-    }
-    normalized.version = PROJECT_SCHEMA_VERSION.into();
     normalized.rebuild_source_placements();
     validate_project(&normalized)?;
     let project_json = serde_json::to_vec_pretty(&normalized)
@@ -211,14 +210,8 @@ pub fn save_project(doc: &ProjectDocument, project_dir: &Path) -> Result<(), Sti
 }
 
 pub fn validate_project(doc: &ProjectDocument) -> Result<(), StitchError> {
-    if doc.version.trim().is_empty() {
-        return Err(StitchError::InvalidProject(
-            "project schema version is empty".into(),
-        ));
-    }
-    let schema_version = schema_version_number(&doc.version)?;
-    if schema_version > current_schema_version_number() {
-        return Err(unsupported_project_version(&doc.version));
+    if doc.version != PROJECT_SCHEMA_VERSION {
+        return Err(schema_incompatible_error(&doc.version));
     }
     if doc.engine_version.trim().is_empty() {
         return Err(StitchError::InvalidProject(
@@ -315,6 +308,8 @@ pub fn validate_project(doc: &ProjectDocument) -> Result<(), StitchError> {
 
     let mut stitch_ids = HashSet::with_capacity(doc.stitches.len());
     let mut enabled_transitions = HashSet::with_capacity(doc.stitches.len());
+    let mut enabled_outgoing = HashSet::with_capacity(doc.stitches.len());
+    let mut enabled_incoming = HashSet::with_capacity(doc.stitches.len());
     for stitch in &doc.stitches {
         if !stitch_ids.insert(stitch.id) {
             return Err(StitchError::InvalidProject(format!(
@@ -353,6 +348,29 @@ pub fn validate_project(doc: &ProjectDocument) -> Result<(), StitchError> {
                 "duplicate enabled source transition: {} -> {}",
                 stitch.above_source_id, stitch.below_source_id
             )));
+        }
+        if stitch.enabled {
+            let connects_consecutive_sources = doc.sources.windows(2).any(|pair| {
+                pair[0].id == stitch.above_source_id && pair[1].id == stitch.below_source_id
+            });
+            if !connects_consecutive_sources {
+                return Err(StitchError::InvalidProject(format!(
+                    "enabled stitch does not connect consecutive sources: {}",
+                    stitch.id
+                )));
+            }
+            if !enabled_outgoing.insert(stitch.above_source_id) {
+                return Err(StitchError::InvalidProject(format!(
+                    "source has multiple enabled outgoing stitches: {}",
+                    stitch.above_source_id
+                )));
+            }
+            if !enabled_incoming.insert(stitch.below_source_id) {
+                return Err(StitchError::InvalidProject(format!(
+                    "source has multiple enabled incoming stitches: {}",
+                    stitch.below_source_id
+                )));
+            }
         }
         let maximum_overlap = doc
             .sources
@@ -412,11 +430,11 @@ pub fn validate_project(doc: &ProjectDocument) -> Result<(), StitchError> {
                 stitch.id
             )));
         }
-        if stitch.seam_origin == SeamOrigin::Manual
+        if !stitch.seam_path.is_empty()
             && validate_manual_seam_path(&stitch.seam_path, effective_overlap).is_err()
         {
             return Err(StitchError::InvalidProject(format!(
-                "manual stitch seam path is outside its above-source-local overlap: {}",
+                "stitch seam path is outside its above-source-local overlap: {}",
                 stitch.id
             )));
         }
@@ -516,14 +534,12 @@ pub fn validate_project(doc: &ProjectDocument) -> Result<(), StitchError> {
             "export dimensions must be greater than zero".into(),
         ));
     }
-    let encoded_quality = match doc.export_settings.format {
-        ExportFormat::Jpeg(quality) => Some(quality),
-        _ => doc.export_settings.quality,
-    };
-    if encoded_quality.is_some_and(|quality| !(1..=100).contains(&quality)) {
-        return Err(StitchError::InvalidProject(
-            "export quality must be between 1 and 100".into(),
-        ));
+    if let ExportFormat::Jpeg(quality) = doc.export_settings.format {
+        if !(1..=100).contains(&quality) {
+            return Err(StitchError::InvalidProject(
+                "export quality must be between 1 and 100".into(),
+            ));
+        }
     }
 
     Ok(())
@@ -534,12 +550,7 @@ pub fn recover_project(project_dir: &Path) -> Result<ProjectDocument, StitchErro
     let recovery_path = project_dir.join(RECOVERY_FILE);
 
     match read_document(&project_path) {
-        Ok((doc, migrated)) => {
-            if migrated {
-                save_project(&doc, project_dir)?;
-            }
-            return Ok(doc);
-        }
+        Ok(doc) => return Ok(doc),
         Err(primary_error) if is_recoverable_primary_document_error(&primary_error) => {
             warn!(
                 error = %primary_error,
@@ -549,9 +560,9 @@ pub fn recover_project(project_dir: &Path) -> Result<ProjectDocument, StitchErro
         Err(primary_error) => return Err(primary_error),
     }
 
-    let (doc, _) = match read_document(&recovery_path) {
+    let doc = match read_document(&recovery_path) {
         Ok(recovery) => recovery,
-        Err(error @ StitchError::UnsupportedProjectVersion { .. }) => return Err(error),
+        Err(error @ StitchError::ProjectSchemaIncompatible { .. }) => return Err(error),
         Err(recovery_error) => {
             return Err(StitchError::InvalidProject(format!(
                 "no valid project file or recovery file found: {recovery_error}"
@@ -565,10 +576,10 @@ pub fn recover_project(project_dir: &Path) -> Result<ProjectDocument, StitchErro
 #[cfg(test)]
 fn read_valid_document(path: &Path) -> Result<ProjectDocument, StitchError> {
     let data = fs::read(path)?;
-    read_document_bytes(&data).map(|(document, _)| document)
+    read_document_bytes(&data)
 }
 
-fn read_document(path: &Path) -> Result<(ProjectDocument, bool), StitchError> {
+fn read_document(path: &Path) -> Result<ProjectDocument, StitchError> {
     let data = fs::read(path)?;
     read_document_bytes(&data)
 }
@@ -579,49 +590,21 @@ struct ProjectDocumentHeader {
     version: String,
 }
 
-fn read_document_bytes(data: &[u8]) -> Result<(ProjectDocument, bool), StitchError> {
+/// Parses a project document, accepting exactly the current schema version.
+/// Any other version — older, newer, or differently shaped — is incompatible
+/// and is never migrated; the caller's files are left untouched.
+fn read_document_bytes(data: &[u8]) -> Result<ProjectDocument, StitchError> {
     let header: ProjectDocumentHeader =
         serde_json::from_slice(data).map_err(|e| StitchError::Serialization(e.to_string()))?;
-    let schema_version = schema_version_number(&header.version)?;
-    if schema_version > current_schema_version_number() {
-        return Err(unsupported_project_version(&header.version));
+    if header.version != PROJECT_SCHEMA_VERSION {
+        return Err(schema_incompatible_error(&header.version));
     }
 
     let mut doc: ProjectDocument =
         serde_json::from_slice(data).map_err(|e| StitchError::Serialization(e.to_string()))?;
-    let migrated = schema_version < current_schema_version_number();
-    if migrated {
-        // v1/0.1.0 documents predate the explicit v2 placement snapshot and
-        // composition metadata. v2 added those fields but persisted seams in
-        // normalized document coordinates. Schema v3 makes both seam paths
-        // and masks above-source-local, so translate the old paths before
-        // rebuilding the placement snapshot. Missing manualOverride fields
-        // intentionally deserialize to false.
-        if schema_version < 3 {
-            migrate_seams_to_above_source_local(&mut doc);
-        }
-        doc.version = PROJECT_SCHEMA_VERSION.into();
-    }
     doc.rebuild_source_placements();
     validate_project(&doc)?;
-    Ok((doc, migrated))
-}
-
-fn migrate_seams_to_above_source_local(doc: &mut ProjectDocument) {
-    let old_bounds = doc.canvas_bounds();
-    let placements = doc.resolved_source_placements();
-    for stitch in &mut doc.stitches {
-        let Some(above) = placements
-            .iter()
-            .find(|placement| placement.source_id == stitch.above_source_id)
-        else {
-            continue;
-        };
-        for (x, y) in &mut stitch.seam_path {
-            *x += old_bounds.min_x as f64 - above.x as f64;
-            *y += old_bounds.min_y as f64 - above.y as f64;
-        }
-    }
+    Ok(doc)
 }
 
 fn valid_document_bytes_if_present(path: &Path) -> Result<Option<Vec<u8>>, StitchError> {
@@ -632,8 +615,8 @@ fn valid_document_bytes_if_present(path: &Path) -> Result<Option<Vec<u8>>, Stitc
     };
 
     match read_document_bytes(&data) {
-        Ok((_doc, _)) => Ok(Some(data)),
-        Err(error @ StitchError::UnsupportedProjectVersion { .. }) => Err(error),
+        Ok(_doc) => Ok(Some(data)),
+        Err(error @ StitchError::ProjectSchemaIncompatible { .. }) => Err(error),
         Err(_) => Ok(None),
     }
 }
@@ -650,32 +633,11 @@ fn is_recoverable_primary_document_error(error: &StitchError) -> bool {
     )
 }
 
-fn unsupported_project_version(found: &str) -> StitchError {
-    StitchError::UnsupportedProjectVersion {
+fn schema_incompatible_error(found: &str) -> StitchError {
+    StitchError::ProjectSchemaIncompatible {
         found: found.to_owned(),
         supported: PROJECT_SCHEMA_VERSION.to_owned(),
     }
-}
-
-fn current_schema_version_number() -> u32 {
-    PROJECT_SCHEMA_VERSION
-        .parse()
-        .expect("PROJECT_SCHEMA_VERSION must be a numeric major version")
-}
-
-fn schema_version_number(value: &str) -> Result<u32, StitchError> {
-    let trimmed = value.trim();
-    let major = trimmed
-        .split('.')
-        .next()
-        .filter(|component| !component.is_empty())
-        .and_then(|component| component.parse::<u32>().ok())
-        .ok_or_else(|| {
-            StitchError::InvalidProject(format!("invalid project schema version: {value}"))
-        })?;
-    // The pre-v2 project used the package version (`0.1.0`) and the first
-    // explicit schema marker (`1`) interchangeably; both map to schema v1.
-    Ok(if major == 0 { 1 } else { major })
 }
 
 pub fn atomic_write(path: &Path, data: &[u8]) -> Result<(), StitchError> {
@@ -757,6 +719,61 @@ fn sync_directory(path: &Path) -> Result<(), StitchError> {
 #[cfg(not(unix))]
 fn sync_directory(_path: &Path) -> Result<(), StitchError> {
     Ok(())
+}
+
+/// Encodes `image` as a lossless PNG and installs it at `path` durably:
+/// encode into a unique same-directory temporary file, flush, sync, atomic
+/// rename, then sync the parent directory. The uuid temp name keeps two
+/// concurrent processes from colliding on the same staging path.
+fn atomic_write_png(path: &Path, image: &image::DynamicImage) -> Result<(), StitchError> {
+    let parent = path.parent().ok_or_else(|| {
+        StitchError::InvalidProject(format!("path has no parent: {}", path.display()))
+    })?;
+    fs::create_dir_all(parent)?;
+    let temp_path = parent.join(format!(".asset-write-{}.tmp", Uuid::new_v4()));
+
+    let write_result = (|| -> Result<(), StitchError> {
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp_path)?;
+        let mut writer = std::io::BufWriter::new(file);
+        image
+            .write_to(&mut writer, image::ImageFormat::Png)
+            .map_err(|error| StitchError::ImageDecode(error.to_string()))?;
+        writer.flush()?;
+        writer.get_ref().sync_all()?;
+        Ok(())
+    })();
+    if let Err(error) = write_result {
+        let _ = fs::remove_file(&temp_path);
+        return Err(error);
+    }
+    replace_file(&temp_path, path)?;
+    sync_directory(parent)?;
+    Ok(())
+}
+
+/// Content hash over normalized RGBA pixels and the image dimensions, so
+/// images with identical pixel sequences but different geometry never alias.
+fn normalized_content_hash(width: u32, height: u32, rgba: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(width.to_le_bytes());
+    hasher.update(height.to_le_bytes());
+    hasher.update(rgba);
+    format!("{:x}", hasher.finalize())
+}
+
+/// A hash-named asset is only reused after re-decoding it and verifying its
+/// dimensions and normalized pixel hash; anything else is rewritten through
+/// the atomic path by the caller.
+fn stored_png_matches(path: &Path, expected_digest: &str) -> bool {
+    let Ok(decoded) = crate::decode::decode_image_with_metadata(path) else {
+        return false;
+    };
+    let rgba = decoded.image.to_rgba8();
+    normalized_content_hash(decoded.image.width(), decoded.image.height(), rgba.as_raw())
+        == expected_digest
 }
 
 fn is_valid_source_path(value: &str) -> bool {
@@ -882,38 +899,35 @@ fn ingest_single(
     let width = decoded.image.width();
     let height = decoded.image.height();
     let normalized_rgba = decoded.image.to_rgba8();
-    let mut hasher = Sha256::new();
-    hasher.update(&width.to_le_bytes());
-    hasher.update(&height.to_le_bytes());
-    hasher.update(normalized_rgba.as_raw());
-    let digest = format!("{:x}", hasher.finalize());
+    let digest = normalized_content_hash(width, height, normalized_rgba.as_raw());
 
     // Managed copies are always stored as lossless PNG so that re-decoding a
     // stored source always produces pixels that match the original hash.
     let content_name = format!("{digest}.png");
+    let thumbnail = decoded
+        .image
+        .thumbnail(THUMBNAIL_MAX_DIMENSION, THUMBNAIL_MAX_DIMENSION);
+    let thumbnail_rgba = thumbnail.to_rgba8();
+    let thumbnail_digest = normalized_content_hash(
+        thumbnail.width(),
+        thumbnail.height(),
+        thumbnail_rgba.as_raw(),
+    );
     let thumbnail_path = source_thumbnail_path_for_hash(project_dir, &digest);
-    if !thumbnail_path.exists() {
-        decoded
-            .image
-            .thumbnail(THUMBNAIL_MAX_DIMENSION, THUMBNAIL_MAX_DIMENSION)
-            .save_with_format(&thumbnail_path, image::ImageFormat::Png)
-            .map_err(|error| StitchError::ImageDecode(error.to_string()))?;
+    if !stored_png_matches(&thumbnail_path, &thumbnail_digest) {
+        atomic_write_png(&thumbnail_path, &thumbnail)?;
     }
-    let (_image_path, local_path) = if copy_sources_into_project {
+    let local_path = if copy_sources_into_project {
         let destination = project_dir.join("sources").join(&content_name);
-        if !destination.exists() {
+        if !stored_png_matches(&destination, &digest) {
             // Store the normalized pixels as lossless PNG so downstream
             // readers always decode pixels that match the content hash.
-            decoded
-                .image
-                .save_with_format(&destination, image::ImageFormat::Png)
-                .map_err(|error| StitchError::ImageDecode(error.to_string()))?;
+            atomic_write_png(&destination, &decoded.image)?;
         }
-        (destination, format!("sources/{content_name}"))
+        format!("sources/{content_name}")
     } else {
         let canonical = source_path.canonicalize()?;
-        let local_path = canonical.to_string_lossy().into_owned();
-        (canonical, local_path)
+        canonical.to_string_lossy().into_owned()
     };
 
     Ok(SourceAsset {
@@ -922,28 +936,33 @@ fn ingest_single(
         local_path,
         original_reference: source.original_reference.clone(),
         captured_at_utc: source.captured_at_utc.or(decoded.metadata.captured_at_utc),
-        width: decoded.image.width(),
-        height: decoded.image.height(),
+        width,
+        height,
         orientation: if copy_sources_into_project {
             1
         } else {
             decoded.metadata.orientation
         },
-        mime_type: decoded.metadata.mime_type,
+        mime_type: if copy_sources_into_project {
+            // The stored representation is always PNG, regardless of the
+            // original input format.
+            "image/png".into()
+        } else {
+            decoded.metadata.mime_type
+        },
         source_platform: source.source_platform.clone(),
     })
 }
 
 /// Return the deterministic thumbnail location for a source content hash.
 ///
-/// Thumbnails are normalized PNGs named from the first 16 hexadecimal hash
-/// characters, so the path remains stable across imports and source renames.
+/// Thumbnails are normalized PNGs named from the full content hash, so the
+/// path remains stable across imports and source renames.
 pub fn source_thumbnail_path_for_hash(project_dir: &Path, content_hash: &str) -> PathBuf {
     let digest = content_hash.strip_prefix("sha256:").unwrap_or(content_hash);
     let stem: String = digest
         .chars()
         .filter(|character| character.is_ascii_hexdigit())
-        .take(16)
         .collect();
     let stem = if stem.is_empty() { "unknown" } else { &stem };
     project_dir.join("thumbnails").join(format!("{stem}.png"))
@@ -991,6 +1010,33 @@ mod tests {
         }
     }
 
+    fn ingest(path: &Path) -> IngestSource {
+        IngestSource {
+            source_path: path.to_string_lossy().into_owned(),
+            source_platform: "linux".into(),
+            original_reference: None,
+            captured_at_utc: None,
+        }
+    }
+
+    /// Creates a one-source managed project and returns the persisted primary
+    /// and recovery bytes.
+    fn write_project_with_one_source(dir: &Path) -> (PathBuf, Vec<u8>, Vec<u8>) {
+        let image = dir.join("source.png");
+        make_test_image(&image, 32, 64, 1, 2, 3);
+        let project_dir = dir.join("project");
+        create_project(
+            &[ingest(&image)],
+            &project_dir,
+            true,
+            CompositionMode::SmartVertical,
+        )
+        .unwrap();
+        let primary = fs::read(project_dir.join(PROJECT_FILE)).unwrap();
+        let recovery = fs::read(project_dir.join(RECOVERY_FILE)).unwrap();
+        (project_dir, primary, recovery)
+    }
+
     fn future_schema_version() -> String {
         (PROJECT_SCHEMA_VERSION.parse::<u32>().unwrap() + 1).to_string()
     }
@@ -1028,12 +1074,13 @@ mod tests {
         make_test_image(&img2, 100, 200, 0, 255, 0);
 
         let proj_dir = dir.path().join("project");
-        let ingest = IngestRequest {
-            source_paths: vec![img1.to_string_lossy().into(), img2.to_string_lossy().into()],
-            source_platform: "linux".into(),
-            original_references: None,
-        };
-        let doc = create_project(&ingest, &proj_dir).unwrap();
+        let doc = create_project(
+            &[ingest(&img1), ingest(&img2)],
+            &proj_dir,
+            true,
+            CompositionMode::SmartVertical,
+        )
+        .unwrap();
         assert_eq!(doc.sources.len(), 2);
         assert!(proj_dir.join("project.json").exists());
         assert!(proj_dir.join("project.json.recovery").exists());
@@ -1054,20 +1101,21 @@ mod tests {
         let image_path = dir.path().join("large.png");
         make_test_image(&image_path, 1_200, 800, 80, 120, 200);
         let project_dir = dir.path().join("project");
-        let ingest = IngestRequest {
-            source_paths: vec![image_path.to_string_lossy().into()],
-            source_platform: "linux".into(),
-            original_references: None,
-        };
 
-        let document = create_project(&ingest, &project_dir).unwrap();
+        let document = create_project(
+            &[ingest(&image_path)],
+            &project_dir,
+            true,
+            CompositionMode::SmartVertical,
+        )
+        .unwrap();
         let thumbnail_path = source_thumbnail_path(&project_dir, &document.sources[0]);
         let thumbnail = image::open(&thumbnail_path).unwrap();
 
         assert!(thumbnail.width().max(thumbnail.height()) <= THUMBNAIL_MAX_DIMENSION);
         assert_eq!(
             thumbnail_path.file_name().unwrap().to_string_lossy(),
-            format!("{}.png", &document.sources[0].content_hash[7..23])
+            format!("{}.png", &document.sources[0].content_hash[7..])
         );
     }
 
@@ -1082,16 +1130,13 @@ mod tests {
         make_test_image(&img3, 100, 100, 0, 0, 255);
 
         let proj_dir = dir.path().join("project");
-        let ingest = IngestRequest {
-            source_paths: vec![
-                img1.to_string_lossy().into(),
-                img2.to_string_lossy().into(),
-                img3.to_string_lossy().into(),
-            ],
-            source_platform: "linux".into(),
-            original_references: None,
-        };
-        let mut doc = create_project(&ingest, &proj_dir).unwrap();
+        let mut doc = create_project(
+            &[ingest(&img1), ingest(&img2), ingest(&img3)],
+            &proj_dir,
+            true,
+            CompositionMode::SmartVertical,
+        )
+        .unwrap();
         let original = doc.sources.clone();
         reorder_sources(&mut doc, &[2, 0, 1]).unwrap();
         assert_eq!(doc.sources[0].id, original[2].id);
@@ -1109,16 +1154,33 @@ mod tests {
         make_test_image(&img, 100, 100, 255, 0, 0);
 
         let proj_dir = dir.path().join("project");
-        let ingest = IngestRequest {
-            source_paths: vec![img.to_string_lossy().into()],
-            source_platform: "linux".into(),
-            original_references: None,
-        };
-        create_project(&ingest, &proj_dir).unwrap();
+        create_project(
+            &[ingest(&img)],
+            &proj_dir,
+            true,
+            CompositionMode::SmartVertical,
+        )
+        .unwrap();
 
         fs::write(proj_dir.join("project.json"), "corrupt json").unwrap();
         let recovered = recover_project(&proj_dir).unwrap();
         assert_eq!(recovered.sources.len(), 1);
+    }
+
+    #[test]
+    fn recover_project_errors_without_mutation_when_primary_and_recovery_are_corrupt() {
+        let dir = tempdir().unwrap();
+        let (project_dir, _, _) = write_project_with_one_source(dir.path());
+        let primary_path = project_dir.join(PROJECT_FILE);
+        let recovery_path = project_dir.join(RECOVERY_FILE);
+        fs::write(&primary_path, b"corrupt primary").unwrap();
+        fs::write(&recovery_path, b"corrupt recovery").unwrap();
+
+        let result = recover_project(&project_dir);
+
+        assert!(matches!(result, Err(StitchError::InvalidProject(_))));
+        assert_eq!(fs::read(&primary_path).unwrap(), b"corrupt primary");
+        assert_eq!(fs::read(&recovery_path).unwrap(), b"corrupt recovery");
     }
 
     #[test]
@@ -1127,12 +1189,13 @@ mod tests {
         let image_path = dir.path().join("test.png");
         make_test_image(&image_path, 32, 64, 1, 2, 3);
         let project_dir = dir.path().join("project");
-        let ingest = IngestRequest {
-            source_paths: vec![image_path.to_string_lossy().into()],
-            source_platform: "linux".into(),
-            original_references: None,
-        };
-        let mut document = create_project(&ingest, &project_dir).unwrap();
+        let mut document = create_project(
+            &[ingest(&image_path)],
+            &project_dir,
+            true,
+            CompositionMode::SmartVertical,
+        )
+        .unwrap();
 
         document.export_settings.include_borders = true;
         save_project(&document, &project_dir).unwrap();
@@ -1147,12 +1210,13 @@ mod tests {
         let image_path = dir.path().join("test.png");
         make_test_image(&image_path, 32, 64, 1, 2, 3);
         let project_dir = dir.path().join("project");
-        let ingest = IngestRequest {
-            source_paths: vec![image_path.to_string_lossy().into()],
-            source_platform: "linux".into(),
-            original_references: None,
-        };
-        let mut document = create_project(&ingest, &project_dir).unwrap();
+        let mut document = create_project(
+            &[ingest(&image_path)],
+            &project_dir,
+            true,
+            CompositionMode::SmartVertical,
+        )
+        .unwrap();
 
         document.export_settings.include_borders = true;
         save_project(&document, &project_dir).unwrap();
@@ -1167,12 +1231,13 @@ mod tests {
         let image_path = dir.path().join("test.png");
         make_test_image(&image_path, 32, 64, 1, 2, 3);
         let project_dir = dir.path().join("project");
-        let ingest = IngestRequest {
-            source_paths: vec![image_path.to_string_lossy().into()],
-            source_platform: "linux".into(),
-            original_references: None,
-        };
-        let document = create_project(&ingest, &project_dir).unwrap();
+        let document = create_project(
+            &[ingest(&image_path)],
+            &project_dir,
+            true,
+            CompositionMode::SmartVertical,
+        )
+        .unwrap();
         let original_bytes = fs::read(project_dir.join(PROJECT_FILE)).unwrap();
         let mut invalid_document = document;
         invalid_document.sources.clear();
@@ -1192,12 +1257,13 @@ mod tests {
         let image_path = dir.path().join("test.png");
         make_test_image(&image_path, 32, 64, 1, 2, 3);
         let project_dir = dir.path().join("project");
-        let ingest = IngestRequest {
-            source_paths: vec![image_path.to_string_lossy().into()],
-            source_platform: "linux".into(),
-            original_references: None,
-        };
-        let mut invalid_document = create_project(&ingest, &project_dir).unwrap();
+        let mut invalid_document = create_project(
+            &[ingest(&image_path)],
+            &project_dir,
+            true,
+            CompositionMode::SmartVertical,
+        )
+        .unwrap();
         invalid_document.sources.clear();
         fs::write(
             project_dir.join(PROJECT_FILE),
@@ -1216,12 +1282,13 @@ mod tests {
         let image_path = dir.path().join("test.png");
         make_test_image(&image_path, 32, 64, 1, 2, 3);
         let project_dir = dir.path().join("project");
-        let ingest = IngestRequest {
-            source_paths: vec![image_path.to_string_lossy().into()],
-            source_platform: "linux".into(),
-            original_references: None,
-        };
-        let mut document = create_project(&ingest, &project_dir).unwrap();
+        let mut document = create_project(
+            &[ingest(&image_path)],
+            &project_dir,
+            true,
+            CompositionMode::SmartVertical,
+        )
+        .unwrap();
         document.sources[0].local_path = "../outside.png".into();
 
         let result = validate_project(&document);
@@ -1230,16 +1297,11 @@ mod tests {
     }
 
     #[test]
-    fn create_project_rejects_an_empty_ingest_request() {
+    fn create_project_rejects_empty_sources() {
         let dir = tempdir().unwrap();
         let project_dir = dir.path().join("project");
-        let ingest = IngestRequest {
-            source_paths: Vec::new(),
-            source_platform: "linux".into(),
-            original_references: None,
-        };
 
-        let result = create_project(&ingest, &project_dir);
+        let result = create_project(&[], &project_dir, true, CompositionMode::SmartVertical);
 
         assert!(matches!(result, Err(StitchError::InvalidProject(_))));
         assert!(!project_dir.join(PROJECT_FILE).exists());
@@ -1251,13 +1313,14 @@ mod tests {
         let image_path = directory.path().join("referenced.png");
         make_test_image(&image_path, 32, 64, 1, 2, 3);
         let project_dir = directory.path().join("project");
-        let ingest = IngestRequest {
-            source_paths: vec![image_path.to_string_lossy().into_owned()],
-            source_platform: "linux".into(),
-            original_references: None,
-        };
 
-        let document = create_project_with_copy_mode(&ingest, &project_dir, false).unwrap();
+        let document = create_project(
+            &[ingest(&image_path)],
+            &project_dir,
+            false,
+            CompositionMode::SmartVertical,
+        )
+        .unwrap();
 
         assert_eq!(
             Path::new(&document.sources[0].local_path),
@@ -1278,12 +1341,13 @@ mod tests {
         make_test_image(&first_path, 32, 64, 1, 2, 3);
         make_test_image(&second_path, 32, 48, 4, 5, 6);
         let project_dir = directory.path().join("project");
-        let initial = IngestRequest {
-            source_paths: vec![first_path.to_string_lossy().into_owned()],
-            source_platform: "linux".into(),
-            original_references: None,
-        };
-        let mut document = create_project(&initial, &project_dir).unwrap();
+        let mut document = create_project(
+            &[ingest(&first_path)],
+            &project_dir,
+            true,
+            CompositionMode::SmartVertical,
+        )
+        .unwrap();
         document.composition_mode = CompositionMode::Horizontal;
         document.floating_control_mode = FloatingControlMode::Manual;
         let original_id = document.sources[0].id;
@@ -1333,12 +1397,13 @@ mod tests {
         make_test_image(&first_path, 16, 16, 1, 2, 3);
         make_test_image(&second_path, 16, 16, 4, 5, 6);
         let project_dir = directory.path().join("project");
-        let initial = IngestRequest {
-            source_paths: vec![first_path.to_string_lossy().into_owned()],
-            source_platform: "linux".into(),
-            original_references: None,
-        };
-        let mut document = create_project(&initial, &project_dir).unwrap();
+        let mut document = create_project(
+            &[ingest(&first_path)],
+            &project_dir,
+            true,
+            CompositionMode::SmartVertical,
+        )
+        .unwrap();
         append_sources(
             &mut document,
             &[IngestSource {
@@ -1371,12 +1436,13 @@ mod tests {
         make_test_image(&first_path, 16, 16, 1, 2, 3);
         make_test_image(&second_path, 16, 16, 4, 5, 6);
         let project_dir = directory.path().join("project");
-        let initial = IngestRequest {
-            source_paths: vec![first_path.to_string_lossy().into_owned()],
-            source_platform: "linux".into(),
-            original_references: None,
-        };
-        let mut document = create_project(&initial, &project_dir).unwrap();
+        let mut document = create_project(
+            &[ingest(&first_path)],
+            &project_dir,
+            true,
+            CompositionMode::SmartVertical,
+        )
+        .unwrap();
         let document_before = document.clone();
         let project_json_before = fs::read(project_dir.join(PROJECT_FILE)).unwrap();
         let managed_before = managed_files(&project_dir);
@@ -1472,210 +1538,119 @@ mod tests {
     }
 
     #[test]
-    fn legacy_json_defaults_mode_and_migrates_global_positions() {
-        for legacy_version in ["0.1.0", "1"] {
+    fn load_rejects_any_non_current_schema_version_without_mutating_project_files() {
+        let future_version = future_schema_version();
+        for found in ["3", "1", "0.1.0", "4.1", future_version.as_str()] {
             let directory = tempdir().unwrap();
-            let mut document = ProjectDocument::empty();
-            let above = source("above", 100, 180);
-            let below = source("below", 100, 180);
-            document
-                .stitches
-                .push(accepted_stitch(above.id, below.id, 2, 50));
-            document.sources = vec![above, below];
-            let mut value = serde_json::to_value(&document).unwrap();
-            let object = value.as_object_mut().unwrap();
-            object["version"] = legacy_version.into();
-            object.remove("compositionMode");
-            object.remove("floatingControlMode");
-            object.remove("sourcePlacements");
-            object["stitches"].as_array_mut().unwrap()[0]
-                .as_object_mut()
-                .unwrap()
-                .remove("seamOrigin");
-            fs::write(
-                directory.path().join(PROJECT_FILE),
-                serde_json::to_vec_pretty(&value).unwrap(),
-            )
-            .unwrap();
+            let (project_dir, _, recovery_bytes) = write_project_with_one_source(directory.path());
+            let primary_path = project_dir.join(PROJECT_FILE);
+            let recovery_path = project_dir.join(RECOVERY_FILE);
+            let mut value: serde_json::Value =
+                serde_json::from_slice(&fs::read(&primary_path).unwrap()).unwrap();
+            value["version"] = found.into();
+            let incompatible_bytes = serde_json::to_vec_pretty(&value).unwrap();
+            fs::write(&primary_path, &incompatible_bytes).unwrap();
 
-            let loaded = load_project(directory.path()).unwrap();
+            let error = load_project(&project_dir).unwrap_err();
 
-            assert_eq!(loaded.version, PROJECT_SCHEMA_VERSION);
-            assert_eq!(loaded.composition_mode, CompositionMode::SmartVertical);
-            assert_eq!(
-                loaded.floating_control_mode,
-                FloatingControlMode::RemoveRepeated
+            assert!(
+                matches!(
+                    error,
+                    StitchError::ProjectSchemaIncompatible {
+                        found: ref reported,
+                        ref supported
+                    } if reported == found && supported == PROJECT_SCHEMA_VERSION
+                ),
+                "version {found} must be reported as incompatible"
             );
-            assert_eq!(loaded.stitches[0].seam_origin, SeamOrigin::Auto);
-            assert_eq!(loaded.source_placements.len(), 2);
-            assert_eq!(
-                (loaded.source_placements[1].x, loaded.source_placements[1].y),
-                (2, 50)
-            );
-            let persisted: serde_json::Value =
-                serde_json::from_slice(&fs::read(directory.path().join(PROJECT_FILE)).unwrap())
-                    .unwrap();
-            assert_eq!(persisted["version"], PROJECT_SCHEMA_VERSION);
-            assert_eq!(
-                load_project(directory.path()).unwrap().version,
-                PROJECT_SCHEMA_VERSION
-            );
+            assert_eq!(fs::read(&primary_path).unwrap(), incompatible_bytes);
+            assert_eq!(fs::read(&recovery_path).unwrap(), recovery_bytes);
         }
     }
 
     #[test]
-    fn schema_v2_global_manual_seam_migrates_to_above_source_local() {
+    fn load_rejects_a_document_with_a_missing_required_field_without_mutation() {
         let directory = tempdir().unwrap();
-        let mut document = ProjectDocument::empty();
-        let above = source("above", 20, 40);
-        let below = source("below", 20, 40);
-        let mut stitch = accepted_stitch(above.id, below.id, -5, 10);
-        stitch.alignment.overlap_height = 30;
-        stitch.seam_origin = SeamOrigin::Manual;
-        // v2 stored normalized canvas coordinates. Canvas min_x is -5, so
-        // above-local x=0..14 was serialized as x=5..19.
-        stitch.seam_path = vec![(5.0, 10.0), (19.0, 10.0)];
-        document.sources = vec![above, below];
-        document.stitches.push(stitch);
-        document.rebuild_source_placements();
-        let mut value = serde_json::to_value(&document).unwrap();
-        value["version"] = "2".into();
-        value["stitches"][0]
-            .as_object_mut()
-            .unwrap()
-            .remove("manualOverride");
-        fs::write(
-            directory.path().join(PROJECT_FILE),
-            serde_json::to_vec_pretty(&value).unwrap(),
-        )
-        .unwrap();
+        let (project_dir, _, recovery_bytes) = write_project_with_one_source(directory.path());
+        let primary_path = project_dir.join(PROJECT_FILE);
+        let recovery_path = project_dir.join(RECOVERY_FILE);
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&fs::read(&primary_path).unwrap()).unwrap();
+        value.as_object_mut().unwrap().remove("compositionMode");
+        let incomplete_bytes = serde_json::to_vec_pretty(&value).unwrap();
+        fs::write(&primary_path, &incomplete_bytes).unwrap();
 
-        let loaded = load_project(directory.path()).unwrap();
-        assert_eq!(loaded.version, PROJECT_SCHEMA_VERSION);
-        assert_eq!(
-            loaded.stitches[0].seam_path,
-            vec![(0.0, 10.0), (14.0, 10.0)]
-        );
-        assert!(!loaded.stitches[0].manual_override);
+        let result = load_project(&project_dir);
+
+        assert!(matches!(result, Err(StitchError::Serialization(_))));
+        assert_eq!(fs::read(&primary_path).unwrap(), incomplete_bytes);
+        assert_eq!(fs::read(&recovery_path).unwrap(), recovery_bytes);
     }
 
     #[test]
-    fn v1_migration_sets_seam_origin_to_auto_and_passes_validation() {
-        let mut document = ProjectDocument::empty();
-        let above = source("above", 100, 180);
-        let below = source("below", 100, 180);
-        document
-            .stitches
-            .push(accepted_stitch(above.id, below.id, 2, 50));
-        document.sources = vec![above, below];
-        let mut value = serde_json::to_value(&document).unwrap();
-        let object = value.as_object_mut().unwrap();
-        object["version"] = "0.1.0".into();
-        object.remove("compositionMode");
-        object.remove("floatingControlMode");
-        object.remove("sourcePlacements");
-        object["stitches"].as_array_mut().unwrap()[0]
-            .as_object_mut()
-            .unwrap()
-            .remove("seamOrigin");
-        let v1_json = serde_json::to_vec_pretty(&value).unwrap();
-
-        let (migrated, was_migrated) = read_document_bytes(&v1_json).unwrap();
-
-        assert!(was_migrated);
-        assert_eq!(migrated.version, PROJECT_SCHEMA_VERSION);
-        assert_eq!(migrated.stitches[0].seam_origin, SeamOrigin::Auto);
-        assert_eq!(migrated.source_placements.len(), 2);
-        validate_project(&migrated).unwrap();
-    }
-
-    #[test]
-    fn v1_migration_sets_seam_origin_to_auto_for_schema_1_text() {
-        let mut document = ProjectDocument::empty();
-        let above = source("above", 100, 180);
-        let below = source("below", 100, 180);
-        document
-            .stitches
-            .push(accepted_stitch(above.id, below.id, 2, 50));
-        document.sources = vec![above, below];
-        let mut value = serde_json::to_value(&document).unwrap();
-        let object = value.as_object_mut().unwrap();
-        object["version"] = "1".into();
-        object.remove("compositionMode");
-        object.remove("floatingControlMode");
-        object.remove("sourcePlacements");
-        object["stitches"].as_array_mut().unwrap()[0]
-            .as_object_mut()
-            .unwrap()
-            .remove("seamOrigin");
-        let v1_json = serde_json::to_vec_pretty(&value).unwrap();
-
-        let (migrated, was_migrated) = read_document_bytes(&v1_json).unwrap();
-
-        assert!(was_migrated);
-        assert_eq!(migrated.stitches[0].seam_origin, SeamOrigin::Auto);
-    }
-
-    #[test]
-    fn v2_migration_preserves_manual_edits() {
+    fn load_rejects_a_document_with_an_unknown_field_without_mutation() {
         let directory = tempdir().unwrap();
-        let mut document = ProjectDocument::empty();
-        let above = source("above", 20, 40);
-        let below = source("below", 20, 40);
-        let mut stitch = accepted_stitch(above.id, below.id, -5, 10);
-        stitch.alignment.overlap_height = 30;
-        stitch.seam_origin = SeamOrigin::Manual;
-        stitch.manual_offset_adjustment = (3, -2);
-        stitch.manual_override = true;
-        // effective offset = (-5+3, 10-2) = (-2, 8). min_x = -2, min_y = 0.
-        // v2 doc coords = above-local + above.x - min_x = above-local + 2.
-        // Above-local x=0..17 → v2 x=2..19.
-        stitch.seam_path = vec![(2.0, 10.0), (19.0, 10.0)];
-        document.sources = vec![above, below];
-        document.stitches.push(stitch);
-        document.rebuild_source_placements();
-        let mut value = serde_json::to_value(&document).unwrap();
-        value["version"] = "2".into();
-        fs::write(
-            directory.path().join(PROJECT_FILE),
-            serde_json::to_vec_pretty(&value).unwrap(),
-        )
-        .unwrap();
+        let (project_dir, _, recovery_bytes) = write_project_with_one_source(directory.path());
+        let primary_path = project_dir.join(PROJECT_FILE);
+        let recovery_path = project_dir.join(RECOVERY_FILE);
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&fs::read(&primary_path).unwrap()).unwrap();
+        value["vendorExtension"] = serde_json::json!(true);
+        let unknown_bytes = serde_json::to_vec_pretty(&value).unwrap();
+        fs::write(&primary_path, &unknown_bytes).unwrap();
 
-        let loaded = load_project(directory.path()).unwrap();
+        let result = load_project(&project_dir);
 
-        assert_eq!(loaded.version, PROJECT_SCHEMA_VERSION);
-        assert_eq!(loaded.stitches[0].seam_origin, SeamOrigin::Manual);
-        assert_eq!(loaded.stitches[0].manual_offset_adjustment, (3, -2));
-        assert!(loaded.stitches[0].manual_override);
-        // Migration: local = v2 + min_x - above_x = v2 - 2
-        assert_eq!(
-            loaded.stitches[0].seam_path,
-            vec![(0.0, 10.0), (17.0, 10.0)]
-        );
+        assert!(matches!(result, Err(StitchError::Serialization(_))));
+        assert_eq!(fs::read(&primary_path).unwrap(), unknown_bytes);
+        assert_eq!(fs::read(&recovery_path).unwrap(), recovery_bytes);
     }
 
     #[test]
-    fn future_project_schema_is_rejected_without_replacing_primary() {
+    fn recover_rejects_an_incompatible_recovery_without_migrating_it() {
         let directory = tempdir().unwrap();
-        let mut document = ProjectDocument::empty();
-        let future_version = future_schema_version();
-        document.version = future_version.clone();
-        document.sources.push(source("future", 10, 10));
-        document.rebuild_source_placements();
-        let bytes = serde_json::to_vec_pretty(&document).unwrap();
-        fs::write(directory.path().join(PROJECT_FILE), &bytes).unwrap();
+        let (project_dir, _, recovery_bytes) = write_project_with_one_source(directory.path());
+        let primary_path = project_dir.join(PROJECT_FILE);
+        let recovery_path = project_dir.join(RECOVERY_FILE);
+        fs::write(&primary_path, b"corrupt primary").unwrap();
+        let mut old_value: serde_json::Value = serde_json::from_slice(&recovery_bytes).unwrap();
+        old_value["version"] = "3".into();
+        let old_recovery_bytes = serde_json::to_vec_pretty(&old_value).unwrap();
+        fs::write(&recovery_path, &old_recovery_bytes).unwrap();
 
-        let error = load_project(directory.path()).unwrap_err();
+        let error = recover_project(&project_dir).unwrap_err();
 
         assert!(matches!(
             error,
-            StitchError::UnsupportedProjectVersion { found, supported }
-                if found == future_version && supported == PROJECT_SCHEMA_VERSION
+            StitchError::ProjectSchemaIncompatible { ref found, ref supported }
+                if found == "3" && supported == PROJECT_SCHEMA_VERSION
+        ));
+        assert_eq!(fs::read(&primary_path).unwrap(), b"corrupt primary");
+        assert_eq!(fs::read(&recovery_path).unwrap(), old_recovery_bytes);
+    }
+
+    #[test]
+    fn save_project_rejects_a_document_versioned_outside_the_current_schema() {
+        let directory = tempdir().unwrap();
+        let (project_dir, primary_bytes, recovery_bytes) =
+            write_project_with_one_source(directory.path());
+        let mut document = load_project(&project_dir).unwrap();
+        document.version = "3".into();
+
+        let error = save_project(&document, &project_dir).unwrap_err();
+
+        assert!(matches!(
+            error,
+            StitchError::ProjectSchemaIncompatible { ref found, ref supported }
+                if found == "3" && supported == PROJECT_SCHEMA_VERSION
         ));
         assert_eq!(
-            fs::read(directory.path().join(PROJECT_FILE)).unwrap(),
-            bytes
+            fs::read(project_dir.join(PROJECT_FILE)).unwrap(),
+            primary_bytes
+        );
+        assert_eq!(
+            fs::read(project_dir.join(RECOVERY_FILE)).unwrap(),
+            recovery_bytes
         );
     }
 
@@ -1701,7 +1676,7 @@ mod tests {
 
         assert!(matches!(
             error,
-            StitchError::UnsupportedProjectVersion { found, supported }
+            StitchError::ProjectSchemaIncompatible { found, supported }
                 if found == future_version && supported == PROJECT_SCHEMA_VERSION
         ));
         assert_eq!(
@@ -1734,7 +1709,7 @@ mod tests {
 
         assert!(matches!(
             error,
-            StitchError::UnsupportedProjectVersion { found, supported }
+            StitchError::ProjectSchemaIncompatible { found, supported }
                 if found == future_version && supported == PROJECT_SCHEMA_VERSION
         ));
         assert_eq!(
@@ -1898,5 +1873,155 @@ mod tests {
         );
         assert!(document.stitches[0].enabled);
         assert!(!document.stitches[1].enabled);
+    }
+
+    #[test]
+    fn validation_rejects_an_enabled_stitch_between_non_consecutive_sources() {
+        let mut document = ProjectDocument::empty();
+        let first = source("first", 100, 180);
+        let second = source("second", 100, 180);
+        let third = source("third", 100, 180);
+        document.stitches = vec![accepted_stitch(first.id, third.id, 0, 50)];
+        document.sources = vec![first, second, third];
+        document.rebuild_source_placements();
+
+        let error = validate_project(&document).unwrap_err();
+
+        assert!(
+            error.to_string().contains("consecutive"),
+            "unexpected error: {error}"
+        );
+
+        // The same join is legal to persist while it is disabled.
+        document.stitches[0].enabled = false;
+        validate_project(&document).unwrap();
+    }
+
+    #[test]
+    fn validation_rejects_an_auto_seam_path_outside_the_effective_overlap() {
+        let mut document = ProjectDocument::empty();
+        let above = source("above", 100, 180);
+        let below = source("below", 100, 180);
+        let mut stitch = accepted_stitch(above.id, below.id, 0, 50);
+        // x=140 leaves the 100-wide above source entirely; the origin being
+        // automatic must not exempt the path from overlap validation.
+        stitch.seam_path = vec![(0.0, 45.0), (140.0, 45.0)];
+        document.sources = vec![above, below];
+        document.stitches.push(stitch);
+        document.rebuild_source_placements();
+
+        assert!(validate_project(&document).is_err());
+    }
+
+    fn jpeg_with_orientation(image: &image::RgbImage, orientation: u8) -> Vec<u8> {
+        use image::codecs::jpeg::JpegEncoder;
+        use std::io::Cursor;
+
+        let mut jpeg = Vec::new();
+        JpegEncoder::new_with_quality(Cursor::new(&mut jpeg), 95)
+            .encode_image(image)
+            .expect("encode jpeg");
+
+        // Little-endian TIFF with a single IFD0 orientation entry.
+        let mut tiff = Vec::new();
+        tiff.extend_from_slice(b"II\x2a\x00\x08\x00\x00\x00");
+        tiff.extend_from_slice(&1u16.to_le_bytes());
+        tiff.extend_from_slice(&0x0112u16.to_le_bytes());
+        tiff.extend_from_slice(&3u16.to_le_bytes());
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&u16::from(orientation).to_le_bytes());
+        tiff.extend_from_slice(&[0, 0]);
+        tiff.extend_from_slice(&0u32.to_le_bytes());
+
+        let mut exif = b"Exif\0\0".to_vec();
+        exif.extend_from_slice(&tiff);
+        let length = u16::try_from(exif.len() + 2).expect("small APP1");
+        let mut output = vec![0xff, 0xd8, 0xff, 0xe1];
+        output.extend_from_slice(&length.to_be_bytes());
+        output.extend_from_slice(&exif);
+        output.extend_from_slice(&jpeg[2..]);
+        output
+    }
+
+    #[test]
+    fn managed_hash_is_stable_across_exif_orientation() {
+        let directory = tempdir().unwrap();
+        // The JPEG stores the content rotated 90 degrees clockwise and tags
+        // orientation 6, so decoding restores the upright raster.
+        let upright = image::RgbImage::from_fn(4, 2, |x, y| {
+            image::Rgb([x as u8 * 40, y as u8 * 80, (x + y) as u8 * 20])
+        });
+        let rotated = image::imageops::rotate90(&upright);
+        let jpeg_path = directory.path().join("rotated.jpg");
+        fs::write(&jpeg_path, jpeg_with_orientation(&rotated, 6)).unwrap();
+
+        // The upright equivalent is the exact normalized raster, losslessly
+        // stored as PNG.
+        let decoded = crate::decode::decode_image_with_metadata(&jpeg_path).unwrap();
+        assert_eq!((decoded.image.width(), decoded.image.height()), (4, 2));
+        let png_path = directory.path().join("upright.png");
+        decoded.image.save(&png_path).unwrap();
+
+        let jpeg_doc = create_project(
+            &[ingest(&jpeg_path)],
+            &directory.path().join("jpeg-project"),
+            true,
+            CompositionMode::SmartVertical,
+        )
+        .unwrap();
+        let png_doc = create_project(
+            &[ingest(&png_path)],
+            &directory.path().join("png-project"),
+            true,
+            CompositionMode::SmartVertical,
+        )
+        .unwrap();
+
+        assert_eq!(
+            (jpeg_doc.sources[0].width, jpeg_doc.sources[0].height),
+            (4, 2)
+        );
+        assert_eq!(
+            jpeg_doc.sources[0].content_hash,
+            png_doc.sources[0].content_hash
+        );
+    }
+
+    #[test]
+    fn ingest_repairs_corrupted_managed_assets_instead_of_trusting_their_names() {
+        let directory = tempdir().unwrap();
+        let original = directory.path().join("original.png");
+        make_test_image(&original, 32, 64, 9, 8, 7);
+        let project_dir = directory.path().join("project");
+        let mut document = create_project(
+            &[ingest(&original)],
+            &project_dir,
+            true,
+            CompositionMode::SmartVertical,
+        )
+        .unwrap();
+        let digest = document.sources[0].content_hash[7..].to_owned();
+        let managed = project_dir.join("sources").join(format!("{digest}.png"));
+        let thumbnail = source_thumbnail_path(&project_dir, &document.sources[0]);
+        assert!(managed.exists() && thumbnail.exists());
+
+        // Corrupt the managed source with a valid but wrong PNG, and the
+        // thumbnail with undecodable bytes. Neither may be trusted on reuse.
+        make_test_image(&managed, 32, 64, 200, 0, 0);
+        fs::write(&thumbnail, b"not a png").unwrap();
+
+        append_sources(&mut document, &[ingest(&original)], &project_dir, true).unwrap();
+
+        assert_eq!(document.sources[1].content_hash, format!("sha256:{digest}"));
+        assert!(stored_png_matches(&managed, &digest));
+        let repaired_thumbnail =
+            crate::decode::decode_image_with_metadata(&thumbnail).expect("thumbnail repaired");
+        assert!(
+            repaired_thumbnail
+                .image
+                .width()
+                .max(repaired_thumbnail.image.height())
+                <= THUMBNAIL_MAX_DIMENSION
+        );
     }
 }

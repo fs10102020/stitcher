@@ -527,19 +527,8 @@ class $StoredSettingsTable extends StoredSettings
     type: DriftSqlType.string,
     requiredDuringInsert: true,
   );
-  static const VerificationMeta _updatedAtUtcMeta = const VerificationMeta(
-    'updatedAtUtc',
-  );
   @override
-  late final GeneratedColumn<DateTime> updatedAtUtc = GeneratedColumn<DateTime>(
-    'updated_at_utc',
-    aliasedName,
-    false,
-    type: DriftSqlType.dateTime,
-    requiredDuringInsert: true,
-  );
-  @override
-  List<GeneratedColumn> get $columns => [key, valueJson, updatedAtUtc];
+  List<GeneratedColumn> get $columns => [key, valueJson];
   @override
   String get aliasedName => _alias ?? actualTableName;
   @override
@@ -568,17 +557,6 @@ class $StoredSettingsTable extends StoredSettings
     } else if (isInserting) {
       context.missing(_valueJsonMeta);
     }
-    if (data.containsKey('updated_at_utc')) {
-      context.handle(
-        _updatedAtUtcMeta,
-        updatedAtUtc.isAcceptableOrUnknown(
-          data['updated_at_utc']!,
-          _updatedAtUtcMeta,
-        ),
-      );
-    } else if (isInserting) {
-      context.missing(_updatedAtUtcMeta);
-    }
     return context;
   }
 
@@ -596,10 +574,6 @@ class $StoredSettingsTable extends StoredSettings
         DriftSqlType.string,
         data['${effectivePrefix}value_json'],
       )!,
-      updatedAtUtc: attachedDatabase.typeMapping.read(
-        DriftSqlType.dateTime,
-        data['${effectivePrefix}updated_at_utc'],
-      )!,
     );
   }
 
@@ -613,18 +587,12 @@ class StoredSettingRow extends DataClass
     implements Insertable<StoredSettingRow> {
   final String key;
   final String valueJson;
-  final DateTime updatedAtUtc;
-  const StoredSettingRow({
-    required this.key,
-    required this.valueJson,
-    required this.updatedAtUtc,
-  });
+  const StoredSettingRow({required this.key, required this.valueJson});
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
     map['key'] = Variable<String>(key);
     map['value_json'] = Variable<String>(valueJson);
-    map['updated_at_utc'] = Variable<DateTime>(updatedAtUtc);
     return map;
   }
 
@@ -632,7 +600,6 @@ class StoredSettingRow extends DataClass
     return StoredSettingsCompanion(
       key: Value(key),
       valueJson: Value(valueJson),
-      updatedAtUtc: Value(updatedAtUtc),
     );
   }
 
@@ -644,7 +611,6 @@ class StoredSettingRow extends DataClass
     return StoredSettingRow(
       key: serializer.fromJson<String>(json['key']),
       valueJson: serializer.fromJson<String>(json['valueJson']),
-      updatedAtUtc: serializer.fromJson<DateTime>(json['updatedAtUtc']),
     );
   }
   @override
@@ -653,26 +619,18 @@ class StoredSettingRow extends DataClass
     return <String, dynamic>{
       'key': serializer.toJson<String>(key),
       'valueJson': serializer.toJson<String>(valueJson),
-      'updatedAtUtc': serializer.toJson<DateTime>(updatedAtUtc),
     };
   }
 
-  StoredSettingRow copyWith({
-    String? key,
-    String? valueJson,
-    DateTime? updatedAtUtc,
-  }) => StoredSettingRow(
-    key: key ?? this.key,
-    valueJson: valueJson ?? this.valueJson,
-    updatedAtUtc: updatedAtUtc ?? this.updatedAtUtc,
-  );
+  StoredSettingRow copyWith({String? key, String? valueJson}) =>
+      StoredSettingRow(
+        key: key ?? this.key,
+        valueJson: valueJson ?? this.valueJson,
+      );
   StoredSettingRow copyWithCompanion(StoredSettingsCompanion data) {
     return StoredSettingRow(
       key: data.key.present ? data.key.value : this.key,
       valueJson: data.valueJson.present ? data.valueJson.value : this.valueJson,
-      updatedAtUtc: data.updatedAtUtc.present
-          ? data.updatedAtUtc.value
-          : this.updatedAtUtc,
     );
   }
 
@@ -680,52 +638,44 @@ class StoredSettingRow extends DataClass
   String toString() {
     return (StringBuffer('StoredSettingRow(')
           ..write('key: $key, ')
-          ..write('valueJson: $valueJson, ')
-          ..write('updatedAtUtc: $updatedAtUtc')
+          ..write('valueJson: $valueJson')
           ..write(')'))
         .toString();
   }
 
   @override
-  int get hashCode => Object.hash(key, valueJson, updatedAtUtc);
+  int get hashCode => Object.hash(key, valueJson);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       (other is StoredSettingRow &&
           other.key == this.key &&
-          other.valueJson == this.valueJson &&
-          other.updatedAtUtc == this.updatedAtUtc);
+          other.valueJson == this.valueJson);
 }
 
 class StoredSettingsCompanion extends UpdateCompanion<StoredSettingRow> {
   final Value<String> key;
   final Value<String> valueJson;
-  final Value<DateTime> updatedAtUtc;
   final Value<int> rowid;
   const StoredSettingsCompanion({
     this.key = const Value.absent(),
     this.valueJson = const Value.absent(),
-    this.updatedAtUtc = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   StoredSettingsCompanion.insert({
     required String key,
     required String valueJson,
-    required DateTime updatedAtUtc,
     this.rowid = const Value.absent(),
   }) : key = Value(key),
-       valueJson = Value(valueJson),
-       updatedAtUtc = Value(updatedAtUtc);
+       valueJson = Value(valueJson);
   static Insertable<StoredSettingRow> custom({
     Expression<String>? key,
     Expression<String>? valueJson,
-    Expression<DateTime>? updatedAtUtc,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
       if (key != null) 'key': key,
       if (valueJson != null) 'value_json': valueJson,
-      if (updatedAtUtc != null) 'updated_at_utc': updatedAtUtc,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -733,13 +683,11 @@ class StoredSettingsCompanion extends UpdateCompanion<StoredSettingRow> {
   StoredSettingsCompanion copyWith({
     Value<String>? key,
     Value<String>? valueJson,
-    Value<DateTime>? updatedAtUtc,
     Value<int>? rowid,
   }) {
     return StoredSettingsCompanion(
       key: key ?? this.key,
       valueJson: valueJson ?? this.valueJson,
-      updatedAtUtc: updatedAtUtc ?? this.updatedAtUtc,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -753,9 +701,6 @@ class StoredSettingsCompanion extends UpdateCompanion<StoredSettingRow> {
     if (valueJson.present) {
       map['value_json'] = Variable<String>(valueJson.value);
     }
-    if (updatedAtUtc.present) {
-      map['updated_at_utc'] = Variable<DateTime>(updatedAtUtc.value);
-    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -767,7 +712,6 @@ class StoredSettingsCompanion extends UpdateCompanion<StoredSettingRow> {
     return (StringBuffer('StoredSettingsCompanion(')
           ..write('key: $key, ')
           ..write('valueJson: $valueJson, ')
-          ..write('updatedAtUtc: $updatedAtUtc, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -789,32 +733,6 @@ class $WatchedFoldersTable extends WatchedFolders
     type: DriftSqlType.string,
     requiredDuringInsert: true,
   );
-  static const VerificationMeta _platformMeta = const VerificationMeta(
-    'platform',
-  );
-  @override
-  late final GeneratedColumn<String> platform = GeneratedColumn<String>(
-    'platform',
-    aliasedName,
-    false,
-    type: DriftSqlType.string,
-    requiredDuringInsert: true,
-  );
-  static const VerificationMeta _enabledMeta = const VerificationMeta(
-    'enabled',
-  );
-  @override
-  late final GeneratedColumn<bool> enabled = GeneratedColumn<bool>(
-    'enabled',
-    aliasedName,
-    false,
-    type: DriftSqlType.bool,
-    requiredDuringInsert: false,
-    defaultConstraints: GeneratedColumn.constraintIsAlways(
-      'CHECK ("enabled" IN (0, 1))',
-    ),
-    defaultValue: const Constant(true),
-  );
   static const VerificationMeta _addedAtUtcMeta = const VerificationMeta(
     'addedAtUtc',
   );
@@ -827,7 +745,7 @@ class $WatchedFoldersTable extends WatchedFolders
     requiredDuringInsert: true,
   );
   @override
-  List<GeneratedColumn> get $columns => [path, platform, enabled, addedAtUtc];
+  List<GeneratedColumn> get $columns => [path, addedAtUtc];
   @override
   String get aliasedName => _alias ?? actualTableName;
   @override
@@ -847,20 +765,6 @@ class $WatchedFoldersTable extends WatchedFolders
       );
     } else if (isInserting) {
       context.missing(_pathMeta);
-    }
-    if (data.containsKey('platform')) {
-      context.handle(
-        _platformMeta,
-        platform.isAcceptableOrUnknown(data['platform']!, _platformMeta),
-      );
-    } else if (isInserting) {
-      context.missing(_platformMeta);
-    }
-    if (data.containsKey('enabled')) {
-      context.handle(
-        _enabledMeta,
-        enabled.isAcceptableOrUnknown(data['enabled']!, _enabledMeta),
-      );
     }
     if (data.containsKey('added_at_utc')) {
       context.handle(
@@ -886,14 +790,6 @@ class $WatchedFoldersTable extends WatchedFolders
         DriftSqlType.string,
         data['${effectivePrefix}path'],
       )!,
-      platform: attachedDatabase.typeMapping.read(
-        DriftSqlType.string,
-        data['${effectivePrefix}platform'],
-      )!,
-      enabled: attachedDatabase.typeMapping.read(
-        DriftSqlType.bool,
-        data['${effectivePrefix}enabled'],
-      )!,
       addedAtUtc: attachedDatabase.typeMapping.read(
         DriftSqlType.dateTime,
         data['${effectivePrefix}added_at_utc'],
@@ -910,21 +806,12 @@ class $WatchedFoldersTable extends WatchedFolders
 class WatchedFolderRow extends DataClass
     implements Insertable<WatchedFolderRow> {
   final String path;
-  final String platform;
-  final bool enabled;
   final DateTime addedAtUtc;
-  const WatchedFolderRow({
-    required this.path,
-    required this.platform,
-    required this.enabled,
-    required this.addedAtUtc,
-  });
+  const WatchedFolderRow({required this.path, required this.addedAtUtc});
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
     map['path'] = Variable<String>(path);
-    map['platform'] = Variable<String>(platform);
-    map['enabled'] = Variable<bool>(enabled);
     map['added_at_utc'] = Variable<DateTime>(addedAtUtc);
     return map;
   }
@@ -932,8 +819,6 @@ class WatchedFolderRow extends DataClass
   WatchedFoldersCompanion toCompanion(bool nullToAbsent) {
     return WatchedFoldersCompanion(
       path: Value(path),
-      platform: Value(platform),
-      enabled: Value(enabled),
       addedAtUtc: Value(addedAtUtc),
     );
   }
@@ -945,8 +830,6 @@ class WatchedFolderRow extends DataClass
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return WatchedFolderRow(
       path: serializer.fromJson<String>(json['path']),
-      platform: serializer.fromJson<String>(json['platform']),
-      enabled: serializer.fromJson<bool>(json['enabled']),
       addedAtUtc: serializer.fromJson<DateTime>(json['addedAtUtc']),
     );
   }
@@ -955,28 +838,18 @@ class WatchedFolderRow extends DataClass
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return <String, dynamic>{
       'path': serializer.toJson<String>(path),
-      'platform': serializer.toJson<String>(platform),
-      'enabled': serializer.toJson<bool>(enabled),
       'addedAtUtc': serializer.toJson<DateTime>(addedAtUtc),
     };
   }
 
-  WatchedFolderRow copyWith({
-    String? path,
-    String? platform,
-    bool? enabled,
-    DateTime? addedAtUtc,
-  }) => WatchedFolderRow(
-    path: path ?? this.path,
-    platform: platform ?? this.platform,
-    enabled: enabled ?? this.enabled,
-    addedAtUtc: addedAtUtc ?? this.addedAtUtc,
-  );
+  WatchedFolderRow copyWith({String? path, DateTime? addedAtUtc}) =>
+      WatchedFolderRow(
+        path: path ?? this.path,
+        addedAtUtc: addedAtUtc ?? this.addedAtUtc,
+      );
   WatchedFolderRow copyWithCompanion(WatchedFoldersCompanion data) {
     return WatchedFolderRow(
       path: data.path.present ? data.path.value : this.path,
-      platform: data.platform.present ? data.platform.value : this.platform,
-      enabled: data.enabled.present ? data.enabled.value : this.enabled,
       addedAtUtc: data.addedAtUtc.present
           ? data.addedAtUtc.value
           : this.addedAtUtc,
@@ -987,58 +860,43 @@ class WatchedFolderRow extends DataClass
   String toString() {
     return (StringBuffer('WatchedFolderRow(')
           ..write('path: $path, ')
-          ..write('platform: $platform, ')
-          ..write('enabled: $enabled, ')
           ..write('addedAtUtc: $addedAtUtc')
           ..write(')'))
         .toString();
   }
 
   @override
-  int get hashCode => Object.hash(path, platform, enabled, addedAtUtc);
+  int get hashCode => Object.hash(path, addedAtUtc);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       (other is WatchedFolderRow &&
           other.path == this.path &&
-          other.platform == this.platform &&
-          other.enabled == this.enabled &&
           other.addedAtUtc == this.addedAtUtc);
 }
 
 class WatchedFoldersCompanion extends UpdateCompanion<WatchedFolderRow> {
   final Value<String> path;
-  final Value<String> platform;
-  final Value<bool> enabled;
   final Value<DateTime> addedAtUtc;
   final Value<int> rowid;
   const WatchedFoldersCompanion({
     this.path = const Value.absent(),
-    this.platform = const Value.absent(),
-    this.enabled = const Value.absent(),
     this.addedAtUtc = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   WatchedFoldersCompanion.insert({
     required String path,
-    required String platform,
-    this.enabled = const Value.absent(),
     required DateTime addedAtUtc,
     this.rowid = const Value.absent(),
   }) : path = Value(path),
-       platform = Value(platform),
        addedAtUtc = Value(addedAtUtc);
   static Insertable<WatchedFolderRow> custom({
     Expression<String>? path,
-    Expression<String>? platform,
-    Expression<bool>? enabled,
     Expression<DateTime>? addedAtUtc,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
       if (path != null) 'path': path,
-      if (platform != null) 'platform': platform,
-      if (enabled != null) 'enabled': enabled,
       if (addedAtUtc != null) 'added_at_utc': addedAtUtc,
       if (rowid != null) 'rowid': rowid,
     });
@@ -1046,15 +904,11 @@ class WatchedFoldersCompanion extends UpdateCompanion<WatchedFolderRow> {
 
   WatchedFoldersCompanion copyWith({
     Value<String>? path,
-    Value<String>? platform,
-    Value<bool>? enabled,
     Value<DateTime>? addedAtUtc,
     Value<int>? rowid,
   }) {
     return WatchedFoldersCompanion(
       path: path ?? this.path,
-      platform: platform ?? this.platform,
-      enabled: enabled ?? this.enabled,
       addedAtUtc: addedAtUtc ?? this.addedAtUtc,
       rowid: rowid ?? this.rowid,
     );
@@ -1065,12 +919,6 @@ class WatchedFoldersCompanion extends UpdateCompanion<WatchedFolderRow> {
     final map = <String, Expression>{};
     if (path.present) {
       map['path'] = Variable<String>(path.value);
-    }
-    if (platform.present) {
-      map['platform'] = Variable<String>(platform.value);
-    }
-    if (enabled.present) {
-      map['enabled'] = Variable<bool>(enabled.value);
     }
     if (addedAtUtc.present) {
       map['added_at_utc'] = Variable<DateTime>(addedAtUtc.value);
@@ -1085,8 +933,6 @@ class WatchedFoldersCompanion extends UpdateCompanion<WatchedFolderRow> {
   String toString() {
     return (StringBuffer('WatchedFoldersCompanion(')
           ..write('path: $path, ')
-          ..write('platform: $platform, ')
-          ..write('enabled: $enabled, ')
           ..write('addedAtUtc: $addedAtUtc, ')
           ..write('rowid: $rowid')
           ..write(')'))
@@ -1375,14 +1221,12 @@ typedef $$StoredSettingsTableCreateCompanionBuilder =
     StoredSettingsCompanion Function({
       required String key,
       required String valueJson,
-      required DateTime updatedAtUtc,
       Value<int> rowid,
     });
 typedef $$StoredSettingsTableUpdateCompanionBuilder =
     StoredSettingsCompanion Function({
       Value<String> key,
       Value<String> valueJson,
-      Value<DateTime> updatedAtUtc,
       Value<int> rowid,
     });
 
@@ -1402,11 +1246,6 @@ class $$StoredSettingsTableFilterComposer
 
   ColumnFilters<String> get valueJson => $composableBuilder(
     column: $table.valueJson,
-    builder: (column) => ColumnFilters(column),
-  );
-
-  ColumnFilters<DateTime> get updatedAtUtc => $composableBuilder(
-    column: $table.updatedAtUtc,
     builder: (column) => ColumnFilters(column),
   );
 }
@@ -1429,11 +1268,6 @@ class $$StoredSettingsTableOrderingComposer
     column: $table.valueJson,
     builder: (column) => ColumnOrderings(column),
   );
-
-  ColumnOrderings<DateTime> get updatedAtUtc => $composableBuilder(
-    column: $table.updatedAtUtc,
-    builder: (column) => ColumnOrderings(column),
-  );
 }
 
 class $$StoredSettingsTableAnnotationComposer
@@ -1450,11 +1284,6 @@ class $$StoredSettingsTableAnnotationComposer
 
   GeneratedColumn<String> get valueJson =>
       $composableBuilder(column: $table.valueJson, builder: (column) => column);
-
-  GeneratedColumn<DateTime> get updatedAtUtc => $composableBuilder(
-    column: $table.updatedAtUtc,
-    builder: (column) => column,
-  );
 }
 
 class $$StoredSettingsTableTableManager
@@ -1496,24 +1325,20 @@ class $$StoredSettingsTableTableManager
               ({
                 Value<String> key = const Value.absent(),
                 Value<String> valueJson = const Value.absent(),
-                Value<DateTime> updatedAtUtc = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => StoredSettingsCompanion(
                 key: key,
                 valueJson: valueJson,
-                updatedAtUtc: updatedAtUtc,
                 rowid: rowid,
               ),
           createCompanionCallback:
               ({
                 required String key,
                 required String valueJson,
-                required DateTime updatedAtUtc,
                 Value<int> rowid = const Value.absent(),
               }) => StoredSettingsCompanion.insert(
                 key: key,
                 valueJson: valueJson,
-                updatedAtUtc: updatedAtUtc,
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
@@ -1548,16 +1373,12 @@ typedef $$StoredSettingsTableProcessedTableManager =
 typedef $$WatchedFoldersTableCreateCompanionBuilder =
     WatchedFoldersCompanion Function({
       required String path,
-      required String platform,
-      Value<bool> enabled,
       required DateTime addedAtUtc,
       Value<int> rowid,
     });
 typedef $$WatchedFoldersTableUpdateCompanionBuilder =
     WatchedFoldersCompanion Function({
       Value<String> path,
-      Value<String> platform,
-      Value<bool> enabled,
       Value<DateTime> addedAtUtc,
       Value<int> rowid,
     });
@@ -1573,16 +1394,6 @@ class $$WatchedFoldersTableFilterComposer
   });
   ColumnFilters<String> get path => $composableBuilder(
     column: $table.path,
-    builder: (column) => ColumnFilters(column),
-  );
-
-  ColumnFilters<String> get platform => $composableBuilder(
-    column: $table.platform,
-    builder: (column) => ColumnFilters(column),
-  );
-
-  ColumnFilters<bool> get enabled => $composableBuilder(
-    column: $table.enabled,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -1606,16 +1417,6 @@ class $$WatchedFoldersTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
-  ColumnOrderings<String> get platform => $composableBuilder(
-    column: $table.platform,
-    builder: (column) => ColumnOrderings(column),
-  );
-
-  ColumnOrderings<bool> get enabled => $composableBuilder(
-    column: $table.enabled,
-    builder: (column) => ColumnOrderings(column),
-  );
-
   ColumnOrderings<DateTime> get addedAtUtc => $composableBuilder(
     column: $table.addedAtUtc,
     builder: (column) => ColumnOrderings(column),
@@ -1633,12 +1434,6 @@ class $$WatchedFoldersTableAnnotationComposer
   });
   GeneratedColumn<String> get path =>
       $composableBuilder(column: $table.path, builder: (column) => column);
-
-  GeneratedColumn<String> get platform =>
-      $composableBuilder(column: $table.platform, builder: (column) => column);
-
-  GeneratedColumn<bool> get enabled =>
-      $composableBuilder(column: $table.enabled, builder: (column) => column);
 
   GeneratedColumn<DateTime> get addedAtUtc => $composableBuilder(
     column: $table.addedAtUtc,
@@ -1684,28 +1479,20 @@ class $$WatchedFoldersTableTableManager
           updateCompanionCallback:
               ({
                 Value<String> path = const Value.absent(),
-                Value<String> platform = const Value.absent(),
-                Value<bool> enabled = const Value.absent(),
                 Value<DateTime> addedAtUtc = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => WatchedFoldersCompanion(
                 path: path,
-                platform: platform,
-                enabled: enabled,
                 addedAtUtc: addedAtUtc,
                 rowid: rowid,
               ),
           createCompanionCallback:
               ({
                 required String path,
-                required String platform,
-                Value<bool> enabled = const Value.absent(),
                 required DateTime addedAtUtc,
                 Value<int> rowid = const Value.absent(),
               }) => WatchedFoldersCompanion.insert(
                 path: path,
-                platform: platform,
-                enabled: enabled,
                 addedAtUtc: addedAtUtc,
                 rowid: rowid,
               ),

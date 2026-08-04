@@ -17,7 +17,6 @@ class FrbStitchEngineGateway implements StitchEngineGateway {
   static const _pollInterval = Duration(milliseconds: 100);
 
   final ProjectStorageService _projectStorage;
-  final Map<String, String> _projectPaths = {};
 
   FrbStitchEngineGateway(this._projectStorage);
 
@@ -26,13 +25,6 @@ class FrbStitchEngineGateway implements StitchEngineGateway {
 
   @override
   String get availabilityMessage => 'Shared Rust image engine ready.';
-
-  @override
-  void registerProject(ProjectSummary project) {
-    if (project.id.isNotEmpty && project.projectPath.isNotEmpty) {
-      _projectPaths[project.id] = project.projectPath;
-    }
-  }
 
   @override
   Future<ProjectSummary> createProject(ProjectCreationRequest request) async {
@@ -65,7 +57,6 @@ class FrbStitchEngineGateway implements StitchEngineGateway {
         lastOpenedAtUtc: DateTime.now().toUtc(),
         sourceCount: descriptor.sourceCount.toInt(),
       );
-      registerProject(project);
       return project;
     } on operation.BridgeError catch (error) {
       throw _engineFailure(error);
@@ -400,6 +391,7 @@ class FrbStitchEngineGateway implements StitchEngineGateway {
     String projectId, {
     int maxDimension = 4096,
     bool includeAnnotations = true,
+    int? memoryBudgetMiB,
   }) async {
     if (maxDimension <= 0) {
       throw const StitchEngineException(
@@ -414,6 +406,7 @@ class FrbStitchEngineGateway implements StitchEngineGateway {
         projectDir: projectDirectory,
         maxDimension: maxDimension.clamp(1, 4096),
         includeAnnotations: includeAnnotations,
+        memoryBudgetMb: memoryBudgetMiB == null ? null : BigInt.from(memoryBudgetMiB),
       );
       return preview.path;
     } on operation.BridgeError catch (error) {
@@ -818,15 +811,9 @@ class FrbStitchEngineGateway implements StitchEngineGateway {
   );
 
   Future<String> _resolveProjectPath(String projectId) async {
-    final cached = _projectPaths[projectId];
     try {
-      final resolved = await _projectStorage.projectDirectoryForId(projectId);
-      if (cached != null && cached != resolved) {
-        _projectPaths[projectId] = resolved;
-      }
-      return resolved;
+      return await _projectStorage.projectDirectoryForId(projectId);
     } on PlatformServiceException catch (error) {
-      if (cached != null) return cached;
       throw StitchEngineException(
         code: error.code,
         message: error.message,
@@ -834,6 +821,10 @@ class FrbStitchEngineGateway implements StitchEngineGateway {
       );
     }
   }
+
+  @visibleForTesting
+  Future<String> resolveProjectPathForTesting(String projectId) =>
+      _resolveProjectPath(projectId);
 
   Future<String?> _firstGeneratedThumbnail(String projectPath) async {
     final directory = Directory('$projectPath/thumbnails');
@@ -900,9 +891,8 @@ Stream<OperationStatus> pollBridgeOperation({
   }
 }
 
-/// Cancels unfinished work before removing its registry entry. Kept visible
-/// for lifecycle regressions because reversing these awaits can leave a Rust
-/// worker running without a cancellable operation handle.
+/// Cancels unfinished work before requesting registry cleanup. Rust keeps the
+/// entry addressable until the worker exits, even if cleanup is requested.
 @visibleForTesting
 Future<void> cleanupBridgeOperation({
   required String operationId,
@@ -1019,6 +1009,8 @@ ProjectDescriptor _mapDescriptor(api.ProjectDescriptor descriptor) {
     sourceCount: descriptor.sourceCount.toInt(),
     stitchCount: descriptor.stitchCount.toInt(),
     annotationCount: descriptor.annotationCount.toInt(),
+    documentWidth: descriptor.documentWidth,
+    documentHeight: descriptor.documentHeight,
     canvasWidth: descriptor.canvasWidth,
     canvasHeight: descriptor.canvasHeight,
     schemaVersion: descriptor.schemaVersion,
@@ -1080,6 +1072,8 @@ ProjectDescriptor _mapDescriptor(api.ProjectDescriptor descriptor) {
     savedIncludeBorders: descriptor.exportSettings?.includeBorders ?? false,
     savedMaxDimension: descriptor.exportSettings?.maxDimension,
     savedSliceHeight: descriptor.exportSettings?.sliceHeight,
+    savedFlattenAnnotations:
+        descriptor.exportSettings?.flattenAnnotations ?? true,
   );
 }
 

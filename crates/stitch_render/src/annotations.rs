@@ -15,7 +15,56 @@ static BUNDLED_FONT: OnceLock<Result<FontArc, String>> = OnceLock::new();
 
 #[derive(Debug, Default)]
 pub struct AnnotationAssetCache {
-    images: HashMap<PathBuf, RgbaImage>,
+    images: HashMap<PathBuf, (RgbaImage, usize, u64)>,
+    bytes: usize,
+    max_bytes: usize,
+    clock: u64,
+}
+
+impl AnnotationAssetCache {
+    pub fn with_budget(max_bytes: usize) -> Self {
+        Self {
+            max_bytes,
+            ..Self::default()
+        }
+    }
+
+    fn insert(&mut self, path: PathBuf, image: RgbaImage) {
+        let bytes = usize::try_from(image.width())
+            .ok()
+            .and_then(|width| {
+                usize::try_from(image.height())
+                    .ok()
+                    .and_then(|height| width.checked_mul(height))
+            })
+            .and_then(|pixels| pixels.checked_mul(4))
+            .unwrap_or(usize::MAX);
+        // max_bytes == 0 means "unbounded" (test and preview callers);
+        // a configured budget uses LRU eviction.
+        while self.max_bytes != 0 && self.bytes.saturating_add(bytes) > self.max_bytes {
+            let Some(oldest) = self
+                .images
+                .iter()
+                .min_by_key(|(_, (_, _, last_used))| *last_used)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            if let Some((_, old_bytes, _)) = self.images.remove(&oldest) {
+                self.bytes = self.bytes.saturating_sub(old_bytes);
+            }
+        }
+        self.clock = self.clock.wrapping_add(1);
+        self.bytes = self.bytes.saturating_add(bytes);
+        self.images.insert(path, (image, bytes, self.clock));
+    }
+
+    fn get(&mut self, path: &Path) -> Option<&RgbaImage> {
+        self.clock = self.clock.wrapping_add(1);
+        let entry = self.images.get_mut(path)?;
+        entry.2 = self.clock;
+        Some(&entry.0)
+    }
 }
 
 /// Renders vector and redaction annotations into an RGBA canvas.
@@ -110,12 +159,10 @@ pub fn render_annotations_with_assets(
                             .as_deref()
                             .and_then(|value| parse_color(value).ok())
                             .unwrap_or([0, 0, 0, 255]);
-                        paint.set_color_rgba8(
-                            color[0],
-                            color[1],
-                            color[2],
-                            opacity(annotation, f64::from(color[3]) / 255.0),
-                        );
+                        // Redaction must never reveal the protected content: the fill
+                        // is always fully opaque regardless of the shared opacity
+                        // slider. Translucent rectangle fills cover that use case.
+                        paint.set_color_rgba8(color[0], color[1], color[2], 255);
                         pixmap.fill_path(
                             &path,
                             &paint,
@@ -317,11 +364,14 @@ fn render_image_overlay(
         .ok_or_else(|| "image annotation is missing its project-relative asset path".to_string())?;
     let raw_path = raw_path.strip_prefix("image:").unwrap_or(raw_path);
     let path = resolve_asset_path(asset_root, raw_path)?;
-    let image = if let Some(image) = cache.images.get(&path) {
+    let image = if let Some(image) = cache.get(&path) {
         image
     } else {
         let decoded = stitch_formats::decode_image(&path)?.into_rgba8();
-        cache.images.entry(path.clone()).or_insert(decoded)
+        cache.insert(path.clone(), decoded);
+        cache
+            .get(&path)
+            .expect("inserted annotation asset must be retrievable")
     };
     let Some(rect) = annotation_rect(annotation, scale) else {
         return Ok(());

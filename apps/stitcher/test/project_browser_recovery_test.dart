@@ -109,7 +109,6 @@ class _ProjectLoadGateway implements StitchEngineGateway {
   String get availabilityMessage => 'Test engine ready.';
 
   @override
-  void registerProject(ProjectSummary project) {}
 
   @override
   Future<ProjectDescriptor> loadProject(String projectId) async {

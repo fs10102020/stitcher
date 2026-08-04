@@ -1658,6 +1658,12 @@ abstract class AppLocalizations {
   /// **'The export destination reported: {detail}'**
   String exportDestinationErrorWithDetail(String detail);
 
+  /// No description provided for @exportDestinationUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Export destinations are unavailable on this device; choose images or a destination that supports saving.'**
+  String get exportDestinationUnavailable;
+
   /// No description provided for @commonAccept.
   ///
   /// In en, this message translates to:
