@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:stitcher/application/home_shell.dart';
+import 'package:stitcher/application/persistence/app_index_repository.dart';
 import 'package:stitcher/application/providers.dart';
 import 'package:stitcher/features/export/export_screen.dart';
 import 'package:stitcher/features/manual_import/manual_import_screen.dart';
@@ -172,6 +173,67 @@ void main() {
 
     await engine.exportEvents.close();
     await tester.pump();
+  });
+
+  testWidgets('export presets save, apply, and delete through the index', (
+    tester,
+  ) async {
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.binding.setSurfaceSize(const Size(1280, 900));
+    final engine = _ExportReadyGateway();
+    final repository = AppIndexRepository.disabled();
+    final services = _services(
+      exportDestinationService: const _TestDestination(),
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          stitchEngineProvider.overrideWithValue(engine),
+          platformServicesProvider.overrideWithValue(services),
+          appIndexRepositoryProvider.overrideWithValue(repository),
+        ],
+        child: MaterialApp(
+          localizationsDelegates: const [
+            AppLocalizations.delegate,
+            GlobalMaterialLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+            GlobalCupertinoLocalizations.delegate,
+          ],
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: ExportScreen(project: project),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await _revealExportButton(tester);
+    await tester.pumpAndSettle();
+
+    // Save the current settings as a preset.
+    await tester.tap(find.byKey(const Key('export-preset-save')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const Key('export-preset-name')),
+      'Web share',
+    );
+    await tester.tap(find.text('Save preset'));
+    await tester.pumpAndSettle();
+
+    final presets = await repository.listExportPresets();
+    expect(presets, hasLength(1));
+    expect(presets.single.name, 'Web share');
+
+    // The dropdown offers the saved preset.
+    await tester.tap(find.byKey(const Key('export-presets-dropdown')));
+    await tester.pumpAndSettle();
+    expect(find.text('Web share'), findsWidgets);
+    // Dismiss the open menu so the bar is not covered.
+    await tester.tapAt(const Offset(20, 20));
+    await tester.pumpAndSettle();
+
+    // Delete the preset again.
+    await tester.tap(find.byKey(const Key('export-preset-delete')));
+    await tester.pumpAndSettle();
+    expect(await repository.listExportPresets(), isEmpty);
   });
 
   testWidgets('completed export can move eligible originals to trash', (

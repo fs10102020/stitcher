@@ -320,6 +320,9 @@ class ExportScreen extends ConsumerStatefulWidget {
 }
 
 class _ExportScreenState extends ConsumerState<ExportScreen> {
+  List<ExportPreset> _presets = const [];
+  String? _selectedPresetId;
+  final TextEditingController _presetNameController = TextEditingController();
   String? _previewPath;
   String? _previewError;
   bool _previewLoading = false;
@@ -338,10 +341,113 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
     Future.microtask(() => _controller.prepareForProject(widget.project?.id));
     Future.microtask(_requestPreview);
     Future.microtask(_restoreExportSettings);
+    Future.microtask(_loadExportPresets);
+  }
+
+  Future<void> _loadExportPresets() async {
+    try {
+      final presets = await ref.read(appIndexRepositoryProvider)
+          .listExportPresets();
+      if (!mounted) return;
+      setState(() => _presets = presets);
+    } catch (_) {
+      // Presets are a convenience; export works without them.
+    }
+  }
+
+  Future<void> _applyExportPreset(ExportPreset preset) async {
+    ref.read(exportFormatProvider.notifier).state = preset.format;
+    if (preset.quality != null) {
+      ref.read(exportQualityProvider.notifier).state = preset.quality!.toDouble();
+    }
+    ref.read(includeBordersProvider.notifier).state = preset.includeBorders;
+    ref.read(flattenAnnotationsProvider.notifier).state =
+        preset.flattenAnnotations;
+    ref.read(exportMaxDimensionProvider.notifier).state =
+        preset.maxDimension ?? 0;
+    ref.read(exportSliceHeightProvider.notifier).state =
+        preset.sliceHeight ?? 0;
+    _persistExportSettings();
+    setState(() => _selectedPresetId = preset.id);
+  }
+
+  Future<void> _saveCurrentPreset() async {
+    final strings = AppLocalizations.of(context);
+    final name = await _promptForPresetName();
+    if (name == null || !mounted) return;
+    final preset = ExportPreset(
+      id: 'preset-${DateTime.now().microsecondsSinceEpoch}',
+      name: name,
+      format: ref.read(exportFormatProvider),
+      quality: ref.read(exportQualityProvider).round(),
+      maxDimension: ref.read(exportMaxDimensionProvider) == 0
+          ? null
+          : ref.read(exportMaxDimensionProvider),
+      sliceHeight: ref.read(exportSliceHeightProvider) == 0
+          ? null
+          : ref.read(exportSliceHeightProvider),
+      includeBorders: ref.read(includeBordersProvider),
+      flattenAnnotations: ref.read(flattenAnnotationsProvider),
+    );
+    try {
+      await ref.read(appIndexRepositoryProvider).saveExportPreset(preset);
+      await _loadExportPresets();
+      if (mounted) setState(() => _selectedPresetId = preset.id);
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(strings.exportPresetSaveFailed)),
+      );
+    }
+  }
+
+  Future<void> _deleteSelectedPreset() async {
+    final selectedId = _selectedPresetId;
+    if (selectedId == null) return;
+    try {
+      await ref.read(appIndexRepositoryProvider).deleteExportPreset(selectedId);
+      await _loadExportPresets();
+      if (mounted) setState(() => _selectedPresetId = null);
+    } catch (_) {
+      // Deletion failure is non-fatal; the preset remains listed.
+    }
+  }
+
+  Future<String?> _promptForPresetName() async {
+    // The controller lives on the State so the dialog's exit animation never
+    // touches a disposed controller; it is disposed with the screen.
+    _presetNameController.clear();
+    final strings = AppLocalizations.of(context);
+    final result = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(strings.exportPresetSaveTitle),
+        content: TextField(
+          key: const Key('export-preset-name'),
+          controller: _presetNameController,
+          autofocus: true,
+          maxLength: 40,
+          decoration: InputDecoration(labelText: strings.exportPresetNameLabel),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: Text(strings.commonCancel),
+          ),
+          FilledButton(
+            onPressed: () =>
+                Navigator.of(context).pop(_presetNameController.text.trim()),
+            child: Text(strings.exportPresetSave),
+          ),
+        ],
+      ),
+    );
+    return (result == null || result.isEmpty) ? null : result;
   }
 
   @override
   void dispose() {
+    _presetNameController.dispose();
     unawaited(_controller.cancel(_engine));
     super.dispose();
   }
@@ -606,7 +712,15 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
             error: _previewError,
             onRetry: _requestPreview,
           );
-          final options = _ExportOptions(
+          final options = _ExportPresetsBar(
+            presets: _presets,
+            selectedPresetId: _selectedPresetId,
+            onPresetSelected: _applyExportPreset,
+            onSavePreset: _saveCurrentPreset,
+            onDeletePreset: _deleteSelectedPreset,
+            enabled: !exportState.busy && !sharedOperation.canCancel,
+          );
+          final exportOptions = _ExportOptions(
             format: format,
             supportedFormats: supportedFormats,
             quality: quality,
@@ -648,6 +762,8 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
             child: ListView(
               key: const Key('export-scroll'),
               children: [
+                options,
+                const SizedBox(height: 8),
                 if (!canExport) ...[
                   StatusBanner(
                     title: project == null
@@ -682,13 +798,13 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
                     children: [
                       Expanded(child: preview),
                       const SizedBox(width: 20),
-                      Expanded(child: options),
+                      Expanded(child: exportOptions),
                     ],
                   )
                 else ...[
                   preview,
                   const SizedBox(height: 16),
-                  options,
+                  exportOptions,
                 ],
                 const SizedBox(height: 20),
                 if (operation.phase != OperationPhase.idle)
@@ -871,6 +987,86 @@ class _ExportPreview extends StatelessWidget {
                 ),
                 child: content,
               ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ExportPresetsBar extends StatelessWidget {
+  final List<ExportPreset> presets;
+  final String? selectedPresetId;
+  final bool enabled;
+  final ValueChanged<ExportPreset> onPresetSelected;
+  final VoidCallback onSavePreset;
+  final VoidCallback onDeletePreset;
+
+  const _ExportPresetsBar({
+    required this.presets,
+    required this.selectedPresetId,
+    required this.enabled,
+    required this.onPresetSelected,
+    required this.onSavePreset,
+    required this.onDeletePreset,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final strings = AppLocalizations.of(context);
+    final selected = presets
+        .where((preset) => preset.id == selectedPresetId)
+        .firstOrNull;
+    return Material(
+      color: Theme.of(context).colorScheme.surfaceContainerLow,
+      borderRadius: BorderRadius.circular(12),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        child: Row(
+          children: [
+            Icon(
+              Icons.bookmark_outline,
+              size: 18,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: DropdownButtonHideUnderline(
+                child: DropdownButton<ExportPreset>(
+                  key: const Key('export-presets-dropdown'),
+                  isExpanded: true,
+                  hint: Text(strings.exportPresetsHint),
+                  value: selected,
+                  items: [
+                    for (final preset in presets)
+                      DropdownMenuItem(
+                        value: preset,
+                        child: Text(
+                          preset.name,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                  ],
+                  onChanged: enabled
+                      ? (preset) {
+                          if (preset != null) onPresetSelected(preset);
+                        }
+                      : null,
+                ),
+              ),
+            ),
+            IconButton(
+              key: const Key('export-preset-save'),
+              tooltip: strings.exportPresetSaveTooltip,
+              onPressed: enabled ? onSavePreset : null,
+              icon: const Icon(Icons.add),
+            ),
+            IconButton(
+              key: const Key('export-preset-delete'),
+              tooltip: strings.exportPresetDeleteTooltip,
+              onPressed: enabled && selected != null ? onDeletePreset : null,
+              icon: const Icon(Icons.delete_outline),
             ),
           ],
         ),

@@ -940,12 +940,602 @@ class WatchedFoldersCompanion extends UpdateCompanion<WatchedFolderRow> {
   }
 }
 
+class $ExportPresetsTable extends ExportPresets
+    with TableInfo<$ExportPresetsTable, ExportPresetRow> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $ExportPresetsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _idMeta = const VerificationMeta('id');
+  @override
+  late final GeneratedColumn<String> id = GeneratedColumn<String>(
+    'id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _nameMeta = const VerificationMeta('name');
+  @override
+  late final GeneratedColumn<String> name = GeneratedColumn<String>(
+    'name',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _formatMeta = const VerificationMeta('format');
+  @override
+  late final GeneratedColumn<String> format = GeneratedColumn<String>(
+    'format',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _qualityMeta = const VerificationMeta(
+    'quality',
+  );
+  @override
+  late final GeneratedColumn<int> quality = GeneratedColumn<int>(
+    'quality',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _maxDimensionMeta = const VerificationMeta(
+    'maxDimension',
+  );
+  @override
+  late final GeneratedColumn<int> maxDimension = GeneratedColumn<int>(
+    'max_dimension',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _sliceHeightMeta = const VerificationMeta(
+    'sliceHeight',
+  );
+  @override
+  late final GeneratedColumn<int> sliceHeight = GeneratedColumn<int>(
+    'slice_height',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _includeBordersMeta = const VerificationMeta(
+    'includeBorders',
+  );
+  @override
+  late final GeneratedColumn<bool> includeBorders = GeneratedColumn<bool>(
+    'include_borders',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: true,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("include_borders" IN (0, 1))',
+    ),
+  );
+  static const VerificationMeta _flattenAnnotationsMeta =
+      const VerificationMeta('flattenAnnotations');
+  @override
+  late final GeneratedColumn<bool> flattenAnnotations = GeneratedColumn<bool>(
+    'flatten_annotations',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: true,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("flatten_annotations" IN (0, 1))',
+    ),
+  );
+  static const VerificationMeta _createdAtUtcMeta = const VerificationMeta(
+    'createdAtUtc',
+  );
+  @override
+  late final GeneratedColumn<DateTime> createdAtUtc = GeneratedColumn<DateTime>(
+    'created_at_utc',
+    aliasedName,
+    false,
+    type: DriftSqlType.dateTime,
+    requiredDuringInsert: true,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    id,
+    name,
+    format,
+    quality,
+    maxDimension,
+    sliceHeight,
+    includeBorders,
+    flattenAnnotations,
+    createdAtUtc,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'export_presets';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<ExportPresetRow> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('id')) {
+      context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
+    } else if (isInserting) {
+      context.missing(_idMeta);
+    }
+    if (data.containsKey('name')) {
+      context.handle(
+        _nameMeta,
+        name.isAcceptableOrUnknown(data['name']!, _nameMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_nameMeta);
+    }
+    if (data.containsKey('format')) {
+      context.handle(
+        _formatMeta,
+        format.isAcceptableOrUnknown(data['format']!, _formatMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_formatMeta);
+    }
+    if (data.containsKey('quality')) {
+      context.handle(
+        _qualityMeta,
+        quality.isAcceptableOrUnknown(data['quality']!, _qualityMeta),
+      );
+    }
+    if (data.containsKey('max_dimension')) {
+      context.handle(
+        _maxDimensionMeta,
+        maxDimension.isAcceptableOrUnknown(
+          data['max_dimension']!,
+          _maxDimensionMeta,
+        ),
+      );
+    }
+    if (data.containsKey('slice_height')) {
+      context.handle(
+        _sliceHeightMeta,
+        sliceHeight.isAcceptableOrUnknown(
+          data['slice_height']!,
+          _sliceHeightMeta,
+        ),
+      );
+    }
+    if (data.containsKey('include_borders')) {
+      context.handle(
+        _includeBordersMeta,
+        includeBorders.isAcceptableOrUnknown(
+          data['include_borders']!,
+          _includeBordersMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_includeBordersMeta);
+    }
+    if (data.containsKey('flatten_annotations')) {
+      context.handle(
+        _flattenAnnotationsMeta,
+        flattenAnnotations.isAcceptableOrUnknown(
+          data['flatten_annotations']!,
+          _flattenAnnotationsMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_flattenAnnotationsMeta);
+    }
+    if (data.containsKey('created_at_utc')) {
+      context.handle(
+        _createdAtUtcMeta,
+        createdAtUtc.isAcceptableOrUnknown(
+          data['created_at_utc']!,
+          _createdAtUtcMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_createdAtUtcMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {id};
+  @override
+  ExportPresetRow map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return ExportPresetRow(
+      id: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}id'],
+      )!,
+      name: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}name'],
+      )!,
+      format: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}format'],
+      )!,
+      quality: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}quality'],
+      ),
+      maxDimension: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}max_dimension'],
+      ),
+      sliceHeight: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}slice_height'],
+      ),
+      includeBorders: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}include_borders'],
+      )!,
+      flattenAnnotations: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}flatten_annotations'],
+      )!,
+      createdAtUtc: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}created_at_utc'],
+      )!,
+    );
+  }
+
+  @override
+  $ExportPresetsTable createAlias(String alias) {
+    return $ExportPresetsTable(attachedDatabase, alias);
+  }
+}
+
+class ExportPresetRow extends DataClass implements Insertable<ExportPresetRow> {
+  final String id;
+  final String name;
+  final String format;
+  final int? quality;
+  final int? maxDimension;
+  final int? sliceHeight;
+  final bool includeBorders;
+  final bool flattenAnnotations;
+  final DateTime createdAtUtc;
+  const ExportPresetRow({
+    required this.id,
+    required this.name,
+    required this.format,
+    this.quality,
+    this.maxDimension,
+    this.sliceHeight,
+    required this.includeBorders,
+    required this.flattenAnnotations,
+    required this.createdAtUtc,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['id'] = Variable<String>(id);
+    map['name'] = Variable<String>(name);
+    map['format'] = Variable<String>(format);
+    if (!nullToAbsent || quality != null) {
+      map['quality'] = Variable<int>(quality);
+    }
+    if (!nullToAbsent || maxDimension != null) {
+      map['max_dimension'] = Variable<int>(maxDimension);
+    }
+    if (!nullToAbsent || sliceHeight != null) {
+      map['slice_height'] = Variable<int>(sliceHeight);
+    }
+    map['include_borders'] = Variable<bool>(includeBorders);
+    map['flatten_annotations'] = Variable<bool>(flattenAnnotations);
+    map['created_at_utc'] = Variable<DateTime>(createdAtUtc);
+    return map;
+  }
+
+  ExportPresetsCompanion toCompanion(bool nullToAbsent) {
+    return ExportPresetsCompanion(
+      id: Value(id),
+      name: Value(name),
+      format: Value(format),
+      quality: quality == null && nullToAbsent
+          ? const Value.absent()
+          : Value(quality),
+      maxDimension: maxDimension == null && nullToAbsent
+          ? const Value.absent()
+          : Value(maxDimension),
+      sliceHeight: sliceHeight == null && nullToAbsent
+          ? const Value.absent()
+          : Value(sliceHeight),
+      includeBorders: Value(includeBorders),
+      flattenAnnotations: Value(flattenAnnotations),
+      createdAtUtc: Value(createdAtUtc),
+    );
+  }
+
+  factory ExportPresetRow.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return ExportPresetRow(
+      id: serializer.fromJson<String>(json['id']),
+      name: serializer.fromJson<String>(json['name']),
+      format: serializer.fromJson<String>(json['format']),
+      quality: serializer.fromJson<int?>(json['quality']),
+      maxDimension: serializer.fromJson<int?>(json['maxDimension']),
+      sliceHeight: serializer.fromJson<int?>(json['sliceHeight']),
+      includeBorders: serializer.fromJson<bool>(json['includeBorders']),
+      flattenAnnotations: serializer.fromJson<bool>(json['flattenAnnotations']),
+      createdAtUtc: serializer.fromJson<DateTime>(json['createdAtUtc']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'id': serializer.toJson<String>(id),
+      'name': serializer.toJson<String>(name),
+      'format': serializer.toJson<String>(format),
+      'quality': serializer.toJson<int?>(quality),
+      'maxDimension': serializer.toJson<int?>(maxDimension),
+      'sliceHeight': serializer.toJson<int?>(sliceHeight),
+      'includeBorders': serializer.toJson<bool>(includeBorders),
+      'flattenAnnotations': serializer.toJson<bool>(flattenAnnotations),
+      'createdAtUtc': serializer.toJson<DateTime>(createdAtUtc),
+    };
+  }
+
+  ExportPresetRow copyWith({
+    String? id,
+    String? name,
+    String? format,
+    Value<int?> quality = const Value.absent(),
+    Value<int?> maxDimension = const Value.absent(),
+    Value<int?> sliceHeight = const Value.absent(),
+    bool? includeBorders,
+    bool? flattenAnnotations,
+    DateTime? createdAtUtc,
+  }) => ExportPresetRow(
+    id: id ?? this.id,
+    name: name ?? this.name,
+    format: format ?? this.format,
+    quality: quality.present ? quality.value : this.quality,
+    maxDimension: maxDimension.present ? maxDimension.value : this.maxDimension,
+    sliceHeight: sliceHeight.present ? sliceHeight.value : this.sliceHeight,
+    includeBorders: includeBorders ?? this.includeBorders,
+    flattenAnnotations: flattenAnnotations ?? this.flattenAnnotations,
+    createdAtUtc: createdAtUtc ?? this.createdAtUtc,
+  );
+  ExportPresetRow copyWithCompanion(ExportPresetsCompanion data) {
+    return ExportPresetRow(
+      id: data.id.present ? data.id.value : this.id,
+      name: data.name.present ? data.name.value : this.name,
+      format: data.format.present ? data.format.value : this.format,
+      quality: data.quality.present ? data.quality.value : this.quality,
+      maxDimension: data.maxDimension.present
+          ? data.maxDimension.value
+          : this.maxDimension,
+      sliceHeight: data.sliceHeight.present
+          ? data.sliceHeight.value
+          : this.sliceHeight,
+      includeBorders: data.includeBorders.present
+          ? data.includeBorders.value
+          : this.includeBorders,
+      flattenAnnotations: data.flattenAnnotations.present
+          ? data.flattenAnnotations.value
+          : this.flattenAnnotations,
+      createdAtUtc: data.createdAtUtc.present
+          ? data.createdAtUtc.value
+          : this.createdAtUtc,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('ExportPresetRow(')
+          ..write('id: $id, ')
+          ..write('name: $name, ')
+          ..write('format: $format, ')
+          ..write('quality: $quality, ')
+          ..write('maxDimension: $maxDimension, ')
+          ..write('sliceHeight: $sliceHeight, ')
+          ..write('includeBorders: $includeBorders, ')
+          ..write('flattenAnnotations: $flattenAnnotations, ')
+          ..write('createdAtUtc: $createdAtUtc')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    id,
+    name,
+    format,
+    quality,
+    maxDimension,
+    sliceHeight,
+    includeBorders,
+    flattenAnnotations,
+    createdAtUtc,
+  );
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is ExportPresetRow &&
+          other.id == this.id &&
+          other.name == this.name &&
+          other.format == this.format &&
+          other.quality == this.quality &&
+          other.maxDimension == this.maxDimension &&
+          other.sliceHeight == this.sliceHeight &&
+          other.includeBorders == this.includeBorders &&
+          other.flattenAnnotations == this.flattenAnnotations &&
+          other.createdAtUtc == this.createdAtUtc);
+}
+
+class ExportPresetsCompanion extends UpdateCompanion<ExportPresetRow> {
+  final Value<String> id;
+  final Value<String> name;
+  final Value<String> format;
+  final Value<int?> quality;
+  final Value<int?> maxDimension;
+  final Value<int?> sliceHeight;
+  final Value<bool> includeBorders;
+  final Value<bool> flattenAnnotations;
+  final Value<DateTime> createdAtUtc;
+  final Value<int> rowid;
+  const ExportPresetsCompanion({
+    this.id = const Value.absent(),
+    this.name = const Value.absent(),
+    this.format = const Value.absent(),
+    this.quality = const Value.absent(),
+    this.maxDimension = const Value.absent(),
+    this.sliceHeight = const Value.absent(),
+    this.includeBorders = const Value.absent(),
+    this.flattenAnnotations = const Value.absent(),
+    this.createdAtUtc = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  ExportPresetsCompanion.insert({
+    required String id,
+    required String name,
+    required String format,
+    this.quality = const Value.absent(),
+    this.maxDimension = const Value.absent(),
+    this.sliceHeight = const Value.absent(),
+    required bool includeBorders,
+    required bool flattenAnnotations,
+    required DateTime createdAtUtc,
+    this.rowid = const Value.absent(),
+  }) : id = Value(id),
+       name = Value(name),
+       format = Value(format),
+       includeBorders = Value(includeBorders),
+       flattenAnnotations = Value(flattenAnnotations),
+       createdAtUtc = Value(createdAtUtc);
+  static Insertable<ExportPresetRow> custom({
+    Expression<String>? id,
+    Expression<String>? name,
+    Expression<String>? format,
+    Expression<int>? quality,
+    Expression<int>? maxDimension,
+    Expression<int>? sliceHeight,
+    Expression<bool>? includeBorders,
+    Expression<bool>? flattenAnnotations,
+    Expression<DateTime>? createdAtUtc,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (id != null) 'id': id,
+      if (name != null) 'name': name,
+      if (format != null) 'format': format,
+      if (quality != null) 'quality': quality,
+      if (maxDimension != null) 'max_dimension': maxDimension,
+      if (sliceHeight != null) 'slice_height': sliceHeight,
+      if (includeBorders != null) 'include_borders': includeBorders,
+      if (flattenAnnotations != null) 'flatten_annotations': flattenAnnotations,
+      if (createdAtUtc != null) 'created_at_utc': createdAtUtc,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  ExportPresetsCompanion copyWith({
+    Value<String>? id,
+    Value<String>? name,
+    Value<String>? format,
+    Value<int?>? quality,
+    Value<int?>? maxDimension,
+    Value<int?>? sliceHeight,
+    Value<bool>? includeBorders,
+    Value<bool>? flattenAnnotations,
+    Value<DateTime>? createdAtUtc,
+    Value<int>? rowid,
+  }) {
+    return ExportPresetsCompanion(
+      id: id ?? this.id,
+      name: name ?? this.name,
+      format: format ?? this.format,
+      quality: quality ?? this.quality,
+      maxDimension: maxDimension ?? this.maxDimension,
+      sliceHeight: sliceHeight ?? this.sliceHeight,
+      includeBorders: includeBorders ?? this.includeBorders,
+      flattenAnnotations: flattenAnnotations ?? this.flattenAnnotations,
+      createdAtUtc: createdAtUtc ?? this.createdAtUtc,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (id.present) {
+      map['id'] = Variable<String>(id.value);
+    }
+    if (name.present) {
+      map['name'] = Variable<String>(name.value);
+    }
+    if (format.present) {
+      map['format'] = Variable<String>(format.value);
+    }
+    if (quality.present) {
+      map['quality'] = Variable<int>(quality.value);
+    }
+    if (maxDimension.present) {
+      map['max_dimension'] = Variable<int>(maxDimension.value);
+    }
+    if (sliceHeight.present) {
+      map['slice_height'] = Variable<int>(sliceHeight.value);
+    }
+    if (includeBorders.present) {
+      map['include_borders'] = Variable<bool>(includeBorders.value);
+    }
+    if (flattenAnnotations.present) {
+      map['flatten_annotations'] = Variable<bool>(flattenAnnotations.value);
+    }
+    if (createdAtUtc.present) {
+      map['created_at_utc'] = Variable<DateTime>(createdAtUtc.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('ExportPresetsCompanion(')
+          ..write('id: $id, ')
+          ..write('name: $name, ')
+          ..write('format: $format, ')
+          ..write('quality: $quality, ')
+          ..write('maxDimension: $maxDimension, ')
+          ..write('sliceHeight: $sliceHeight, ')
+          ..write('includeBorders: $includeBorders, ')
+          ..write('flattenAnnotations: $flattenAnnotations, ')
+          ..write('createdAtUtc: $createdAtUtc, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
 abstract class _$AppIndexDatabase extends GeneratedDatabase {
   _$AppIndexDatabase(QueryExecutor e) : super(e);
   $AppIndexDatabaseManager get managers => $AppIndexDatabaseManager(this);
   late final $RecentProjectsTable recentProjects = $RecentProjectsTable(this);
   late final $StoredSettingsTable storedSettings = $StoredSettingsTable(this);
   late final $WatchedFoldersTable watchedFolders = $WatchedFoldersTable(this);
+  late final $ExportPresetsTable exportPresets = $ExportPresetsTable(this);
   @override
   Iterable<TableInfo<Table, Object?>> get allTables =>
       allSchemaEntities.whereType<TableInfo<Table, Object?>>();
@@ -954,6 +1544,7 @@ abstract class _$AppIndexDatabase extends GeneratedDatabase {
     recentProjects,
     storedSettings,
     watchedFolders,
+    exportPresets,
   ];
 }
 
@@ -1525,6 +2116,302 @@ typedef $$WatchedFoldersTableProcessedTableManager =
       WatchedFolderRow,
       PrefetchHooks Function()
     >;
+typedef $$ExportPresetsTableCreateCompanionBuilder =
+    ExportPresetsCompanion Function({
+      required String id,
+      required String name,
+      required String format,
+      Value<int?> quality,
+      Value<int?> maxDimension,
+      Value<int?> sliceHeight,
+      required bool includeBorders,
+      required bool flattenAnnotations,
+      required DateTime createdAtUtc,
+      Value<int> rowid,
+    });
+typedef $$ExportPresetsTableUpdateCompanionBuilder =
+    ExportPresetsCompanion Function({
+      Value<String> id,
+      Value<String> name,
+      Value<String> format,
+      Value<int?> quality,
+      Value<int?> maxDimension,
+      Value<int?> sliceHeight,
+      Value<bool> includeBorders,
+      Value<bool> flattenAnnotations,
+      Value<DateTime> createdAtUtc,
+      Value<int> rowid,
+    });
+
+class $$ExportPresetsTableFilterComposer
+    extends Composer<_$AppIndexDatabase, $ExportPresetsTable> {
+  $$ExportPresetsTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get name => $composableBuilder(
+    column: $table.name,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get format => $composableBuilder(
+    column: $table.format,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get quality => $composableBuilder(
+    column: $table.quality,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get maxDimension => $composableBuilder(
+    column: $table.maxDimension,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get sliceHeight => $composableBuilder(
+    column: $table.sliceHeight,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get includeBorders => $composableBuilder(
+    column: $table.includeBorders,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get flattenAnnotations => $composableBuilder(
+    column: $table.flattenAnnotations,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get createdAtUtc => $composableBuilder(
+    column: $table.createdAtUtc,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$ExportPresetsTableOrderingComposer
+    extends Composer<_$AppIndexDatabase, $ExportPresetsTable> {
+  $$ExportPresetsTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get name => $composableBuilder(
+    column: $table.name,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get format => $composableBuilder(
+    column: $table.format,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get quality => $composableBuilder(
+    column: $table.quality,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get maxDimension => $composableBuilder(
+    column: $table.maxDimension,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get sliceHeight => $composableBuilder(
+    column: $table.sliceHeight,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get includeBorders => $composableBuilder(
+    column: $table.includeBorders,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get flattenAnnotations => $composableBuilder(
+    column: $table.flattenAnnotations,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<DateTime> get createdAtUtc => $composableBuilder(
+    column: $table.createdAtUtc,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$ExportPresetsTableAnnotationComposer
+    extends Composer<_$AppIndexDatabase, $ExportPresetsTable> {
+  $$ExportPresetsTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get id =>
+      $composableBuilder(column: $table.id, builder: (column) => column);
+
+  GeneratedColumn<String> get name =>
+      $composableBuilder(column: $table.name, builder: (column) => column);
+
+  GeneratedColumn<String> get format =>
+      $composableBuilder(column: $table.format, builder: (column) => column);
+
+  GeneratedColumn<int> get quality =>
+      $composableBuilder(column: $table.quality, builder: (column) => column);
+
+  GeneratedColumn<int> get maxDimension => $composableBuilder(
+    column: $table.maxDimension,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get sliceHeight => $composableBuilder(
+    column: $table.sliceHeight,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<bool> get includeBorders => $composableBuilder(
+    column: $table.includeBorders,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<bool> get flattenAnnotations => $composableBuilder(
+    column: $table.flattenAnnotations,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<DateTime> get createdAtUtc => $composableBuilder(
+    column: $table.createdAtUtc,
+    builder: (column) => column,
+  );
+}
+
+class $$ExportPresetsTableTableManager
+    extends
+        RootTableManager<
+          _$AppIndexDatabase,
+          $ExportPresetsTable,
+          ExportPresetRow,
+          $$ExportPresetsTableFilterComposer,
+          $$ExportPresetsTableOrderingComposer,
+          $$ExportPresetsTableAnnotationComposer,
+          $$ExportPresetsTableCreateCompanionBuilder,
+          $$ExportPresetsTableUpdateCompanionBuilder,
+          (
+            ExportPresetRow,
+            BaseReferences<
+              _$AppIndexDatabase,
+              $ExportPresetsTable,
+              ExportPresetRow
+            >,
+          ),
+          ExportPresetRow,
+          PrefetchHooks Function()
+        > {
+  $$ExportPresetsTableTableManager(
+    _$AppIndexDatabase db,
+    $ExportPresetsTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$ExportPresetsTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$ExportPresetsTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$ExportPresetsTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<String> id = const Value.absent(),
+                Value<String> name = const Value.absent(),
+                Value<String> format = const Value.absent(),
+                Value<int?> quality = const Value.absent(),
+                Value<int?> maxDimension = const Value.absent(),
+                Value<int?> sliceHeight = const Value.absent(),
+                Value<bool> includeBorders = const Value.absent(),
+                Value<bool> flattenAnnotations = const Value.absent(),
+                Value<DateTime> createdAtUtc = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => ExportPresetsCompanion(
+                id: id,
+                name: name,
+                format: format,
+                quality: quality,
+                maxDimension: maxDimension,
+                sliceHeight: sliceHeight,
+                includeBorders: includeBorders,
+                flattenAnnotations: flattenAnnotations,
+                createdAtUtc: createdAtUtc,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String id,
+                required String name,
+                required String format,
+                Value<int?> quality = const Value.absent(),
+                Value<int?> maxDimension = const Value.absent(),
+                Value<int?> sliceHeight = const Value.absent(),
+                required bool includeBorders,
+                required bool flattenAnnotations,
+                required DateTime createdAtUtc,
+                Value<int> rowid = const Value.absent(),
+              }) => ExportPresetsCompanion.insert(
+                id: id,
+                name: name,
+                format: format,
+                quality: quality,
+                maxDimension: maxDimension,
+                sliceHeight: sliceHeight,
+                includeBorders: includeBorders,
+                flattenAnnotations: flattenAnnotations,
+                createdAtUtc: createdAtUtc,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$ExportPresetsTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppIndexDatabase,
+      $ExportPresetsTable,
+      ExportPresetRow,
+      $$ExportPresetsTableFilterComposer,
+      $$ExportPresetsTableOrderingComposer,
+      $$ExportPresetsTableAnnotationComposer,
+      $$ExportPresetsTableCreateCompanionBuilder,
+      $$ExportPresetsTableUpdateCompanionBuilder,
+      (
+        ExportPresetRow,
+        BaseReferences<
+          _$AppIndexDatabase,
+          $ExportPresetsTable,
+          ExportPresetRow
+        >,
+      ),
+      ExportPresetRow,
+      PrefetchHooks Function()
+    >;
 
 class $AppIndexDatabaseManager {
   final _$AppIndexDatabase _db;
@@ -1535,4 +2422,6 @@ class $AppIndexDatabaseManager {
       $$StoredSettingsTableTableManager(_db, _db.storedSettings);
   $$WatchedFoldersTableTableManager get watchedFolders =>
       $$WatchedFoldersTableTableManager(_db, _db.watchedFolders);
+  $$ExportPresetsTableTableManager get exportPresets =>
+      $$ExportPresetsTableTableManager(_db, _db.exportPresets);
 }

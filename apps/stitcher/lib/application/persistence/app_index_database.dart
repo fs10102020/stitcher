@@ -35,9 +35,25 @@ class WatchedFolders extends Table {
   Set<Column<Object>> get primaryKey => {path};
 }
 
-@DriftDatabase(tables: [RecentProjects, StoredSettings, WatchedFolders])
+@DataClassName('ExportPresetRow')
+class ExportPresets extends Table {
+  TextColumn get id => text()();
+  TextColumn get name => text()();
+  TextColumn get format => text()();
+  IntColumn get quality => integer().nullable()();
+  IntColumn get maxDimension => integer().nullable()();
+  IntColumn get sliceHeight => integer().nullable()();
+  BoolColumn get includeBorders => boolean()();
+  BoolColumn get flattenAnnotations => boolean()();
+  DateTimeColumn get createdAtUtc => dateTime()();
+
+  @override
+  Set<Column<Object>> get primaryKey => {id};
+}
+
+@DriftDatabase(tables: [RecentProjects, StoredSettings, WatchedFolders, ExportPresets])
 class AppIndexDatabase extends _$AppIndexDatabase {
-  static const currentSchemaVersion = 3;
+  static const currentSchemaVersion = 4;
 
   AppIndexDatabase(super.executor);
 

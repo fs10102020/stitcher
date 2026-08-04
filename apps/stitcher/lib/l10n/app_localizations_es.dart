@@ -844,6 +844,29 @@ class AppLocalizationsEs extends AppLocalizations {
   String get exportProblemTitle => 'Problema de exportación';
 
   @override
+  String get exportPresetsHint => 'Preajustes';
+
+  @override
+  String get exportPresetSaveTitle => 'Guardar preajuste de exportación';
+
+  @override
+  String get exportPresetNameLabel => 'Nombre del preajuste';
+
+  @override
+  String get exportPresetSave => 'Guardar preajuste';
+
+  @override
+  String get exportPresetSaveTooltip =>
+      'Guardar la configuración actual como preajuste';
+
+  @override
+  String get exportPresetDeleteTooltip => 'Eliminar el preajuste seleccionado';
+
+  @override
+  String get exportPresetSaveFailed =>
+      'No se pudo guardar el preajuste de exportación.';
+
+  @override
   String get exportShowInFolder => 'Mostrar en la carpeta';
 
   @override

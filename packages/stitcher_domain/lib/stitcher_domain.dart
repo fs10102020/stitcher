@@ -39,6 +39,29 @@ class MaskRegion {
 
 enum ExportFormat { png, jpeg, pdf, slicedPng }
 
+/// A named, persisted set of export options applied from the export screen.
+class ExportPreset {
+  final String id;
+  final String name;
+  final ExportFormat format;
+  final int? quality;
+  final int? maxDimension;
+  final int? sliceHeight;
+  final bool includeBorders;
+  final bool flattenAnnotations;
+
+  const ExportPreset({
+    required this.id,
+    required this.name,
+    required this.format,
+    this.quality,
+    this.maxDimension,
+    this.sliceHeight,
+    this.includeBorders = false,
+    this.flattenAnnotations = true,
+  });
+}
+
 enum AnnotationTool {
   none,
   text,

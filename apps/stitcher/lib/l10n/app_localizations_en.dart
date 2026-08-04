@@ -824,6 +824,27 @@ class AppLocalizationsEn extends AppLocalizations {
   String get exportProblemTitle => 'Export problem';
 
   @override
+  String get exportPresetsHint => 'Presets';
+
+  @override
+  String get exportPresetSaveTitle => 'Save export preset';
+
+  @override
+  String get exportPresetNameLabel => 'Preset name';
+
+  @override
+  String get exportPresetSave => 'Save preset';
+
+  @override
+  String get exportPresetSaveTooltip => 'Save current settings as a preset';
+
+  @override
+  String get exportPresetDeleteTooltip => 'Delete the selected preset';
+
+  @override
+  String get exportPresetSaveFailed => 'The export preset could not be saved.';
+
+  @override
   String get exportShowInFolder => 'Show in folder';
 
   @override

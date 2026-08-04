@@ -57,6 +57,7 @@ void main() {
       ORDER BY name
     ''').get();
       expect(schema.map((row) => row.read<String>('name')), const [
+        'export_presets',
         'recent_projects',
         'stored_settings',
         'watched_folders',
@@ -107,7 +108,7 @@ void main() {
     await legacy.runCustom('PRAGMA user_version = 2');
     await legacy.close();
 
-    // A v3 database refuses to open the v2 file (no migration path), which is
+    // A v4 database refuses to open the v2 file (no migration path), which is
     // the signal that drives the bootstrap quarantine and rebuild.
     database = AppIndexDatabase(NativeDatabase(file));
     repository = AppIndexRepository(database);
@@ -115,6 +116,32 @@ void main() {
       repository.ensureReady(),
       throwsA(anything),
     );
+  });
+
+  test('export presets round-trip through the index', () async {
+    const preset = ExportPreset(
+      id: 'preset-web',
+      name: 'Web share',
+      format: ExportFormat.jpeg,
+      quality: 82,
+      maxDimension: 2048,
+      sliceHeight: null,
+      includeBorders: true,
+      flattenAnnotations: false,
+    );
+    await repository.saveExportPreset(preset);
+    final loaded = await repository.listExportPresets();
+
+    expect(loaded, hasLength(1));
+    expect(loaded.single.name, 'Web share');
+    expect(loaded.single.format, ExportFormat.jpeg);
+    expect(loaded.single.quality, 82);
+    expect(loaded.single.maxDimension, 2048);
+    expect(loaded.single.includeBorders, isTrue);
+    expect(loaded.single.flattenAnnotations, isFalse);
+
+    await repository.deleteExportPreset(preset.id);
+    expect(await repository.listExportPresets(), isEmpty);
   });
 
   test('asynchronous open failure can be quarantined and reopened', () async {

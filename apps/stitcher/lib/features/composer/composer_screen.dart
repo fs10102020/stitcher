@@ -704,41 +704,62 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
                                 switchInCurve: Curves.easeOutCubic,
                                 switchOutCurve: Curves.easeInCubic,
                                 child: expanded
-                                    ? Row(
+                                    ? Column(
                                         key: const ValueKey(
                                           'expanded-composer',
                                         ),
                                         children: [
-                                          SizedBox(
-                                            width: 240,
-                                            child: _SourceRail(
-                                              project: _project,
-                                              draftSources: _draftSources,
-                                              descriptor: _descriptor,
-                                              busy: _sourceOrderBusy,
-                                              onReorder: _reorderSources,
-                                            ),
+                                          // The expanded layout keeps the
+                                          // same primary actions visible as
+                                          // the compact toolbar; keyboard
+                                          // shortcuts remain as a fast path.
+                                          _ComposerToolbar(
+                                            onSeams: _openSeams,
+                                            onAnnotations: _openAnnotations,
+                                            onExport: _openExport,
+                                            onCrop: _openCrop,
                                           ),
-                                          const VerticalDivider(width: 1),
                                           Expanded(
-                                            child: _PreviewCanvas(
-                                              controller: _transformController,
-                                              engine: engine,
-                                              project: _project,
-                                              revision: _previewRevision,
-                                            ),
-                                          ),
-                                          const VerticalDivider(width: 1),
-                                          SizedBox(
-                                            width: 300,
-                                            child: _PropertiesPanel(
-                                              mode: _mode,
-                                              onModeChanged:
-                                                  _setCompositionMode,
-                                              onCrop: _openCrop,
-                                              engine: engine,
-                                              descriptor: _descriptor,
-                                              modeError: _modeError,
+                                            child: Row(
+                                              children: [
+                                                SizedBox(
+                                                  width: 240,
+                                                  child: _SourceRail(
+                                                    project: _project,
+                                                    draftSources:
+                                                        _draftSources,
+                                                    descriptor: _descriptor,
+                                                    busy: _sourceOrderBusy,
+                                                    onReorder: _reorderSources,
+                                                  ),
+                                                ),
+                                                const VerticalDivider(width: 1),
+                                                Expanded(
+                                                  child: _PreviewCanvas(
+                                                    controller:
+                                                        _transformController,
+                                                    engine: engine,
+                                                    project: _project,
+                                                    revision:
+                                                        _previewRevision,
+                                                  ),
+                                                ),
+                                                const VerticalDivider(
+                                                  width: 1,
+                                                ),
+                                                SizedBox(
+                                                  width: 300,
+                                                  child: _PropertiesPanel(
+                                                    mode: _mode,
+                                                    onModeChanged:
+                                                        _setCompositionMode,
+                                                    onCrop: _openCrop,
+                                                    engine: engine,
+                                                    descriptor: _descriptor,
+                                                    modeError: _modeError,
+                                                  ),
+                                                ),
+                                              ],
                                             ),
                                           ),
                                         ],
@@ -1675,6 +1696,7 @@ class _ComposerToolbar extends StatelessWidget {
             ),
             Expanded(
               child: _ToolbarButton(
+                key: const Key('composer-toolbar-annotate'),
                 icon: Icons.edit_outlined,
                 label: strings.composerAnnotate,
                 shortcut: strings.composerAnnotationsShortcut,

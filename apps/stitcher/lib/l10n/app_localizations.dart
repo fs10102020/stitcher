@@ -1388,6 +1388,48 @@ abstract class AppLocalizations {
   /// **'Export problem'**
   String get exportProblemTitle;
 
+  /// No description provided for @exportPresetsHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Presets'**
+  String get exportPresetsHint;
+
+  /// No description provided for @exportPresetSaveTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Save export preset'**
+  String get exportPresetSaveTitle;
+
+  /// No description provided for @exportPresetNameLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Preset name'**
+  String get exportPresetNameLabel;
+
+  /// No description provided for @exportPresetSave.
+  ///
+  /// In en, this message translates to:
+  /// **'Save preset'**
+  String get exportPresetSave;
+
+  /// No description provided for @exportPresetSaveTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Save current settings as a preset'**
+  String get exportPresetSaveTooltip;
+
+  /// No description provided for @exportPresetDeleteTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete the selected preset'**
+  String get exportPresetDeleteTooltip;
+
+  /// No description provided for @exportPresetSaveFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'The export preset could not be saved.'**
+  String get exportPresetSaveFailed;
+
   /// No description provided for @exportShowInFolder.
   ///
   /// In en, this message translates to:

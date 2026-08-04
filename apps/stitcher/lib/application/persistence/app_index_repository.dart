@@ -30,6 +30,7 @@ class AppIndexRepository {
   final Map<String, IndexedProjectSummary> _memoryProjects = {};
   final Map<String, Object?> _memorySettings = {};
   final Map<String, String> _memoryWatchedFolders = {};
+  final Map<String, ExportPreset> _memoryExportPresets = {};
   Future<void>? _readiness;
   Future<ApplicationIndexQuarantine>? _recovery;
   bool _closed = false;
@@ -280,6 +281,54 @@ class AppIndexRepository {
     });
   }
 
+  Future<List<ExportPreset>> listExportPresets() async {
+    await ensureReady();
+    final database = _database;
+    if (database == null) {
+      final presets = _memoryExportPresets.values.toList()
+        ..sort((left, right) => left.name.compareTo(right.name));
+      return List.unmodifiable(presets);
+    }
+    final query = database.select(database.exportPresets)
+      ..orderBy([(table) => OrderingTerm.asc(table.name)]);
+    final rows = await query.get();
+    return List.unmodifiable(rows.map(_mapPreset));
+  }
+
+  Future<void> saveExportPreset(ExportPreset preset) async {
+    await ensureReady();
+    final database = _database;
+    if (database == null) {
+      _memoryExportPresets[preset.id] = preset;
+      return;
+    }
+    await database.into(database.exportPresets).insertOnConflictUpdate(
+      ExportPresetsCompanion.insert(
+        id: preset.id,
+        name: preset.name,
+        format: preset.format.name,
+        quality: Value(preset.quality),
+        maxDimension: Value(preset.maxDimension),
+        sliceHeight: Value(preset.sliceHeight),
+        includeBorders: preset.includeBorders,
+        flattenAnnotations: preset.flattenAnnotations,
+        createdAtUtc: DateTime.now().toUtc(),
+      ),
+    );
+  }
+
+  Future<void> deleteExportPreset(String id) async {
+    await ensureReady();
+    final database = _database;
+    if (database == null) {
+      _memoryExportPresets.remove(id);
+      return;
+    }
+    await (database.delete(database.exportPresets)
+          ..where((table) => table.id.equals(id)))
+        .go();
+  }
+
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
@@ -290,6 +339,22 @@ class AppIndexRepository {
     }
     await _database?.close();
     _database = null;
+  }
+
+  ExportPreset _mapPreset(ExportPresetRow row) {
+    final format = ExportFormat.values
+        .where((value) => value.name == row.format)
+        .firstOrNull;
+    return ExportPreset(
+      id: row.id,
+      name: row.name,
+      format: format ?? ExportFormat.png,
+      quality: row.quality,
+      maxDimension: row.maxDimension,
+      sliceHeight: row.sliceHeight,
+      includeBorders: row.includeBorders,
+      flattenAnnotations: row.flattenAnnotations,
+    );
   }
 
   IndexedProjectSummary _mapProject(RecentProjectRow row) {
