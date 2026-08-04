@@ -12,12 +12,23 @@ import java.util.UUID
 /**
  * Uses Android's platform media decoder to normalize a bounded recording sample
  * into full-resolution PNG files. No decoded bitmap crosses the method channel.
+ * Extraction polls [cancelRequested] between frames and enforces a cumulative
+ * byte quota on the staged frames.
  */
 internal class VideoFrameExtractor(private val context: Context) {
+    @Volatile
+    var cancelRequested: Boolean = false
+        private set
+
+    fun requestCancellation() {
+        cancelRequested = true
+    }
+
     fun extract(
         reference: String,
         requestedDisplayName: String,
         requestedMaximumFrames: Int,
+        byteQuota: Long = DEFAULT_BYTE_QUOTA,
     ): Map<String, Any?> {
         if (requestedMaximumFrames < 2) {
             throw HostBridgeException(
@@ -75,20 +86,35 @@ internal class VideoFrameExtractor(private val context: Context) {
             }
 
             val encodedFrames = mutableListOf<EncodedVideoFrame>()
+            var stagedBytes = 0L
             for (timestampMillis in VideoFrameSampling.timestamps(durationMillis, maximumFrames)) {
+                if (cancelRequested) {
+                    throw HostBridgeException(
+                        code = AndroidMediaErrorCode.VIDEO_IMPORT_CANCELLED,
+                        message = "Video frame extraction was cancelled.",
+                    )
+                }
                 val bitmap =
                     retriever.getFrameAtTime(
                         timestampMillis * 1_000L,
                         MediaMetadataRetriever.OPTION_CLOSEST,
                     ) ?: continue
                 try {
-                    encodedFrames +=
+                    val frame =
                         encodeFrame(
                             bitmap,
                             stagingDirectory,
                             encodedFrames.size,
                             timestampMillis,
                         )
+                    stagedBytes += frame.stagedBytes
+                    if (stagedBytes > byteQuota) {
+                        throw HostBridgeException(
+                            code = AndroidMediaErrorCode.VIDEO_STAGING_QUOTA_EXCEEDED,
+                            message = "Decoded frames exceed the video staging quota; choose a shorter recording.",
+                        )
+                    }
+                    encodedFrames += frame
                 } finally {
                     bitmap.recycle()
                 }
@@ -213,6 +239,7 @@ internal class VideoFrameExtractor(private val context: Context) {
                 fileName = fileName,
                 width = bitmap.width,
                 height = bitmap.height,
+                stagedBytes = destination.length(),
             )
         } finally {
             temporary.delete()
@@ -232,5 +259,11 @@ internal class VideoFrameExtractor(private val context: Context) {
         val fileName: String,
         val width: Int,
         val height: Int,
+        val stagedBytes: Long,
     )
+
+    companion object {
+        /** Default byte cap for staged Android recording frames (512 MiB). */
+        const val DEFAULT_BYTE_QUOTA: Long = 512L * 1024 * 1024
+    }
 }

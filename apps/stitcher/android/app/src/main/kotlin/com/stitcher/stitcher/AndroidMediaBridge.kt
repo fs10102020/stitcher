@@ -311,6 +311,7 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
                 "acknowledgeSharedImages" -> acknowledgeSharedImages(call, result)
                 "queryRecentScreenshots" -> queryRecentScreenshots(call, result)
                 "extractVideoFrames" -> extractVideoFrames(call, result)
+                "cancelVideoFrameExtraction" -> cancelVideoFrameExtraction(call, result)
                 "saveExport" -> saveExport(call, result)
                 "selectSlicedExportTree" -> selectSlicedExportTree(result)
                 "publishSlicedExport" -> publishSlicedExport(call, result)
@@ -567,6 +568,10 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
         val reference = requiredString(args, "reference")
         val displayName = requiredString(args, "displayName")
         val requestedMaximum = (args["maximumFrames"] as? Number)?.toLong()
+        val byteQuota =
+            ((args["byteQuota"] as? Number)?.toLong()
+                ?: VideoFrameExtractor.DEFAULT_BYTE_QUOTA)
+                .coerceAtLeast(1L)
         if (requestedMaximum == null || requestedMaximum !in 2L..Int.MAX_VALUE.toLong()) {
             result.error(
                 AndroidMediaErrorCode.INVALID_ARGUMENTS,
@@ -584,8 +589,14 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
                 reference,
                 displayName,
                 requestedMaximum.toInt(),
+                byteQuota,
             )
         }
+    }
+
+    private fun cancelVideoFrameExtraction(call: MethodCall, result: MethodChannel.Result) {
+        videoFrameExtractor.requestCancellation()
+        result.success(null)
     }
 
     private fun saveExport(call: MethodCall, result: MethodChannel.Result) {

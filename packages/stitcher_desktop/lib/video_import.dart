@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -12,10 +13,56 @@ typedef DesktopVideoProcessRunner =
     Future<ProcessResult> Function(String executable, List<String> arguments);
 typedef DesktopVideoPicker = Future<String?> Function();
 
+/// A running extraction process that can be monitored and killed.
+abstract interface class DesktopRunningProcess {
+  Future<int> get exitCode;
+  Stream<String> get stderrLines;
+  void kill();
+}
+
+/// A process starter so tests can drive staged extraction without real
+/// binaries.
+typedef DesktopVideoProcessStarter =
+    Future<DesktopRunningProcess> Function(
+  String executable,
+  List<String> arguments,
+);
+
 Future<ProcessResult> runDesktopVideoProcess(
   String executable,
   List<String> arguments,
 ) => Process.run(executable, arguments);
+
+Future<DesktopRunningProcess> startDesktopVideoProcess(
+  String executable,
+  List<String> arguments,
+) async {
+  final process = await Process.start(executable, arguments);
+  return DesktopNativeRunningProcess(process);
+}
+
+class DesktopNativeRunningProcess implements DesktopRunningProcess {
+  DesktopNativeRunningProcess(this._process);
+
+  final Process _process;
+
+  @override
+  Future<int> get exitCode => _process.exitCode;
+
+  @override
+  Stream<String> get stderrLines => _process.stderr
+      .transform(utf8.decoder)
+      .transform(const LineSplitter());
+
+  @override
+  void kill() {
+    try {
+      _process.kill(ProcessSignal.sigkill);
+    } on ProcessException {
+      // The process already exited.
+    }
+  }
+}
 
 Future<String?> pickDesktopVideoFile() async {
   final result = await FilePicker.platform.pickFiles(
@@ -57,12 +104,23 @@ String? findDesktopMediaExecutable(String name) {
   return null;
 }
 
+/// A pure-Dart probe result for the video stream color transfer function.
+enum DesktopVideoTransfer { sdr, pq, hlg }
+
+class DesktopVideoProbe {
+  final int durationMs;
+  final DesktopVideoTransfer transfer;
+
+  const DesktopVideoProbe({required this.durationMs, required this.transfer});
+}
+
 class DesktopVideoImportService implements VideoImportService {
   final StitchPlatform platform;
   final String ffmpegExecutable;
   final String ffprobeExecutable;
   final DesktopVideoPicker picker;
   final DesktopVideoProcessRunner processRunner;
+  final DesktopVideoProcessStarter processStarter;
   final DesktopTemporaryDirectoryProvider temporaryRoot;
 
   const DesktopVideoImportService({
@@ -71,15 +129,27 @@ class DesktopVideoImportService implements VideoImportService {
     required this.ffprobeExecutable,
     this.picker = pickDesktopVideoFile,
     this.processRunner = runDesktopVideoProcess,
+    this.processStarter = startDesktopVideoProcess,
     this.temporaryRoot = defaultDesktopTemporaryAssetRoot,
   });
 
   @override
-  Future<VideoImportBatch?> pickVideo({int maximumFrames = 120}) async {
+  Future<VideoImportBatch?> pickVideo({
+    int maximumFrames = 120,
+    int byteQuota = defaultVideoImportByteQuota,
+    VideoImportCancellationToken? cancellationToken,
+    void Function(VideoImportProgress progress)? onProgress,
+  }) async {
     if (maximumFrames < 2 || maximumFrames > 120) {
       throw const PlatformServiceException(
         code: 'invalid_video_frame_limit',
         message: 'Video frame limits must be between 2 and 120.',
+      );
+    }
+    if (byteQuota <= 0) {
+      throw const PlatformServiceException(
+        code: 'invalid_video_byte_quota',
+        message: 'Video staging byte quotas must be positive.',
       );
     }
 
@@ -96,25 +166,52 @@ class DesktopVideoImportService implements VideoImportService {
 
     Directory? outputDirectory;
     try {
-      final durationMs = await _probeDurationMs(source.path);
-      if (durationMs <= 0) {
+      final probe = await _probe(source.path);
+      if (probe.durationMs <= 0) {
         throw const PlatformServiceException(
           code: 'video_duration_invalid',
           message: 'The selected recording has no readable duration.',
         );
       }
-      final targetFrameCount = ((durationMs / 250).ceil() + 1).clamp(
+      final targetFrameCount = ((probe.durationMs / 250).ceil() + 1).clamp(
         2,
         maximumFrames,
       );
-      final framesPerSecond = (targetFrameCount - 1) * 1000 / durationMs;
+      final framesPerSecond = (targetFrameCount - 1) * 1000 / probe.durationMs;
       final root = await temporaryRoot();
       outputDirectory = Directory(
         p.join(root.path, 'video-import', const Uuid().v4()),
       );
       await outputDirectory.create(recursive: true);
       final outputPattern = p.join(outputDirectory.path, 'frame-%06d.png');
-      final extraction = await processRunner(ffmpegExecutable, [
+
+      final colorArguments = switch (probe.transfer) {
+        // Keep SDR extraction on the existing 8-bit sRGB path.
+        DesktopVideoTransfer.sdr => <String>[
+          '-vf',
+          'fps=${framesPerSecond.toStringAsFixed(8)},format=rgb24',
+        ],
+        // HDR recordings must keep their transfer metadata so the PNG
+        // encoder embeds a cICP chunk the Rust engine tone maps to sRGB.
+        DesktopVideoTransfer.pq => <String>[
+          '-vf',
+          'fps=${framesPerSecond.toStringAsFixed(8)},format=rgb48be',
+          '-color_primaries',
+          'bt2020',
+          '-color_trc',
+          'smpte2084',
+        ],
+        DesktopVideoTransfer.hlg => <String>[
+          '-vf',
+          'fps=${framesPerSecond.toStringAsFixed(8)},format=rgb48be',
+          '-color_primaries',
+          'bt2020',
+          '-color_trc',
+          'arib-std-b67',
+        ],
+      };
+
+      final extraction = await processStarter(ffmpegExecutable, [
         '-hide_banner',
         '-loglevel',
         'error',
@@ -124,18 +221,34 @@ class DesktopVideoImportService implements VideoImportService {
         '-an',
         '-sn',
         '-dn',
-        '-vf',
-        'fps=${framesPerSecond.toStringAsFixed(8)},format=rgb24',
+        ...colorArguments,
         '-frames:v',
         '$targetFrameCount',
         '-y',
         outputPattern,
       ]);
-      if (extraction.exitCode != 0) {
+      final monitoring = _monitorStaging(
+        outputDirectory,
+        byteQuota,
+        targetFrameCount,
+        cancellationToken,
+        onProgress,
+        extraction,
+      );
+      // Wait for both at once so an early monitor error (quota, cancellation)
+      // is observed through the awaited future and never reported as an
+      // unlistened async error.
+      final completed = await Future.wait<Object?>([
+        extraction.exitCode,
+        monitoring,
+      ]);
+      final exitCode = completed.first as int;
+      if (exitCode != 0) {
+        final stderr = await extraction.stderrLines.join('\n');
         throw PlatformServiceException(
           code: 'video_decode_failed',
           message: 'FFmpeg could not decode the selected recording.',
-          cause: extraction.stderr,
+          cause: stderr.isEmpty ? null : stderr,
         );
       }
 
@@ -152,7 +265,7 @@ class DesktopVideoImportService implements VideoImportService {
         );
       }
       final recordingStart = sourceStat.modified.toUtc().subtract(
-        Duration(milliseconds: durationMs),
+        Duration(milliseconds: probe.durationMs),
       );
       final frames = <VideoFrameAsset>[];
       for (var index = 0; index < files.length; index++) {
@@ -160,7 +273,7 @@ class DesktopVideoImportService implements VideoImportService {
         final stat = await file.stat();
         final timestampMs = (index * 1000 / framesPerSecond)
             .round()
-            .clamp(0, durationMs - 1)
+            .clamp(0, probe.durationMs - 1)
             .toInt();
         frames.add(
           VideoFrameAsset(
@@ -184,7 +297,7 @@ class DesktopVideoImportService implements VideoImportService {
       return VideoImportBatch(
         displayName: p.basenameWithoutExtension(source.path),
         originalReference: source.path,
-        durationMs: durationMs,
+        durationMs: probe.durationMs,
         frames: List.unmodifiable(frames),
       );
     } on PlatformServiceException {
@@ -200,12 +313,99 @@ class DesktopVideoImportService implements VideoImportService {
     }
   }
 
-  Future<int> _probeDurationMs(String path) async {
+  /// Polls the staging directory while the extractor runs: reports progress,
+  /// enforces the byte quota, and honors cooperative cancellation by killing
+  /// the extractor. A final check runs after the process exits so a fast
+  /// extractor cannot slip past the quota.
+  Future<void> _monitorStaging(
+    Directory outputDirectory,
+    int byteQuota,
+    int totalFrames,
+    VideoImportCancellationToken? cancellationToken,
+    void Function(VideoImportProgress progress)? onProgress,
+    DesktopRunningProcess process,
+  ) async {
+    while (true) {
+      if (cancellationToken?.isCancelled ?? false) {
+        process.kill();
+        throw const PlatformServiceException(
+          code: 'video_import_cancelled',
+          message: 'Video frame extraction was cancelled.',
+        );
+      }
+      var stagedBytes = 0;
+      var extractedFrames = 0;
+      if (await outputDirectory.exists()) {
+        await for (final entry in outputDirectory.list()) {
+          if (entry is File) {
+            stagedBytes += await entry.length();
+            extractedFrames += 1;
+          }
+        }
+      }
+      if (stagedBytes > byteQuota) {
+        process.kill();
+        throw const PlatformServiceException(
+          code: 'video_staging_quota_exceeded',
+          message:
+              'Decoded frames exceed the video staging quota; choose a shorter recording.',
+        );
+      }
+      onProgress?.call(
+        VideoImportProgress(
+          extractedFrames: extractedFrames,
+          totalFrames: totalFrames,
+          stagedBytes: stagedBytes,
+        ),
+      );
+      try {
+        await process.exitCode.timeout(const Duration(milliseconds: 250));
+        break;
+      } on TimeoutException {
+        // Still extracting; poll again.
+      }
+    }
+    // Final accounting: the process exited, so nothing can stage more bytes.
+    if (cancellationToken?.isCancelled ?? false) {
+      process.kill();
+      throw const PlatformServiceException(
+        code: 'video_import_cancelled',
+        message: 'Video frame extraction was cancelled.',
+      );
+    }
+    var stagedBytes = 0;
+    var extractedFrames = 0;
+    if (await outputDirectory.exists()) {
+      await for (final entry in outputDirectory.list()) {
+        if (entry is File) {
+          stagedBytes += await entry.length();
+          extractedFrames += 1;
+        }
+      }
+    }
+    if (stagedBytes > byteQuota) {
+      process.kill();
+      throw const PlatformServiceException(
+        code: 'video_staging_quota_exceeded',
+        message:
+            'Decoded frames exceed the video staging quota; choose a shorter recording.',
+      );
+    }
+    onProgress?.call(
+      VideoImportProgress(
+        extractedFrames: extractedFrames,
+        totalFrames: totalFrames,
+        stagedBytes: stagedBytes,
+      ),
+    );
+  }
+
+  Future<DesktopVideoProbe> _probe(String path) async {
     final result = await processRunner(ffprobeExecutable, [
       '-v',
       'error',
       '-show_entries',
-      'format=duration',
+      'format=duration:stream=codec_type,color_transfer',
       '-of',
       'json',
       path,
@@ -221,8 +421,25 @@ class DesktopVideoImportService implements VideoImportService {
     final format = decoded is Map ? decoded['format'] : null;
     final durationText = format is Map ? format['duration'] as String? : null;
     final durationSeconds = double.tryParse(durationText ?? '');
-    if (durationSeconds == null || !durationSeconds.isFinite) return 0;
-    return (durationSeconds * 1000).round();
+    if (durationSeconds == null || !durationSeconds.isFinite) return const DesktopVideoProbe(durationMs: 0, transfer: DesktopVideoTransfer.sdr);
+    final streams = decoded is Map ? decoded['streams'] : null;
+    var transfer = DesktopVideoTransfer.sdr;
+    if (streams is List) {
+      for (final stream in streams) {
+        if (stream is Map && stream['codec_type'] == 'video') {
+          transfer = switch (stream['color_transfer']) {
+            'smpte2084' => DesktopVideoTransfer.pq,
+            'arib-std-b67' => DesktopVideoTransfer.hlg,
+            _ => DesktopVideoTransfer.sdr,
+          };
+          break;
+        }
+      }
+    }
+    return DesktopVideoProbe(
+      durationMs: (durationSeconds * 1000).round(),
+      transfer: transfer,
+    );
   }
 
   Future<void> _deletePartialOutput(Directory? directory) async {

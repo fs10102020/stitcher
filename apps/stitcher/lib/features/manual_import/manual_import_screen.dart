@@ -83,6 +83,13 @@ class ManualImportState {
 }
 
 class ManualImportController extends StateNotifier<ManualImportState> {
+  VideoImportCancellationToken? _videoImportToken;
+
+  /// Whether the controller is currently staging recording frames.
+  bool get isVideoStaging => _videoImportToken != null;
+
+  void cancelVideoImport() => _videoImportToken?.cancel();
+
   final ImportService? _importService;
   final VideoImportService? _videoImportService;
   final ClipboardImageImportService? _clipboardImageImportService;
@@ -265,8 +272,29 @@ class ManualImportController extends StateNotifier<ManualImportState> {
     );
     state = state.copyWith(clearError: true, clearInfo: true);
     VideoImportBatch? batch;
+    final token = VideoImportCancellationToken();
+    _videoImportToken = token;
     try {
-      batch = await importer.pickVideo();
+      batch = await importer.pickVideo(
+        cancellationToken: token,
+        onProgress: (progress) {
+          _updateOperation(
+            OperationStatus(
+              phase: OperationPhase.running,
+              progress: progress.totalFrames == 0
+                  ? null
+                  : (progress.extractedFrames / progress.totalFrames).clamp(0.0, 1.0),
+              message: 'Extracting recording frames…',
+            ),
+          );
+        },
+      );
+      if (token.isCancelled) {
+        throw const PlatformServiceException(
+          code: 'video_import_cancelled',
+          message: 'Video frame extraction was cancelled.',
+        );
+      }
       if (batch == null) {
         _operations.reset();
         state = state.copyWith(
@@ -390,6 +418,7 @@ class ManualImportController extends StateNotifier<ManualImportState> {
       );
       state = state.copyWith(errorMessage: message, clearInfo: true);
     } finally {
+      _videoImportToken = null;
       releaseRetention?.call();
     }
   }
@@ -733,9 +762,14 @@ class ManualImportScreen extends ConsumerWidget {
                               ),
                             ),
                           ),
-                          if (operation.operationId != null)
+                          if (operation.operationId != null ||
+                              controller.isVideoStaging)
                             TextButton.icon(
                               onPressed: () async {
+                                if (controller.isVideoStaging) {
+                                  controller.cancelVideoImport();
+                                  return;
+                                }
                                 try {
                                   await ref
                                       .read(

@@ -99,6 +99,7 @@ void main() {
       'reference': 'content://provider/video/42',
       'displayName': 'scroll.mp4',
       'maximumFrames': 120,
+      'byteQuota': defaultVideoImportByteQuota,
     });
     expect(batch?.displayName, 'scroll.mp4');
     expect(batch?.originalReference, root);

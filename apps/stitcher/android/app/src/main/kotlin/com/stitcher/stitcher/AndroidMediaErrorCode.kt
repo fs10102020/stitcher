@@ -31,6 +31,8 @@ internal object AndroidMediaErrorCode {
     const val INVALID_RELATIVE_PATH = "invalid_relative_path"
     const val VIDEO_DECODE_FAILED = "video_decode_failed"
     const val VIDEO_FRAME_ENCODE_FAILED = "video_frame_encode_failed"
+    const val VIDEO_IMPORT_CANCELLED = "video_import_cancelled"
+    const val VIDEO_STAGING_QUOTA_EXCEEDED = "video_staging_quota_exceeded"
     const val ANDROID_MEDIA_OPERATION_FAILED = "android_media_operation_failed"
 }
 

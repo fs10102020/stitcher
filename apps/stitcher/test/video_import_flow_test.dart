@@ -109,13 +109,17 @@ class _VideoImporter implements VideoImportService {
   const _VideoImporter(this.frames);
 
   @override
-  Future<VideoImportBatch?> pickVideo({int maximumFrames = 240}) async =>
-      VideoImportBatch(
-        displayName: 'Scrolling page',
-        originalReference: '/tmp/recording.mp4',
-        durationMs: 1250,
-        frames: frames,
-      );
+  Future<VideoImportBatch?> pickVideo({
+    int maximumFrames = 120,
+    int byteQuota = defaultVideoImportByteQuota,
+    VideoImportCancellationToken? cancellationToken,
+    void Function(VideoImportProgress progress)? onProgress,
+  }) async => VideoImportBatch(
+    displayName: 'Scrolling page',
+    originalReference: '/tmp/recording.mp4',
+    durationMs: 1250,
+    frames: frames,
+  );
 }
 
 class _RecordingTemporaryAssets implements TemporaryAssetService {

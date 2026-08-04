@@ -107,6 +107,8 @@ enum AndroidMediaErrorCode {
   androidVideoPickerFailed('android_video_picker_failed'),
   videoDecodeFailed('video_decode_failed'),
   videoFrameEncodeFailed('video_frame_encode_failed'),
+  videoImportCancelled('video_import_cancelled'),
+  videoStagingQuotaExceeded('video_staging_quota_exceeded'),
   mediaPermissionDenied('media_permission_denied'),
   androidMediaOperationFailed('android_media_operation_failed');
 
@@ -337,11 +339,22 @@ class AndroidVideoImportService implements VideoImportService {
   }) : _pickVideoFile = pickVideoFile ?? _defaultPickVideoFile;
 
   @override
-  Future<VideoImportBatch?> pickVideo({int maximumFrames = 240}) async {
+  Future<VideoImportBatch?> pickVideo({
+    int maximumFrames = 120,
+    int byteQuota = defaultVideoImportByteQuota,
+    VideoImportCancellationToken? cancellationToken,
+    void Function(VideoImportProgress progress)? onProgress,
+  }) async {
     if (maximumFrames < 2) {
       throw PlatformServiceException(
         code: AndroidMediaErrorCode.invalidArguments.wireName,
         message: 'maximumFrames must be at least two.',
+      );
+    }
+    if (byteQuota <= 0) {
+      throw PlatformServiceException(
+        code: AndroidMediaErrorCode.invalidArguments.wireName,
+        message: 'byteQuota must be positive.',
       );
     }
     final effectiveMaximum = maximumFrames > 120 ? 120 : maximumFrames;
@@ -367,12 +380,56 @@ class AndroidVideoImportService implements VideoImportService {
         message: 'The selected recording has no readable Android reference.',
       );
     }
+    if (cancellationToken?.isCancelled ?? false) {
+      throw PlatformServiceException(
+        code: AndroidMediaErrorCode.videoImportCancelled.wireName,
+        message: 'Video frame extraction was cancelled.',
+      );
+    }
 
-    final result = await _media.invoke<Object?>('extractVideoFrames', {
-      'reference': reference,
-      'displayName': selected.name,
-      'maximumFrames': effectiveMaximum,
-    });
+    final token = cancellationToken;
+    var cancelRequested = false;
+    Object? result;
+    try {
+      final extraction = _media.invoke<Object?>('extractVideoFrames', {
+        'reference': reference,
+        'displayName': selected.name,
+        'maximumFrames': effectiveMaximum,
+        'byteQuota': byteQuota,
+      });
+      // Poll the cooperative token while the host decodes; a cancellation
+      // asks the native loop to abort between frames.
+      while (token != null && !token.isCancelled) {
+        final finished = await Future.any<bool>([
+          extraction.then((_) => true),
+          Future<void>.delayed(const Duration(milliseconds: 200)).then((_) => false),
+        ]);
+        if (finished) break;
+      }
+      if (token?.isCancelled ?? false) {
+        cancelRequested = true;
+        await _media.invoke<Object?>(
+          'cancelVideoFrameExtraction',
+          const {},
+        );
+      }
+      result = await extraction;
+    } catch (error) {
+      if (cancelRequested || (token?.isCancelled ?? false)) {
+        throw PlatformServiceException(
+          code: AndroidMediaErrorCode.videoImportCancelled.wireName,
+          message: 'Video frame extraction was cancelled.',
+          cause: error,
+        );
+      }
+      rethrow;
+    }
+    if (cancelRequested || (token?.isCancelled ?? false)) {
+      throw PlatformServiceException(
+        code: AndroidMediaErrorCode.videoImportCancelled.wireName,
+        message: 'Video frame extraction was cancelled.',
+      );
+    }
     return _videoImportBatchFromResult(result, effectiveMaximum);
   }
 

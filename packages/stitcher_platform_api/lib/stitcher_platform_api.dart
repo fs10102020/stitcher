@@ -119,11 +119,46 @@ abstract interface class ImportService {
   Future<List<PlatformAsset>> receiveSharedImages();
 }
 
+/// Cooperative cancellation for a staging operation. Implementations poll the
+/// flag between units of work; cancellation is prompt but not preemptive.
+class VideoImportCancellationToken {
+  bool _cancelled = false;
+
+  bool get isCancelled => _cancelled;
+
+  void cancel() => _cancelled = true;
+}
+
+/// Progress of a video staging operation. [extractedFrames] counts frames
+/// already written to the staging directory and [stagedBytes] their total
+/// size; [totalFrames] is the extraction plan.
+class VideoImportProgress {
+  final int extractedFrames;
+  final int totalFrames;
+  final int stagedBytes;
+
+  const VideoImportProgress({
+    required this.extractedFrames,
+    required this.totalFrames,
+    required this.stagedBytes,
+  });
+}
+
+/// Default byte cap for staged recording frames (512 MiB).
+const int defaultVideoImportByteQuota = 512 * 1024 * 1024;
+
 /// Selects a recording and decodes an adaptively sampled, bounded set of SDR
 /// frames into app-managed temporary PNG/JPEG files. Keyframe decisions remain
-/// a Rust responsibility.
+/// a Rust responsibility. Staging obeys [byteQuota], polls
+/// [cancellationToken], and reports [onProgress] whenever a unit of staging
+/// completes.
 abstract interface class VideoImportService {
-  Future<VideoImportBatch?> pickVideo({int maximumFrames = 240});
+  Future<VideoImportBatch?> pickVideo({
+    int maximumFrames = 120,
+    int byteQuota = defaultVideoImportByteQuota,
+    VideoImportCancellationToken? cancellationToken,
+    void Function(VideoImportProgress progress)? onProgress,
+  });
 }
 
 abstract interface class ExportDestinationService {
