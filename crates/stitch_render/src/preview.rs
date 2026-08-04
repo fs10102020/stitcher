@@ -244,9 +244,14 @@ fn decode_png_preview_streaming(
     let file = File::open(path)
         .map_err(|error| format!("open PNG preview source {}: {error}", path.display()))?;
     let mut decoder = png::Decoder::new(BufReader::new(file));
-    decoder.set_transformations(
-        png::Transformations::ALPHA | png::Transformations::STRIP_16 | png::Transformations::EXPAND,
-    );
+    let color_source =
+        stitch_formats::color_source_for_path(path).unwrap_or(stitch_formats::ColorSource::Srgb);
+    let hdr = matches!(color_source, stitch_formats::ColorSource::Hdr(_));
+    let mut transformations = png::Transformations::ALPHA | png::Transformations::EXPAND;
+    if !hdr {
+        transformations |= png::Transformations::STRIP_16;
+    }
+    decoder.set_transformations(transformations);
     let mut reader = decoder
         .read_info()
         .map_err(|error| format!("decode PNG preview header {}: {error}", path.display()))?;
@@ -258,12 +263,20 @@ fn decode_png_preview_streaming(
         ));
     }
     let (color_type, bit_depth) = reader.output_color_type();
-    if bit_depth != png::BitDepth::Eight {
+    let sixteen_bit = bit_depth == png::BitDepth::Sixteen;
+    if !sixteen_bit && bit_depth != png::BitDepth::Eight {
         return Err(format!(
-            "PNG preview source {} did not normalize to 8-bit color",
+            "PNG preview source {} is not 8/16-bit color",
             path.display()
         ));
     }
+    if hdr && !sixteen_bit {
+        return Err(format!(
+            "PNG preview source {} declares an HDR transfer but is not 16-bit",
+            path.display()
+        ));
+    }
+    let normalizer = color_source.build();
 
     let mut output = RgbaImage::new(scaled_width, scaled_height);
     let mut next_destination_y = 0u32;
@@ -272,6 +285,18 @@ fn decode_png_preview_streaming(
             .next_row()
             .map_err(|error| format!("decode PNG preview row {}: {error}", path.display()))?
             .ok_or_else(|| format!("PNG preview source {} ended early", path.display()))?;
+        let row_pixels: Vec<u8>;
+        let (row_samples, row_color_type) = if hdr {
+            row_pixels = crate::tiled_canvas::tone_mapped_row16(
+                row.data(),
+                color_type,
+                source.width,
+                &normalizer,
+            )?;
+            (row_pixels.as_slice(), png::ColorType::Rgba)
+        } else {
+            (row.data(), color_type)
+        };
         while next_destination_y < scaled_height
             && ((u64::from(next_destination_y) * u64::from(source.height))
                 / u64::from(scaled_height)) as u32
@@ -280,11 +305,11 @@ fn decode_png_preview_streaming(
             for destination_x in 0..scaled_width {
                 let source_x = ((u64::from(destination_x) * u64::from(source.width))
                     / u64::from(scaled_width)) as usize;
-                output.put_pixel(
-                    destination_x,
-                    next_destination_y,
-                    png_row_pixel(row.data(), color_type, source_x)?,
-                );
+                let mut pixel = png_row_pixel(row_samples, row_color_type, source_x)?;
+                if !hdr {
+                    normalizer.apply_rgba8(&mut pixel.0);
+                }
+                output.put_pixel(destination_x, next_destination_y, pixel);
             }
             next_destination_y += 1;
         }

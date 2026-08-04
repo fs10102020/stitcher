@@ -2306,6 +2306,18 @@ abstract class AppLocalizations {
   /// **'Font size: {size} px'**
   String annotationFontSizeLabel(int size);
 
+  /// No description provided for @annotationBlurRadiusLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Blur radius: {radius} px'**
+  String annotationBlurRadiusLabel(int radius);
+
+  /// No description provided for @annotationBlockSizeLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Block size: {size} px'**
+  String annotationBlockSizeLabel(int size);
+
   /// No description provided for @annotationNoOverlayImage.
   ///
   /// In en, this message translates to:

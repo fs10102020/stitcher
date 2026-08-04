@@ -1361,6 +1361,16 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String annotationBlurRadiusLabel(int radius) {
+    return 'Blur radius: $radius px';
+  }
+
+  @override
+  String annotationBlockSizeLabel(int size) {
+    return 'Block size: $size px';
+  }
+
+  @override
   String get annotationNoOverlayImage => 'No overlay image selected.';
 
   @override

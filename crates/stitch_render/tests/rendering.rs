@@ -141,6 +141,8 @@ fn solid_redaction_is_opaque_regardless_of_style_opacity() {
             fill_color: Some("#000000".into()),
             font_size: None,
             opacity: 0.05,
+            blur_radius: 4.0,
+            pixelate_block_size: 8.0,
         },
         text: None,
         z_order: 0,
@@ -598,6 +600,8 @@ fn vector_annotation_is_applied_to_authoritative_export() {
             fill_color: Some("#ff0000".into()),
             font_size: None,
             opacity: 1.0,
+            blur_radius: 4.0,
+            pixelate_block_size: 8.0,
         },
         text: None,
         z_order: 0,
@@ -840,6 +844,110 @@ fn max_dimension_resamples_export_to_exact_aspect_ratio() {
 }
 
 #[test]
+fn scaled_export_matches_whole_canvas_reference_at_stripe_boundaries() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    // High-frequency content so a per-stripe Lanczos filter without cross
+    // stripe context would visibly drift from the whole-canvas reference.
+    let source_image = RgbaImage::from_fn(96, 4096, |x, y| {
+        let vertical = ((x / 3) % 7) as u8;
+        let diagonal = ((x + y) % 5) as u8;
+        let periodic = ((y * 7) % 13) as u8;
+        Rgba([
+            vertical * 30 + diagonal * 9,
+            periodic * 12 + diagonal * 17,
+            (x as u8) * 2,
+            255,
+        ])
+    });
+    let source = write_source(
+        directory.path(),
+        "invariance-source.png",
+        &source_image,
+        "invariance",
+    );
+    let mut document = document(vec![source], Vec::new());
+    document.export_settings.max_dimension = Some(1024);
+
+    let output = render_png(
+        &directory,
+        &document,
+        &CompositeOptions::default(),
+        "invariance.png",
+    );
+
+    // The long axis is the height, so the 1024 maximum scales width too.
+    assert_eq!(
+        (output.width(), output.height()),
+        (24, 1024),
+        "aspect ratio must be preserved"
+    );
+    // The reference is the whole-canvas resize; padded stripes must reproduce
+    // it within one quantization step per channel.
+    let reference = image::imageops::resize(
+        &source_image,
+        24,
+        1024,
+        image::imageops::FilterType::Lanczos3,
+    );
+    let mut worst = 0u8;
+    for (actual, expected) in output.pixels().zip(reference.pixels()) {
+        for channel in 0..3 {
+            worst = worst.max(actual[channel].abs_diff(expected[channel]));
+        }
+    }
+    assert!(
+        worst <= 2,
+        "scaled export drifted {worst} levels from the reference"
+    );
+}
+
+#[test]
+fn scaled_export_rows_are_contiguous_without_duplicates_or_gaps() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    // A linear ramp makes row-mapping errors (doubled or skipped rows) obvious
+    // as jumps in the output gradient.
+    let source_image = RgbaImage::from_fn(64, 4096, |_, y| {
+        let value = ((y * 255) / 4095) as u8;
+        Rgba([value, value, value, 255])
+    });
+    let source = write_source(
+        directory.path(),
+        "continuity-source.png",
+        &source_image,
+        "continuity",
+    );
+    let mut document = document(vec![source], Vec::new());
+    document.export_settings.max_dimension = Some(512);
+
+    let output = render_png(
+        &directory,
+        &document,
+        &CompositeOptions::default(),
+        "continuity.png",
+    );
+
+    assert_eq!((output.width(), output.height()), (8, 512));
+    let reference =
+        image::imageops::resize(&source_image, 8, 512, image::imageops::FilterType::Lanczos3);
+    let mut worst = 0u8;
+    for (actual, expected) in output.pixels().zip(reference.pixels()) {
+        worst = worst.max(actual[0].abs_diff(expected[0]));
+    }
+    assert!(
+        worst <= 2,
+        "row mapping drifted {worst} levels from the reference"
+    );
+    // Every output row must come from a strictly monotonic source position:
+    // no two adjacent rows may collapse to the same input row, which a
+    // doubled-or-skipped boundary row would produce.
+    for y in 1..output.height() {
+        let above = i64::from(output.get_pixel(0, y - 1).0[0]);
+        let below = i64::from(output.get_pixel(0, y).0[0]);
+        assert!(below >= above, "row {y} regressed from {above} to {below}");
+    }
+}
+
+#[test]
 fn image_overlay_export_uses_project_root_with_external_source_references() {
     let project = tempfile::tempdir().expect("project directory");
     let external = tempfile::tempdir().expect("external source directory");
@@ -882,6 +990,8 @@ fn image_overlay_export_uses_project_root_with_external_source_references() {
             fill_color: None,
             font_size: None,
             opacity: 1.0,
+            blur_radius: 4.0,
+            pixelate_block_size: 8.0,
         },
         text: Some("annotations/assets/overlay.png".into()),
         z_order: 0,

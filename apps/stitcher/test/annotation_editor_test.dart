@@ -239,6 +239,52 @@ void main() {
     expect(temporaryAssets.released, [sourcePath]);
   });
 
+  testWidgets('blur and pixelate expose style-driven radius and block size', (
+    tester,
+  ) async {
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.binding.setSurfaceSize(const Size(1280, 900));
+    final gateway = _AnnotationGateway();
+    await _pumpEditor(tester, project: project, gateway: gateway);
+
+    await tester.tap(find.byTooltip('Blur'));
+    await tester.pump();
+    expect(find.byKey(const Key('annotation-blur-radius')), findsOneWidget);
+    expect(find.byKey(const Key('annotation-block-size')), findsNothing);
+    final blur = tester.widget<Slider>(
+      find.byKey(const Key('annotation-blur-radius')),
+    );
+    blur.onChanged!(12);
+    await tester.pump();
+    await _drawAnnotation(tester, const Offset(80, 80), const Offset(180, 120));
+    await _save(tester);
+
+    final saved = jsonDecode(gateway.savedJson!) as List<dynamic>;
+    expect(saved.single['annotationType'], 'blurRegion');
+    expect(saved.single['style']['blurRadius'], 12);
+    expect(saved.single['style']['pixelateBlockSize'], isNull);
+
+    await tester.tap(find.byTooltip('Pixelate'));
+    await tester.pump();
+    final block = tester.widget<Slider>(
+      find.byKey(const Key('annotation-block-size')),
+    );
+    block.onChanged!(24);
+    await tester.pump();
+    await _drawAnnotation(tester, const Offset(100, 160), const Offset(200, 220));
+    await _save(tester);
+
+    final updated = jsonDecode(gateway.savedJson!) as List<dynamic>;
+    final pixelate = updated.firstWhere(
+      (entry) => entry['annotationType'] == 'pixelateRegion',
+    );
+    expect(pixelate['style']['pixelateBlockSize'], 24);
+    final blurEntry = updated.firstWhere(
+      (entry) => entry['annotationType'] == 'blurRegion',
+    );
+    expect(blurEntry['style']['blurRadius'], 12);
+  });
+
   testWidgets('canvas is editable before the preview file is ready', (
     tester,
   ) async {

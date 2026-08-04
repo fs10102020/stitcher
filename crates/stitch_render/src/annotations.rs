@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use ab_glyph::{point, Font, FontArc, Glyph, GlyphId, PxScale, ScaleFont};
+use ab_glyph::{point, Font, FontRef, Glyph, GlyphId, PxScale, ScaleFont};
 use image::{Rgba, RgbaImage};
 use stitch_core::{Annotation, AnnotationType};
 use tiny_skia::{
@@ -11,7 +11,9 @@ use tiny_skia::{
 };
 
 const NOTO_SANS: &[u8] = include_bytes!("../../../assets/fonts/NotoSans-Regular.ttf");
-static BUNDLED_FONT: OnceLock<Result<FontArc, String>> = OnceLock::new();
+const NOTO_SANS_CJK: &[u8] = include_bytes!("../../../assets/fonts/NotoSansCJK-Regular.ttc");
+/// Proportional CJK faces in the collection: JP, KR, SC, TC, HK.
+const NOTO_SANS_CJK_FACES: [usize; 5] = [0, 2, 3, 1, 4];
 
 #[derive(Debug, Default)]
 pub struct AnnotationAssetCache {
@@ -171,9 +173,21 @@ pub fn render_annotations_with_assets(
                             None,
                         );
                     }
-                    AnnotationType::BlurRegion => apply_box_blur(&mut pixmap, rect, 4),
+                    AnnotationType::BlurRegion => apply_box_blur(
+                        &mut pixmap,
+                        rect,
+                        (annotation.style.blur_radius.max(0.0) * scale)
+                            .round()
+                            .max(1.0) as u32,
+                    ),
                     AnnotationType::PixelateRegion => {
-                        apply_pixelate(&mut pixmap, rect, (8.0 * scale).round().max(1.0) as u32);
+                        apply_pixelate(
+                            &mut pixmap,
+                            rect,
+                            (annotation.style.pixelate_block_size.max(0.0) * scale)
+                                .round()
+                                .max(1.0) as u32,
+                        );
                     }
                     _ => unreachable!(),
                 }
@@ -205,14 +219,46 @@ fn copy_pixmap_to_image(pixmap: &Pixmap, image: &mut RgbaImage) {
     }
 }
 
-fn bundled_font() -> Result<&'static FontArc, String> {
-    BUNDLED_FONT
-        .get_or_init(|| {
-            FontArc::try_from_slice(NOTO_SANS)
-                .map_err(|error| format!("load bundled Noto Sans font: {error}"))
-        })
-        .as_ref()
-        .map_err(Clone::clone)
+/// One face in the fallback chain: the rasterizer (with its charmap for
+/// coverage checks) and the shaper.
+struct FaceEntry {
+    font: FontRef<'static>,
+    face: rustybuzz::Face<'static>,
+}
+
+impl FaceEntry {
+    fn load(data: &'static [u8], index: usize, label: &str) -> Result<FaceEntry, String> {
+        let font = FontRef::try_from_slice_and_index(data, index as u32)
+            .map_err(|error| format!("load {label}: {error}"))?;
+        let face = rustybuzz::Face::from_slice(data, index as u32)
+            .ok_or_else(|| format!("shape {label}"))?;
+        Ok(FaceEntry { font, face })
+    }
+
+    /// Whether the face has a real glyph for the character.
+    fn covers(&self, ch: char) -> bool {
+        self.font.glyph_id(ch).0 != 0
+    }
+}
+
+fn font_chain() -> Result<&'static [FaceEntry], String> {
+    static CHAIN: OnceLock<Result<Vec<FaceEntry>, String>> = OnceLock::new();
+    let chain = CHAIN.get_or_init(|| {
+        let mut chain = Vec::with_capacity(6);
+        chain.push(FaceEntry::load(NOTO_SANS, 0, "bundled Noto Sans font")?);
+        for (position, index) in NOTO_SANS_CJK_FACES.iter().enumerate() {
+            chain.push(FaceEntry::load(
+                NOTO_SANS_CJK,
+                *index,
+                &format!("bundled Noto Sans CJK face {}", position + 1),
+            )?);
+        }
+        Ok(chain)
+    });
+    match chain {
+        Ok(chain) => Ok(chain),
+        Err(error) => Err(error.clone()),
+    }
 }
 
 fn render_text(pixmap: &mut Pixmap, annotation: &Annotation, scale: f64) -> Result<(), String> {
@@ -237,12 +283,11 @@ fn draw_shaped_text(
     annotation: &Annotation,
     scale: f64,
     text: &str,
-    origin: (f32, f32),
+    mut origin: (f32, f32),
     clip: Rect,
 ) -> Result<(), String> {
-    let font = bundled_font()?;
-    let face = rustybuzz::Face::from_slice(NOTO_SANS, 0)
-        .ok_or_else(|| "shape bundled Noto Sans font".to_string())?;
+    let chain = font_chain()?;
+    let primary = &chain[0];
     let font_size = annotation
         .style
         .font_size
@@ -250,10 +295,9 @@ fn draw_shaped_text(
         .unwrap_or(18.0)
         * scale;
     let font_size = font_size.clamp(1.0, 4096.0) as f32;
-    let scaled_font = font.as_scaled(PxScale::from(font_size));
+    let scaled_font = primary.font.as_scaled(PxScale::from(font_size));
     let ascent = scaled_font.ascent();
     let line_height = (scaled_font.height() * 1.2).max(font_size);
-    let units_to_pixels = font_size / face.units_per_em() as f32;
     let color = parse_color(&annotation.style.color).unwrap_or([0, 0, 0, 255]);
     let alpha = opacity(annotation, f64::from(color[3]) / 255.0);
 
@@ -262,51 +306,103 @@ fn draw_shaped_text(
         if baseline - ascent >= clip.bottom() {
             break;
         }
-        let mut buffer = rustybuzz::UnicodeBuffer::new();
-        buffer.push_str(line);
-        buffer.guess_segment_properties();
-        let glyphs = rustybuzz::shape(&face, &[], buffer);
-        let mut cursor_x = origin.0;
-        let mut cursor_y = baseline;
-        for (info, position) in glyphs.glyph_infos().iter().zip(glyphs.glyph_positions()) {
-            let glyph_x = cursor_x + position.x_offset as f32 * units_to_pixels;
-            let glyph_y = cursor_y - position.y_offset as f32 * units_to_pixels;
-            let glyph = Glyph {
-                id: GlyphId(info.glyph_id as u16),
-                scale: PxScale::from(font_size),
-                position: point(glyph_x, glyph_y),
+        let characters: Vec<char> = line.chars().collect();
+        let mut run_start = 0usize;
+        while run_start < characters.len() {
+            // Pick the first face in the chain that covers the run's first
+            // character, then extend the run while it keeps covering.
+            let Some(face_index) = chain
+                .iter()
+                .position(|face| face.covers(characters[run_start]))
+            else {
+                run_start += 1;
+                continue;
             };
-            if let Some(outlined) = font.outline_glyph(glyph) {
-                let bounds = outlined.px_bounds();
-                outlined.draw(|glyph_x, glyph_y, coverage| {
-                    let source_x = bounds.min.x.floor() as i32 + glyph_x as i32;
-                    let source_y = bounds.min.y.floor() as i32 + glyph_y as i32;
-                    if source_x < clip.left().floor() as i32
-                        || source_y < clip.top().floor() as i32
-                        || source_x >= clip.right().ceil() as i32
-                        || source_y >= clip.bottom().ceil() as i32
-                    {
-                        return;
-                    }
-                    let (target_x, target_y) =
-                        rotate_annotation_pixel(annotation, scale, source_x, source_y);
-                    let coverage_alpha = (f32::from(alpha) * coverage).round() as u8;
-                    blend_pixmap_pixel(
-                        pixmap,
-                        target_x,
-                        target_y,
-                        Rgba([color[0], color[1], color[2], coverage_alpha]),
-                    );
-                });
+            let entry = &chain[face_index];
+            let mut run_end = run_start + 1;
+            while run_end < characters.len() && entry.covers(characters[run_end]) {
+                run_end += 1;
             }
-            cursor_x += position.x_advance as f32 * units_to_pixels;
-            cursor_y -= position.y_advance as f32 * units_to_pixels;
-            if cursor_x >= clip.right() && position.x_advance >= 0 {
-                break;
-            }
+            draw_shaped_run(
+                pixmap,
+                entry,
+                &characters[run_start..run_end],
+                font_size,
+                clip,
+                annotation,
+                scale,
+                baseline,
+                &mut origin.0,
+                alpha,
+                color,
+            );
+            run_start = run_end;
         }
     }
     Ok(())
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shaped runs carry font geometry, style, and paint state explicitly"
+)]
+fn draw_shaped_run(
+    pixmap: &mut Pixmap,
+    entry: &FaceEntry,
+    run: &[char],
+    font_size: f32,
+    clip: Rect,
+    annotation: &Annotation,
+    scale: f64,
+    baseline: f32,
+    cursor_x: &mut f32,
+    alpha: u8,
+    color: [u8; 4],
+) {
+    let text: String = run.iter().collect();
+    let mut buffer = rustybuzz::UnicodeBuffer::new();
+    buffer.push_str(&text);
+    buffer.guess_segment_properties();
+    let glyphs = rustybuzz::shape(&entry.face, &[], buffer);
+    let units_to_pixels = font_size / entry.face.units_per_em() as f32;
+    let mut cursor_y = baseline;
+    for (info, position) in glyphs.glyph_infos().iter().zip(glyphs.glyph_positions()) {
+        let glyph_x = *cursor_x + position.x_offset as f32 * units_to_pixels;
+        let glyph_y = cursor_y - position.y_offset as f32 * units_to_pixels;
+        let glyph = Glyph {
+            id: GlyphId(info.glyph_id as u16),
+            scale: PxScale::from(font_size),
+            position: point(glyph_x, glyph_y),
+        };
+        if let Some(outlined) = entry.font.outline_glyph(glyph) {
+            let bounds = outlined.px_bounds();
+            outlined.draw(|glyph_x, glyph_y, coverage| {
+                let source_x = bounds.min.x.floor() as i32 + glyph_x as i32;
+                let source_y = bounds.min.y.floor() as i32 + glyph_y as i32;
+                if source_x < clip.left().floor() as i32
+                    || source_y < clip.top().floor() as i32
+                    || source_x >= clip.right().ceil() as i32
+                    || source_y >= clip.bottom().ceil() as i32
+                {
+                    return;
+                }
+                let (target_x, target_y) =
+                    rotate_annotation_pixel(annotation, scale, source_x, source_y);
+                let coverage_alpha = (f32::from(alpha) * coverage).round() as u8;
+                blend_pixmap_pixel(
+                    pixmap,
+                    target_x,
+                    target_y,
+                    Rgba([color[0], color[1], color[2], coverage_alpha]),
+                );
+            });
+        }
+        *cursor_x += position.x_advance as f32 * units_to_pixels;
+        cursor_y -= position.y_advance as f32 * units_to_pixels;
+        if *cursor_x >= clip.right() && position.x_advance >= 0 {
+            break;
+        }
+    }
 }
 
 fn rotate_annotation_pixel(annotation: &Annotation, scale: f64, x: i32, y: i32) -> (i32, i32) {
@@ -337,13 +433,17 @@ fn blend_pixmap_pixel(pixmap: &mut Pixmap, x: i32, y: i32, source: Rgba<u8>) {
     if output_alpha == 0 {
         return;
     }
+    let out_alpha = f64::from(output_alpha) / 255.0;
+    let source_alpha = f64::from(source_alpha) / 255.0;
+    let destination_alpha = f64::from(destination_alpha) / 255.0;
     let destination_channels = [destination.red(), destination.green(), destination.blue()];
     let mut output = [0u8; 4];
     for channel in 0..3 {
-        let premultiplied = u32::from(source[channel]) * source_alpha
-            + (u32::from(destination_channels[channel]) * destination_alpha * inverse_source + 127)
-                / 255;
-        output[channel] = ((premultiplied + output_alpha / 2) / output_alpha) as u8;
+        let source_linear = stitch_core::color::srgb_to_linear(source[channel]);
+        let destination_linear = stitch_core::color::srgb_to_linear(destination_channels[channel]);
+        let premultiplied = source_linear * source_alpha
+            + destination_linear * destination_alpha * (1.0 - source_alpha);
+        output[channel] = stitch_core::color::linear_to_srgb(premultiplied / out_alpha);
     }
     output[3] = output_alpha as u8;
     pixmap.pixels_mut()[index] =
@@ -628,10 +728,23 @@ fn clipped_bounds(rect: Rect, width: u32, height: u32) -> (u32, u32, u32, u32) {
     (left, top, right, bottom)
 }
 
+/// Blurs the region plus a halo of `radius` document pixels around it. The
+/// kernel samples the original pixels (clamped only by the pixmap bounds), so
+/// content outside the region contributes to pixels inside it and the blur
+/// visibly extends beyond the region edge.
 fn apply_box_blur(pixmap: &mut Pixmap, rect: Rect, radius: u32) {
     let width = pixmap.width();
     let height = pixmap.height();
-    let (left, top, right, bottom) = clipped_bounds(rect, width, height);
+    let radius = radius.max(1);
+    let Some(halo_rect) = Rect::from_xywh(
+        rect.left() - radius as f32,
+        rect.top() - radius as f32,
+        rect.width() + 2.0 * radius as f32,
+        rect.height() + 2.0 * radius as f32,
+    ) else {
+        return;
+    };
+    let (left, top, right, bottom) = clipped_bounds(halo_rect, width, height);
     if left >= right || top >= bottom {
         return;
     }
@@ -647,10 +760,10 @@ fn apply_box_blur(pixmap: &mut Pixmap, rect: Rect, radius: u32) {
 
     for y in top..bottom {
         for x in left..right {
-            let sample_left = x.saturating_sub(radius).max(left);
-            let sample_top = y.saturating_sub(radius).max(top);
-            let sample_right = x.saturating_add(radius).min(right - 1);
-            let sample_bottom = y.saturating_add(radius).min(bottom - 1);
+            let sample_left = x.saturating_sub(radius);
+            let sample_top = y.saturating_sub(radius);
+            let sample_right = x.saturating_add(radius).min(width - 1);
+            let sample_bottom = y.saturating_add(radius).min(height - 1);
             let mut totals = [0u64; 4];
             let mut count = 0u64;
             for sample_y in sample_top..=sample_bottom {
@@ -670,15 +783,27 @@ fn apply_box_blur(pixmap: &mut Pixmap, rect: Rect, radius: u32) {
     }
 }
 
+/// Pixelates the region plus a halo of one block around it: blocks that
+/// straddle the region edge are averaged over the pixels they overlap in the
+/// expanded footprint, so the effect bleeds out to the block grid.
 fn apply_pixelate(pixmap: &mut Pixmap, rect: Rect, block_size: u32) {
     let width = pixmap.width();
     let height = pixmap.height();
-    let (left, top, right, bottom) = clipped_bounds(rect, width, height);
+    let block_size = block_size.max(1);
+    let Some(halo_rect) = Rect::from_xywh(
+        rect.left() - block_size as f32,
+        rect.top() - block_size as f32,
+        rect.width() + 2.0 * block_size as f32,
+        rect.height() + 2.0 * block_size as f32,
+    ) else {
+        return;
+    };
+    let (left, top, right, bottom) = clipped_bounds(halo_rect, width, height);
     if left >= right || top >= bottom {
         return;
     }
 
-    let block_size = block_size.max(1) as usize;
+    let block_size = block_size as usize;
     for block_y in (top..bottom).step_by(block_size) {
         for block_x in (left..right).step_by(block_size) {
             let block_right = block_x.saturating_add(block_size as u32).min(right);
@@ -738,6 +863,8 @@ mod tests {
                 fill_color: None,
                 font_size: None,
                 opacity: 1.0,
+                blur_radius: 4.0,
+                pixelate_block_size: 8.0,
             },
             text: None,
             z_order: 0,
@@ -843,6 +970,154 @@ mod tests {
 
         assert_eq!(image.get_pixel(3, 3).0, [20, 210, 30, 255]);
         assert_eq!(cache.images.len(), 1);
+    }
+
+    #[test]
+    fn blur_halo_reaches_pixels_outside_the_region() {
+        let mut image = RgbaImage::from_pixel(20, 20, Rgba([0, 0, 0, 255]));
+        for y in 8..=9 {
+            for x in 8..=9 {
+                image.put_pixel(x, y, Rgba([255, 255, 255, 255]));
+            }
+        }
+        let mut entry = annotation(AnnotationType::BlurRegion);
+        entry.geometry.x = 6.0;
+        entry.geometry.y = 6.0;
+        entry.geometry.width = 4.0;
+        entry.geometry.height = 4.0;
+        entry.style.blur_radius = 4.0;
+
+        render_annotations(&mut image, &[entry], 1.0);
+
+        let halo_pixel = image.get_pixel(7, 5).0[0];
+        let control_pixel = image.get_pixel(1, 1).0[0];
+        assert!(
+            halo_pixel > control_pixel,
+            "halo pixel {halo_pixel} must exceed control {control_pixel}"
+        );
+        assert_eq!(control_pixel, 0, "pixel far outside must stay untouched");
+    }
+
+    #[test]
+    fn blur_radius_is_style_driven_not_hardcoded() {
+        let mut small_radius = RgbaImage::from_pixel(20, 20, Rgba([0, 0, 0, 255]));
+        for y in 8..=9 {
+            for x in 8..=9 {
+                small_radius.put_pixel(x, y, Rgba([255, 255, 255, 255]));
+            }
+        }
+        let mut entry = annotation(AnnotationType::BlurRegion);
+        entry.geometry.x = 6.0;
+        entry.geometry.y = 6.0;
+        entry.geometry.width = 4.0;
+        entry.geometry.height = 4.0;
+        entry.style.blur_radius = 1.0;
+
+        render_annotations(&mut small_radius, &[entry.clone()], 1.0);
+
+        assert_eq!(
+            small_radius.get_pixel(7, 5).0[0],
+            0,
+            "a radius-1 blur must not reach a pixel two rows above the region"
+        );
+
+        entry.style.blur_radius = 4.0;
+        render_annotations(&mut small_radius, &[entry], 1.0);
+        assert!(small_radius.get_pixel(7, 5).0[0] > 0);
+    }
+
+    #[test]
+    fn pixelate_halo_extends_to_the_block_grid() {
+        let mut image = RgbaImage::from_pixel(20, 20, Rgba([0, 0, 0, 255]));
+        for y in 8..=13 {
+            for x in 8..=13 {
+                image.put_pixel(x, y, Rgba([255, 255, 255, 255]));
+            }
+        }
+        let mut entry = annotation(AnnotationType::PixelateRegion);
+        entry.geometry.x = 6.0;
+        entry.geometry.y = 6.0;
+        entry.geometry.width = 4.0;
+        entry.geometry.height = 4.0;
+        entry.style.pixelate_block_size = 2.0;
+
+        render_annotations(&mut image, &[entry], 1.0);
+
+        assert_eq!(
+            image.get_pixel(11, 9).0,
+            [255, 255, 255, 255],
+            "a block straddling the region edge must be written outside the region"
+        );
+    }
+
+    #[test]
+    fn font_chain_covers_latin_and_cjk() {
+        let chain = font_chain().expect("font chain loads");
+        assert!(chain.len() >= 6, "primary plus five CJK faces");
+        assert!(chain[0].covers('A'), "primary face must cover Latin");
+        assert!(!chain[0].covers('你'), "Noto Sans must not cover CJK");
+        let cjk = chain[1..]
+            .iter()
+            .position(|face| face.covers('你'))
+            .expect("a CJK face must cover the character");
+        assert!(chain[1..][cjk].covers('好'));
+        assert!(chain[1..][cjk].covers('世'));
+        assert!(chain[1..][cjk].covers('界'));
+    }
+
+    #[test]
+    fn cjk_text_renders_real_glyph_ink_instead_of_notdef_boxes() {
+        let mut image = RgbaImage::from_pixel(160, 64, Rgba([255, 255, 255, 255]));
+        let mut entry = annotation(AnnotationType::Text);
+        entry.geometry.x = 8.0;
+        entry.geometry.y = 8.0;
+        entry.geometry.width = 144.0;
+        entry.geometry.height = 48.0;
+        entry.style.font_size = Some(26.0);
+        entry.text = Some("你好".into());
+
+        render_annotations(&mut image, &[entry], 1.0);
+
+        let ink = image
+            .pixels()
+            .filter(|pixel| pixel[0] < 250 || pixel[1] < 250 || pixel[2] < 250)
+            .count();
+        assert!(
+            ink > 200,
+            "two CJK glyphs must paint substantial ink, got {ink} pixels"
+        );
+    }
+
+    #[test]
+    fn mixed_latin_and_cjk_run_paints_both_scripts() {
+        let mut image = RgbaImage::from_pixel(200, 64, Rgba([255, 255, 255, 255]));
+        let mut entry = annotation(AnnotationType::Text);
+        entry.geometry.x = 8.0;
+        entry.geometry.y = 8.0;
+        entry.geometry.width = 184.0;
+        entry.geometry.height = 48.0;
+        entry.style.font_size = Some(24.0);
+        entry.text = Some("Hi 你好".into());
+
+        render_annotations(&mut image, &[entry], 1.0);
+
+        let ink = image
+            .pixels()
+            .filter(|pixel| pixel[0] < 250 || pixel[1] < 250 || pixel[2] < 250)
+            .count();
+        assert!(ink > 250, "mixed scripts must paint both, got {ink} pixels");
+        // Ink must exist beyond the Latin run (the CJK run).
+        let right_ink = image
+            .pixels()
+            .enumerate()
+            .filter(|(index, pixel)| {
+                *index % 200 >= 60 && (pixel[0] < 250 || pixel[1] < 250 || pixel[2] < 250)
+            })
+            .count();
+        assert!(
+            right_ink > 80,
+            "CJK run must paint on the right, got {right_ink}"
+        );
     }
 
     #[test]

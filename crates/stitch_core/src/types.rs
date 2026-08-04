@@ -5,7 +5,7 @@ use uuid::Uuid;
 /// Portable project-document schema version. This is independent from the
 /// engine/package release version and is persisted in `ProjectDocument.version`.
 /// Loading accepts exactly this version; there are no migrations.
-pub const PROJECT_SCHEMA_VERSION: &str = "4";
+pub const PROJECT_SCHEMA_VERSION: &str = "5";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -379,6 +379,10 @@ pub struct AnnotationStyle {
     pub fill_color: Option<String>,
     pub font_size: Option<f64>,
     pub opacity: f64,
+    /// Blur kernel radius in document pixels for `BlurRegion` annotations.
+    pub blur_radius: f64,
+    /// Pixelate block size in document pixels for `PixelateRegion` annotations.
+    pub pixelate_block_size: f64,
 }
 
 impl PartialEq for AnnotationStyle {
@@ -388,6 +392,8 @@ impl PartialEq for AnnotationStyle {
             && self.fill_color == other.fill_color
             && self.font_size == other.font_size
             && (self.opacity - other.opacity).abs() < f64::EPSILON
+            && (self.blur_radius - other.blur_radius).abs() < f64::EPSILON
+            && (self.pixelate_block_size - other.pixelate_block_size).abs() < f64::EPSILON
     }
 }
 

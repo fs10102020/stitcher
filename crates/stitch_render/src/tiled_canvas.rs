@@ -663,9 +663,14 @@ fn composite_streaming_png(
     let file =
         File::open(path).map_err(|error| format!("open PNG source {}: {error}", path.display()))?;
     let mut decoder = png::Decoder::new(BufReader::new(file));
-    decoder.set_transformations(
-        png::Transformations::ALPHA | png::Transformations::STRIP_16 | png::Transformations::EXPAND,
-    );
+    let color_source =
+        stitch_formats::color_source_for_path(path).unwrap_or(stitch_formats::ColorSource::Srgb);
+    let hdr = matches!(color_source, stitch_formats::ColorSource::Hdr(_));
+    let mut transformations = png::Transformations::ALPHA | png::Transformations::EXPAND;
+    if !hdr {
+        transformations |= png::Transformations::STRIP_16;
+    }
+    decoder.set_transformations(transformations);
     let mut reader = decoder
         .read_info()
         .map_err(|error| format!("decode PNG header {}: {error}", path.display()))?;
@@ -677,12 +682,17 @@ fn composite_streaming_png(
         ));
     }
     let (color_type, bit_depth) = reader.output_color_type();
-    if bit_depth != png::BitDepth::Eight {
+    let sixteen_bit = bit_depth == png::BitDepth::Sixteen;
+    if !sixteen_bit && bit_depth != png::BitDepth::Eight {
+        return Err(format!("PNG {} is not 8/16-bit color", path.display()));
+    }
+    if hdr && !sixteen_bit {
         return Err(format!(
-            "PNG {} did not normalize to 8-bit color",
+            "PNG {} declares an HDR transfer but is not 16-bit",
             path.display()
         ));
     }
+    let normalizer = color_source.build();
 
     let source_top = (view.y - placement.y).max(0) as u32;
     let source_bottom =
@@ -701,6 +711,13 @@ fn composite_streaming_png(
         }
         let doc_y = placement.y + i64::from(source_y);
         let destination_y = (doc_y - view.y) as u32;
+        let row_pixels: Vec<u8>;
+        let (row_samples, row_color_type) = if hdr {
+            row_pixels = tone_mapped_row16(row.data(), color_type, source.width, &normalizer)?;
+            (row_pixels.as_slice(), png::ColorType::Rgba)
+        } else {
+            (row.data(), color_type)
+        };
         for source_x in source_left..source_right {
             let doc_x = placement.x + i64::from(source_x);
             if !source_pixel_is_visible(
@@ -715,7 +732,10 @@ fn composite_streaming_png(
             ) {
                 continue;
             }
-            let pixel = png_row_pixel(row.data(), color_type, source_x as usize)?;
+            let mut pixel = png_row_pixel(row_samples, row_color_type, source_x as usize)?;
+            if !hdr {
+                normalizer.apply_rgba8(&mut pixel.0);
+            }
             let destination_x = (doc_x - view.x) as u32;
             blend_pixel(
                 destination.get_pixel_mut(destination_x, destination_y),
@@ -724,6 +744,88 @@ fn composite_streaming_png(
         }
     }
     Ok(())
+}
+
+/// Convert one 16-bit PNG row into tone-mapped sRGB working-space pixels.
+pub(crate) fn tone_mapped_row16(
+    samples: &[u8],
+    color_type: png::ColorType,
+    width: u32,
+    normalizer: &stitch_formats::ColorNormalizer,
+) -> Result<Vec<u8>, String> {
+    let mut row16 = Vec::with_capacity(width as usize * 4);
+    for x in 0..width {
+        let rgba = png_row_pixel16(samples, color_type, x as usize)?;
+        row16.extend_from_slice(&rgba);
+    }
+    let mut row8 = vec![0u8; width as usize * 4];
+    match normalizer {
+        stitch_formats::ColorNormalizer::Hdr(transfer) => {
+            normalizer.apply_rgba16_to_rgba8(&row16, &mut row8, *transfer);
+        }
+        _ => {
+            for (pixel16, pixel8) in row16.chunks_exact(4).zip(row8.chunks_exact_mut(4)) {
+                for channel in 0..4 {
+                    pixel8[channel] = (pixel16[channel] / 257) as u8;
+                }
+            }
+        }
+    }
+    Ok(row8)
+}
+
+fn png_row_pixel16(
+    samples: &[u8],
+    color_type: png::ColorType,
+    index: usize,
+) -> Result<[u16; 4], String> {
+    let sample = |offset: usize| -> Result<u16, String> {
+        let pair = samples
+            .get(offset..offset + 2)
+            .ok_or_else(|| "PNG row buffer exhausted".to_string())?;
+        Ok(u16::from_be_bytes([pair[0], pair[1]]))
+    };
+    match color_type {
+        png::ColorType::Rgba => {
+            let offset = index
+                .checked_mul(8)
+                .ok_or_else(|| "PNG pixel index overflow".to_string())?;
+            Ok([
+                sample(offset)?,
+                sample(offset + 2)?,
+                sample(offset + 4)?,
+                sample(offset + 6)?,
+            ])
+        }
+        png::ColorType::Rgb => {
+            let offset = index
+                .checked_mul(6)
+                .ok_or_else(|| "PNG pixel index overflow".to_string())?;
+            Ok([
+                sample(offset)?,
+                sample(offset + 2)?,
+                sample(offset + 4)?,
+                65_535,
+            ])
+        }
+        png::ColorType::Grayscale => {
+            let offset = index
+                .checked_mul(2)
+                .ok_or_else(|| "PNG pixel index overflow".to_string())?;
+            let value = sample(offset)?;
+            Ok([value, value, value, 65_535])
+        }
+        png::ColorType::GrayscaleAlpha => {
+            let offset = index
+                .checked_mul(4)
+                .ok_or_else(|| "PNG pixel index overflow".to_string())?;
+            let value = sample(offset)?;
+            Ok([value, value, value, sample(offset + 2)?])
+        }
+        png::ColorType::Indexed => {
+            Err("palette PNG was not expanded to RGBA; refusing to misread pixels".to_string())
+        }
+    }
 }
 
 #[expect(
@@ -901,10 +1003,17 @@ pub(crate) fn blend_pixel(destination: &mut Rgba<u8>, source: Rgba<u8>) {
         *destination = Rgba([0, 0, 0, 0]);
         return;
     }
+    // Blend in linear light so semi-transparent seams and borders mix
+    // physically; the sRGB working space is re-applied per channel.
+    let out_alpha = f64::from(output_alpha) / 255.0;
+    let source_alpha = f64::from(source_alpha) / 255.0;
+    let destination_alpha = f64::from(destination_alpha) / 255.0;
     for channel in 0..3 {
-        let premultiplied = u32::from(source[channel]) * source_alpha
-            + (u32::from(destination[channel]) * destination_alpha * inverse_source + 127) / 255;
-        destination[channel] = ((premultiplied + output_alpha / 2) / output_alpha) as u8;
+        let source_linear = stitch_core::color::srgb_to_linear(source[channel]);
+        let destination_linear = stitch_core::color::srgb_to_linear(destination[channel]);
+        let premultiplied = source_linear * source_alpha
+            + destination_linear * destination_alpha * (1.0 - source_alpha);
+        destination[channel] = stitch_core::color::linear_to_srgb(premultiplied / out_alpha);
     }
     destination[3] = output_alpha as u8;
 }
@@ -939,6 +1048,43 @@ pub(crate) fn effective_border_width(
         options.border_width
     } else {
         u32::from(include_document_border)
+    }
+}
+
+/// Paint the export border onto a cropped, already-resized stripe. The border
+/// occupies output rows `[0, width)` and `[height - width, height)` plus the
+/// side columns, matching `apply_border` semantics but in output pixels.
+fn paint_scaled_border(
+    crop: &mut [u8],
+    output_width: u32,
+    crop_top: u32,
+    output_height: u32,
+    border_width: u32,
+    color: [u8; 4],
+) {
+    let border_width = border_width
+        .min(output_width.div_ceil(2))
+        .min(output_height.div_ceil(2));
+    if border_width == 0 {
+        return;
+    }
+    let row_bytes = output_width as usize * 4;
+    for (local_y, row) in crop.chunks_exact_mut(row_bytes).enumerate() {
+        let output_y = crop_top.saturating_add(local_y as u32);
+        let top_or_bottom =
+            output_y < border_width || output_y >= output_height.saturating_sub(border_width);
+        if top_or_bottom {
+            for pixel in row.chunks_exact_mut(4) {
+                pixel.copy_from_slice(&color);
+            }
+        } else {
+            let side = border_width as usize;
+            for (index, pixel) in row.chunks_exact_mut(4).enumerate() {
+                if index < side || index >= output_width.saturating_sub(border_width) as usize {
+                    pixel.copy_from_slice(&color);
+                }
+            }
+        }
     }
 }
 
@@ -1308,6 +1454,14 @@ fn render_scaled_export(
     if matches!(doc.export_settings.format, ExportFormat::Jpeg(_)) {
         validate_jpeg_output_dimensions(output_width, output_height)?;
     }
+    // Lanczos3's support is three output rows, so each source stripe is
+    // rendered with `pad` extra rows above and below to give the filter
+    // cross-stripe context. The resized rows are then cropped back to the
+    // exact output-row range, which makes scaled exports invariant to the
+    // stripe plan: every boundary sees the same neighborhood as a
+    // whole-canvas resize.
+    let lanczos_support = 3.0f64;
+    let pad = (lanczos_support / scale).ceil().max(1.0) as u32;
     let plan = scaled_stripe_plan(
         view.width,
         view.height,
@@ -1316,6 +1470,7 @@ fn render_scaled_export(
         scale,
         budget,
         options.enable_annotations && !doc.annotations.is_empty(),
+        pad,
     )?;
     let mut cache = SourceCache::new(plan.cache_bytes);
     let spool_path = temporary_sibling(output_path, "scaled-spool")?;
@@ -1328,8 +1483,18 @@ fn render_scaled_export(
         let mut spool = BufWriter::new(spool_file);
         let mut y = 0u32;
         let floating_policy = FloatingMaskPolicy::for_document(doc);
+        let border_width = effective_border_width(options, doc.export_settings.include_borders);
+        let scaled_border = (f64::from(border_width) * scale).round() as u32;
+        let output_row_bytes = rgba_bytes(output_width, 1)?;
         while y < view.height {
             let height = plan.height.min(view.height - y);
+            // The border is painted after resizing so it stays crisp and is
+            // positioned in output pixels instead of bleeding through the
+            // padded filter context.
+            let mut border_options = options.clone();
+            border_options.border_width = 0;
+            let padded_top = y.saturating_sub(pad);
+            let padded_bottom = (y.saturating_add(height).saturating_add(pad)).min(view.height);
             let stripe = render_region(
                 RegionRenderRequest {
                     asset_root: project_dir,
@@ -1340,34 +1505,58 @@ fn render_scaled_export(
                     layout,
                     view: ViewRect {
                         x: view.x,
-                        y: view.y + i64::from(y),
+                        y: view.y + i64::from(padded_top),
                         width: view.width,
-                        height,
+                        height: padded_bottom - padded_top,
                     },
-                    output_y_start: y,
+                    output_y_start: padded_top,
                     output_width: view.width,
                     output_height: view.height,
-                    options,
+                    options: &border_options,
                     floating_policy: &floating_policy,
-                    include_document_border: doc.export_settings.include_borders,
+                    include_document_border: false,
                 },
                 &mut cache,
             )?;
-            let target_top = ((f64::from(y) * scale).round() as u32).min(output_height);
-            let target_bottom = if y + height == view.height {
-                output_height
+            let target_top_padded =
+                ((f64::from(padded_top) * scale).round() as u32).min(output_height);
+            let target_bottom_padded = ((f64::from(padded_bottom) * scale).round() as u32)
+                .min(output_height)
+                .max(target_top_padded.saturating_add(1));
+            let resized = image::imageops::resize(
+                &stripe,
+                output_width,
+                target_bottom_padded - target_top_padded,
+                image::imageops::FilterType::Lanczos3,
+            );
+            let crop_top =
+                ((f64::from(y) * scale).round() as u32).saturating_sub(target_top_padded);
+            let crop_bottom = if y + height == view.height {
+                output_height - target_top_padded
             } else {
-                ((f64::from(y + height) * scale).round() as u32).min(output_height)
+                ((f64::from(y + height) * scale).round() as u32)
+                    .min(output_height)
+                    .saturating_sub(target_top_padded)
             };
-            if target_bottom > target_top {
-                let resized = image::imageops::resize(
-                    &stripe,
+            if crop_bottom > crop_top {
+                let mut crop = resized
+                    .as_raw()
+                    .chunks_exact(output_row_bytes)
+                    .skip(crop_top as usize)
+                    .take((crop_bottom - crop_top) as usize)
+                    .flatten()
+                    .copied()
+                    .collect::<Vec<u8>>();
+                paint_scaled_border(
+                    &mut crop,
                     output_width,
-                    target_bottom - target_top,
-                    image::imageops::FilterType::Lanczos3,
+                    crop_top,
+                    output_height,
+                    scaled_border,
+                    options.border_color,
                 );
                 spool
-                    .write_all(resized.as_raw())
+                    .write_all(&crop)
                     .map_err(|error| format!("write scaled export spool: {error}"))?;
             }
             y += height;
@@ -1770,6 +1959,10 @@ fn stripe_plan(
     })
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "scaled stripe planning keeps the budget model explicit"
+)]
 fn scaled_stripe_plan(
     source_width: u32,
     source_height: u32,
@@ -1778,6 +1971,7 @@ fn scaled_stripe_plan(
     scale: f64,
     budget: usize,
     annotations: bool,
+    pad: u32,
 ) -> Result<StripePlan, String> {
     let baseline = stripe_plan(
         source_width,
@@ -1797,8 +1991,14 @@ fn scaled_stripe_plan(
     let mut height = baseline.height;
     while height > 0 {
         let target_height = ((f64::from(height) * scale).ceil() as u32).max(1);
+        let padded_height = height
+            .checked_add(
+                pad.checked_mul(2)
+                    .ok_or_else(|| "scaled stripe padding overflows this platform".to_string())?,
+            )
+            .ok_or_else(|| "scaled stripe padding overflows this platform".to_string())?;
         let source_bytes = source_row
-            .checked_mul(height as usize)
+            .checked_mul(padded_height as usize)
             .and_then(|value| value.checked_mul(surface_factor))
             .ok_or_else(|| "scaled stripe memory estimate overflows this platform".to_string())?;
         let target_bytes = output_row
@@ -2228,4 +2428,25 @@ fn temporary_sibling(destination: &Path, suffix: &str) -> Result<PathBuf, String
         "could not reserve a temporary path next to {}",
         destination.display()
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blend_pixel_mixes_in_linear_light() {
+        let mut destination = Rgba([0, 0, 0, 255]);
+        blend_pixel(&mut destination, Rgba([255, 255, 255, 128]));
+        // 50% white over black blended in linear light encodes to sRGB 0.5
+        // (~187), not the gamma-space 127.
+        assert_eq!(destination.0, [188, 188, 188, 255]);
+    }
+
+    #[test]
+    fn blend_pixel_preserves_straight_alpha_composition() {
+        let mut destination = Rgba([0, 0, 0, 128]);
+        blend_pixel(&mut destination, Rgba([255, 255, 255, 128]));
+        assert_eq!(destination[3], 192);
+    }
 }

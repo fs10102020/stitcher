@@ -1456,6 +1456,7 @@ name = "stitch_core"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "flate2",
  "image",
  "png 0.18.1",
  "proptest",
@@ -1466,6 +1467,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "thiserror",
+ "tintbox",
  "tracing",
  "uuid",
 ]
@@ -1586,6 +1588,12 @@ checksum = "d050e60b33d41c19108b32cea32164033a9013fe3b46cbd4457559bfbf77afaa"
 dependencies = [
  "num_cpus",
 ]
+
+[[package]]
+name = "tintbox"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "380c56a3637651c42f670223f6e856730bf5339864212869e7e3aff98a5fd212"
 
 [[package]]
 name = "tiny-skia"

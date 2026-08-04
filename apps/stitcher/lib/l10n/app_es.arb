@@ -373,6 +373,14 @@
   "annotationTextContentLabel": "Contenido de texto",
   "annotationTextHint": "Escribe las palabras a renderizar",
   "annotationFontSizeLabel": "Tamaño de fuente: {size} px",
+  "annotationBlurRadiusLabel": "Radio de desenfoque: {radius} px",
+  "@annotationBlurRadiusLabel": {
+    "placeholders": {"radius": {"type": "int"}}
+  },
+  "annotationBlockSizeLabel": "Tamaño de bloque: {size} px",
+  "@annotationBlockSizeLabel": {
+    "placeholders": {"size": {"type": "int"}}
+  },
   "annotationNoOverlayImage": "No se ha seleccionado imagen de superposición.",
   "annotationProjectAsset": "Recurso del proyecto: {path}",
   "annotationChooseImage": "Elegir imagen",

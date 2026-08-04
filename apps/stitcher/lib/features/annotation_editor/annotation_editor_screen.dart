@@ -46,6 +46,8 @@ class _AnnotationEditorScreenState
   bool _pickingImage = false;
   double _opacity = 1;
   double _fontSize = 24;
+  double _blurRadius = 4;
+  double _pixelateBlockSize = 8;
   bool _fillEnabled = false;
   Color _fillColor = Colors.red;
   String? _imageAssetPath;
@@ -264,6 +266,9 @@ class _AnnotationEditorScreenState
         ? selected.fillColor != null
         : _fillEnabled;
     final propertiesText = selected?.text ?? _toolText[propertiesTool] ?? '';
+    final propertiesBlurRadius = selected?.blurRadius ?? _blurRadius;
+    final propertiesPixelateBlockSize =
+        selected?.pixelateBlockSize ?? _pixelateBlockSize;
 
     return AppScaffold(
       title: strings.annotationEditorTitle,
@@ -302,6 +307,8 @@ class _AnnotationEditorScreenState
             fillColor: _fillEnabled ? _fillColor : null,
             fontSize: _fontSize,
             opacity: _opacity,
+            blurRadius: _blurRadius,
+            pixelateBlockSize: _pixelateBlockSize,
             annotationText: _toolText[activeTool] ?? '',
             imageAssetPath: _imageAssetPath,
             onSelectionChanged: _onSelectionChanged,
@@ -314,6 +321,8 @@ class _AnnotationEditorScreenState
             strokeWidth: propertiesStrokeWidth,
             opacity: propertiesOpacity,
             fontSize: propertiesFontSize,
+            blurRadius: propertiesBlurRadius,
+            pixelateBlockSize: propertiesPixelateBlockSize,
             fillEnabled: propertiesFillEnabled,
             fillColor: propertiesFillColor,
             text: propertiesText,
@@ -344,6 +353,21 @@ class _AnnotationEditorScreenState
                 _canvasKey.currentState?.updateSelectedFontSize(value);
               } else {
                 setState(() => _fontSize = value);
+              }
+            },
+            onBlurRadiusChanged: (value) {
+              if (selected != null) {
+                _canvasKey.currentState?.updateSelectedBlurRadius(value);
+              } else {
+                setState(() => _blurRadius = value);
+              }
+            },
+            onPixelateBlockSizeChanged: (value) {
+              if (selected != null) {
+                _canvasKey.currentState
+                    ?.updateSelectedPixelateBlockSize(value);
+              } else {
+                setState(() => _pixelateBlockSize = value);
               }
             },
             onFillEnabledChanged: (value) {
@@ -610,6 +634,8 @@ class _AnnotationCanvas extends StatefulWidget {
   final Color? fillColor;
   final double fontSize;
   final double opacity;
+  final double blurRadius;
+  final double pixelateBlockSize;
   final String annotationText;
   final String? imageAssetPath;
   final ValueChanged<_EditorAnnotation?> onSelectionChanged;
@@ -624,6 +650,8 @@ class _AnnotationCanvas extends StatefulWidget {
     required this.fillColor,
     required this.fontSize,
     required this.opacity,
+    required this.blurRadius,
+    required this.pixelateBlockSize,
     required this.annotationText,
     required this.imageAssetPath,
     required this.onSelectionChanged,
@@ -767,6 +795,12 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
   void updateSelectedFontSize(double value) =>
       _editSelected((annotation) => annotation.fontSize = value);
 
+  void updateSelectedBlurRadius(double value) =>
+      _editSelected((annotation) => annotation.blurRadius = value);
+
+  void updateSelectedPixelateBlockSize(double value) =>
+      _editSelected((annotation) => annotation.pixelateBlockSize = value);
+
   void updateSelectedFillColor(Color? value) =>
       _editSelected((annotation) => annotation.fillColor = value);
 
@@ -866,6 +900,8 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
       fillColor: fillColor,
       fontSize: widget.fontSize,
       opacity: widget.opacity,
+      blurRadius: widget.blurRadius,
+      pixelateBlockSize: widget.pixelateBlockSize,
       text: switch (widget.activeTool) {
         AnnotationTool.text ||
         AnnotationTool.watermark => widget.annotationText,
@@ -1124,6 +1160,8 @@ class _AnnotationProperties extends StatelessWidget {
   final double strokeWidth;
   final double opacity;
   final double fontSize;
+  final double blurRadius;
+  final double pixelateBlockSize;
   final bool fillEnabled;
   final Color fillColor;
   final String text;
@@ -1132,6 +1170,8 @@ class _AnnotationProperties extends StatelessWidget {
   final ValueChanged<double> onStrokeWidthChanged;
   final ValueChanged<double> onOpacityChanged;
   final ValueChanged<double> onFontSizeChanged;
+  final ValueChanged<double> onBlurRadiusChanged;
+  final ValueChanged<double> onPixelateBlockSizeChanged;
   final ValueChanged<bool> onFillEnabledChanged;
   final ValueChanged<Color> onFillColorChanged;
   final ValueChanged<String> onTextChanged;
@@ -1155,6 +1195,8 @@ class _AnnotationProperties extends StatelessWidget {
     required this.strokeWidth,
     required this.opacity,
     required this.fontSize,
+    required this.blurRadius,
+    required this.pixelateBlockSize,
     required this.fillEnabled,
     required this.fillColor,
     required this.text,
@@ -1163,6 +1205,8 @@ class _AnnotationProperties extends StatelessWidget {
     required this.onStrokeWidthChanged,
     required this.onOpacityChanged,
     required this.onFontSizeChanged,
+    required this.onBlurRadiusChanged,
+    required this.onPixelateBlockSizeChanged,
     required this.onFillEnabledChanged,
     required this.onFillColorChanged,
     required this.onTextChanged,
@@ -1229,6 +1273,32 @@ class _AnnotationProperties extends StatelessWidget {
             divisions: 136,
             label: '${fontSize.round()} pixels',
             onChanged: enabled ? onFontSizeChanged : null,
+          ),
+        ],
+        if (activeTool == AnnotationTool.blur) ...[
+          const SizedBox(height: 16),
+          Text(strings.annotationBlurRadiusLabel(blurRadius.round())),
+          Slider(
+            key: const Key('annotation-blur-radius'),
+            value: blurRadius.clamp(1, 32).toDouble(),
+            min: 1,
+            max: 32,
+            divisions: 31,
+            label: '${blurRadius.round()} pixels',
+            onChanged: enabled ? onBlurRadiusChanged : null,
+          ),
+        ],
+        if (activeTool == AnnotationTool.pixelate) ...[
+          const SizedBox(height: 16),
+          Text(strings.annotationBlockSizeLabel(pixelateBlockSize.round())),
+          Slider(
+            key: const Key('annotation-block-size'),
+            value: pixelateBlockSize.clamp(2, 64).toDouble(),
+            min: 2,
+            max: 64,
+            divisions: 62,
+            label: '${pixelateBlockSize.round()} pixels',
+            onChanged: enabled ? onPixelateBlockSizeChanged : null,
           ),
         ],
         if (activeTool == AnnotationTool.imageOverlay) ...[
@@ -1612,6 +1682,8 @@ class _EditorAnnotation {
   double strokeWidth;
   double fontSize;
   double opacity;
+  double blurRadius;
+  double pixelateBlockSize;
   String text;
   int zOrder;
   bool visible;
@@ -1626,12 +1698,20 @@ class _EditorAnnotation {
     required this.fillColor,
     required this.strokeWidth,
     required this.fontSize,
+    required this.blurRadius,
+    required this.pixelateBlockSize,
     required this.text,
     required this.zOrder,
     this.opacity = 1,
     this.visible = true,
     this.rotation = 0,
   });
+
+  double get regionParameter => switch (tool) {
+    AnnotationTool.blur => blurRadius,
+    AnnotationTool.pixelate => pixelateBlockSize,
+    _ => 0,
+  };
 
   _EditorAnnotation copy({String? text}) => _EditorAnnotation(
     id: id,
@@ -1643,6 +1723,8 @@ class _EditorAnnotation {
     strokeWidth: strokeWidth,
     fontSize: fontSize,
     opacity: opacity,
+    blurRadius: blurRadius,
+    pixelateBlockSize: pixelateBlockSize,
     text: text ?? this.text,
     zOrder: zOrder,
     visible: visible,
@@ -1687,6 +1769,9 @@ class _EditorAnnotation {
       strokeWidth: _number(style['strokeWidth'])?.clamp(1, 64).toDouble() ?? 4,
       fontSize: _number(style['fontSize'])?.clamp(1, 4096).toDouble() ?? 24,
       opacity: _number(style['opacity'])?.clamp(0, 1).toDouble() ?? 1,
+      blurRadius: _number(style['blurRadius'])?.clamp(1, 64).toDouble() ?? 4,
+      pixelateBlockSize:
+          _number(style['pixelateBlockSize'])?.clamp(2, 128).toDouble() ?? 8,
       text: raw['text'] is String ? raw['text'] as String : '',
       zOrder: raw['zOrder'] is num ? (raw['zOrder'] as num).toInt() : 0,
       visible: raw['visible'] is bool ? raw['visible'] as bool : true,
@@ -1717,6 +1802,9 @@ class _EditorAnnotation {
           tool == AnnotationTool.text || tool == AnnotationTool.watermark
           ? fontSize
           : null,
+      'blurRadius': tool == AnnotationTool.blur ? blurRadius : null,
+      'pixelateBlockSize':
+          tool == AnnotationTool.pixelate ? pixelateBlockSize : null,
       'opacity': opacity,
     },
     'text': text.isEmpty ? null : text,

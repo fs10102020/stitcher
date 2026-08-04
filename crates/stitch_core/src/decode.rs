@@ -10,8 +10,11 @@ use std::io::{BufReader, Read};
 use std::path::Path;
 
 use chrono::{DateTime, NaiveDateTime, Utc};
+use flate2::read::ZlibDecoder;
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageFormat, ImageReader, Rgba, RgbaImage};
+
+use crate::color::{ColorNormalizer, ColorSource, HdrTransfer};
 
 #[derive(Debug, Clone)]
 pub struct ImageMetadata {
@@ -96,6 +99,7 @@ pub fn decode_image_with_metadata(path: &Path) -> Result<DecodedImage, String> {
     apply_orientation(&mut image, orientation);
 
     let captured_at_utc = exif.captured_at_utc.or_else(|| file_mtime(path));
+    normalize_decoded(&mut image, path, format);
     Ok(DecodedImage {
         image,
         metadata: ImageMetadata {
@@ -105,6 +109,184 @@ pub fn decode_image_with_metadata(path: &Path) -> Result<DecodedImage, String> {
         },
         format,
     })
+}
+
+/// Detect the declared color encoding of an image file, or `None` when it
+/// declares sRGB (or nothing) and needs no normalization.
+pub fn color_source_for_path(path: &Path) -> Option<ColorSource> {
+    let bytes = fs::read(path).ok()?;
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n']) {
+        return png_color_source_from_bytes(&bytes);
+    }
+    if bytes.starts_with(&[0xff, 0xd8]) {
+        return jpeg_icc_from_bytes(&bytes)
+            .as_deref()
+            .map(ColorSource::from_icc);
+    }
+    None
+}
+
+/// Detect the declared color encoding and normalize the decoded pixels into
+/// the sRGB working space. Decoding already handled EXIF orientation; this
+/// runs on top of it so managed copies and hashes always describe working
+/// space pixels.
+fn normalize_decoded(image: &mut DynamicImage, path: &Path, format: ImageFormat) {
+    let source = match format {
+        ImageFormat::Png | ImageFormat::Jpeg => color_source_for_path(path),
+        _ => None,
+    };
+    let Some(source) = source else {
+        return;
+    };
+    match source.build() {
+        crate::color::ColorNormalizer::Identity => {}
+        normalizer => match image {
+            DynamicImage::ImageRgba8(buffer) => normalizer.apply_rgba8(buffer),
+            DynamicImage::ImageRgb8(buffer) => {
+                let mut rgba = RgbaImage::from_fn(buffer.width(), buffer.height(), |x, y| {
+                    let pixel = buffer.get_pixel(x, y);
+                    Rgba([pixel[0], pixel[1], pixel[2], 255])
+                });
+                normalizer.apply_rgba8(rgba.as_mut());
+                *image = DynamicImage::ImageRgba8(rgba);
+            }
+            DynamicImage::ImageRgba16(buffer) => {
+                if let ColorNormalizer::Hdr(transfer) = &normalizer {
+                    let mut rgba8 = RgbaImage::new(buffer.width(), buffer.height());
+                    normalizer.apply_rgba16_to_rgba8(buffer, rgba8.as_mut(), *transfer);
+                    *image = DynamicImage::ImageRgba8(rgba8);
+                }
+            }
+            _ => {}
+        },
+    }
+}
+
+/// Read the PNG color declaration chunks (`iCCP`, `gAMA`, `sRGB`, `cICP`)
+/// from the header, without decoding pixels.
+fn png_color_source(path: &Path) -> Option<ColorSource> {
+    let bytes = fs::read(path).ok()?;
+    png_color_source_from_bytes(&bytes)
+}
+
+fn png_color_source_from_bytes(bytes: &[u8]) -> Option<ColorSource> {
+    if !bytes.starts_with(&[0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n']) {
+        return None;
+    }
+    let mut cursor = 8usize;
+    let mut iccp = None;
+    let mut gamma = None;
+    let mut srgb = false;
+    let mut cicp = None;
+    while cursor + 8 <= bytes.len() {
+        let length = u32::from_be_bytes(bytes[cursor..cursor + 4].try_into().ok()?) as usize;
+        let kind = &bytes[cursor + 4..cursor + 8];
+        let start = cursor + 8;
+        let end = start.checked_add(length)?;
+        if end > bytes.len() {
+            return None;
+        }
+        let data = &bytes[start..end];
+        match kind {
+            b"iCCP" => {
+                if let Some(split) = data.iter().position(|byte| *byte == 0) {
+                    let name_end = split + 1;
+                    if data.get(name_end) == Some(&0) {
+                        let mut decoder = ZlibDecoder::new(&data[name_end + 1..]);
+                        let mut profile = Vec::new();
+                        if decoder.read_to_end(&mut profile).is_ok() {
+                            iccp = Some(profile);
+                        }
+                    }
+                }
+            }
+            b"gAMA" if data.len() == 4 => {
+                let raw = u32::from_be_bytes(data.try_into().ok()?);
+                gamma = Some(f64::from(raw) / 100_000.0);
+            }
+            b"sRGB" if data.len() == 1 => srgb = true,
+            b"cICP" if data.len() == 4 => {
+                cicp = Some((data[0], data[1]));
+            }
+            b"IDAT" => break,
+            _ => {}
+        }
+        cursor = end + 4;
+    }
+    if let Some(profile) = iccp {
+        return Some(ColorSource::from_icc(&profile));
+    }
+    if let Some((primaries, transfer)) = cicp {
+        let hdr = match transfer {
+            16 => Some(HdrTransfer::Pq),
+            18 => Some(HdrTransfer::Hlg),
+            _ => None,
+        };
+        if let Some(transfer) = hdr {
+            if primaries == 9 || primaries == 1 {
+                return Some(ColorSource::Hdr(transfer));
+            }
+        }
+    }
+    if srgb {
+        return Some(ColorSource::Srgb);
+    }
+    if let Some(gamma) = gamma {
+        if (gamma - 0.454_55).abs() < 0.02 {
+            return Some(ColorSource::Srgb);
+        }
+        return Some(ColorSource::Gamma(gamma));
+    }
+    None
+}
+
+/// Read a JPEG ICC profile from its `APP2` segments (concatenated in
+/// sequence order), if present.
+fn jpeg_icc_from_bytes(bytes: &[u8]) -> Option<Vec<u8>> {
+    if !bytes.starts_with(&[0xff, 0xd8]) {
+        return None;
+    }
+    let mut cursor = 2usize;
+    let mut segments: Vec<(u8, Vec<u8>)> = Vec::new();
+    while cursor + 4 <= bytes.len() {
+        if bytes[cursor] != 0xff {
+            break;
+        }
+        while cursor < bytes.len() && bytes[cursor] == 0xff {
+            cursor += 1;
+        }
+        let marker = *bytes.get(cursor)?;
+        cursor += 1;
+        if marker == 0xd9 || marker == 0xda {
+            break;
+        }
+        if marker == 0x01 || (0xd0..=0xd7).contains(&marker) {
+            continue;
+        }
+        let length = u16::from_be_bytes([*bytes.get(cursor)?, *bytes.get(cursor + 1)?]) as usize;
+        if length < 2 || cursor + length > bytes.len() {
+            break;
+        }
+        let payload = &bytes[cursor + 2..cursor + length];
+        if marker == 0xe2 && payload.len() >= 14 && payload.starts_with(b"ICC_PROFILE\0") {
+            let sequence = payload[12];
+            let count = payload[13];
+            if count >= 1 && u16::from(sequence) <= u16::from(count) {
+                segments.push((sequence, payload[14..].to_vec()));
+            }
+        }
+        cursor += length;
+    }
+    if segments.is_empty() {
+        return None;
+    }
+    let count = segments.iter().map(|(sequence, _)| *sequence).max()? as usize;
+    let mut profile = Vec::new();
+    for sequence in 1..=count {
+        let (_, data) = segments.iter().find(|(s, _)| *s == sequence as u8)?;
+        profile.extend_from_slice(data);
+    }
+    Some(profile)
 }
 
 fn mime_type_for(format: ImageFormat) -> Option<&'static str> {
@@ -133,7 +315,9 @@ fn apply_orientation(image: &mut DynamicImage, value: u8) {
 
 /// Decode a rectangular region from a PNG file without loading the entire
 /// image into memory. The region is clipped to the image bounds and
-/// non-PNG files fall back to a full decode + crop.
+/// non-PNG files fall back to a full decode + crop. Color declarations
+/// (ICC, gamma, cICP) are honored: HDR transfers decode at 16 bits and are
+/// tone mapped into the sRGB working space.
 pub fn decode_image_region(
     path: &Path,
     x: u32,
@@ -158,13 +342,17 @@ pub fn decode_image_region(
         return Ok(image::imageops::crop_imm(&full, fx, fy, fw, fh).to_image());
     }
 
+    let color_source = png_color_source(path).unwrap_or(ColorSource::Srgb);
+    let hdr = matches!(color_source, ColorSource::Hdr(_));
+    let mut transformations = png::Transformations::ALPHA | png::Transformations::EXPAND;
+    if !hdr {
+        transformations |= png::Transformations::STRIP_16;
+    }
     let mut decoder = png::Decoder::new(BufReader::new(
         fs::File::open(path)
             .map_err(|error| format!("failed to open {}: {error}", path.display()))?,
     ));
-    decoder.set_transformations(
-        png::Transformations::ALPHA | png::Transformations::STRIP_16 | png::Transformations::EXPAND,
-    );
+    decoder.set_transformations(transformations);
     let mut reader = decoder
         .read_info()
         .map_err(|error| format!("failed to read PNG header {}: {error}", path.display()))?;
@@ -177,31 +365,142 @@ pub fn decode_image_region(
         ));
     }
     let (color_type, bit_depth) = reader.output_color_type();
-    if bit_depth != png::BitDepth::Eight {
-        return Err(format!("PNG {} is not 8-bit", path.display()));
+    let sixteen_bit = bit_depth == png::BitDepth::Sixteen;
+    if !sixteen_bit && bit_depth != png::BitDepth::Eight {
+        return Err(format!("PNG {} is not 8/16-bit", path.display()));
+    }
+    if hdr && !sixteen_bit {
+        return Err(format!(
+            "PNG {} declares an HDR transfer but is not 16-bit",
+            path.display()
+        ));
     }
     let x = x.min(img_width);
     let y = y.min(img_height);
     let width = width.min(img_width.saturating_sub(x));
     let height = height.min(img_height.saturating_sub(y));
 
+    let normalizer = color_source.build();
     let mut output = RgbaImage::new(width, height);
-    for source_y in 0..img_height {
-        let row = reader
-            .next_row()
-            .map_err(|error| format!("failed to read PNG row {}: {error}", path.display()))?
-            .ok_or_else(|| format!("PNG {} ended early", path.display()))?;
-        if source_y < y || source_y >= y.saturating_add(height) {
-            continue;
+    if sixteen_bit {
+        for source_y in 0..img_height {
+            let row = reader
+                .next_row()
+                .map_err(|error| format!("failed to read PNG row {}: {error}", path.display()))?
+                .ok_or_else(|| format!("PNG {} ended early", path.display()))?;
+            if source_y < y || source_y >= y.saturating_add(height) {
+                continue;
+            }
+            let out_y = source_y - y;
+            let samples = row.data();
+            let mut row16 = vec![0u16; width as usize * 4];
+            for out_x in 0..width {
+                let rgba = png_row_pixel_region16(samples, color_type, (x + out_x) as usize)?;
+                row16[out_x as usize * 4] = rgba[0];
+                row16[out_x as usize * 4 + 1] = rgba[1];
+                row16[out_x as usize * 4 + 2] = rgba[2];
+                row16[out_x as usize * 4 + 3] = rgba[3];
+            }
+            let mut row8 = vec![0u8; width as usize * 4];
+            match &normalizer {
+                ColorNormalizer::Hdr(transfer) => {
+                    normalizer.apply_rgba16_to_rgba8(&row16, &mut row8, *transfer);
+                }
+                _ => {
+                    for (pixel16, pixel8) in row16.chunks_exact(4).zip(row8.chunks_exact_mut(4)) {
+                        for channel in 0..4 {
+                            pixel8[channel] = (pixel16[channel] / 257) as u8;
+                        }
+                    }
+                }
+            }
+            for out_x in 0..width {
+                output.put_pixel(
+                    out_x,
+                    out_y,
+                    Rgba([
+                        row8[out_x as usize * 4],
+                        row8[out_x as usize * 4 + 1],
+                        row8[out_x as usize * 4 + 2],
+                        row8[out_x as usize * 4 + 3],
+                    ]),
+                );
+            }
         }
-        let out_y = source_y - y;
-        let samples = row.data();
-        for out_x in 0..width {
-            let rgba = png_row_pixel_region(samples, color_type, (x + out_x) as usize)?;
-            output.put_pixel(out_x, out_y, rgba);
+    } else {
+        for source_y in 0..img_height {
+            let row = reader
+                .next_row()
+                .map_err(|error| format!("failed to read PNG row {}: {error}", path.display()))?
+                .ok_or_else(|| format!("PNG {} ended early", path.display()))?;
+            if source_y < y || source_y >= y.saturating_add(height) {
+                continue;
+            }
+            let out_y = source_y - y;
+            let samples = row.data();
+            for out_x in 0..width {
+                let rgba = png_row_pixel_region(samples, color_type, (x + out_x) as usize)?;
+                output.put_pixel(out_x, out_y, rgba);
+            }
         }
+        normalizer.apply_rgba8(output.as_mut());
     }
     Ok(output)
+}
+
+fn png_row_pixel_region16(
+    samples: &[u8],
+    color_type: png::ColorType,
+    index: usize,
+) -> Result<[u16; 4], String> {
+    let sample = |offset: usize| -> Result<u16, String> {
+        let pair = samples
+            .get(offset..offset + 2)
+            .ok_or_else(|| "PNG row buffer exhausted".to_string())?;
+        Ok(u16::from_be_bytes([pair[0], pair[1]]))
+    };
+    match color_type {
+        png::ColorType::Rgba => {
+            let offset = index
+                .checked_mul(8)
+                .ok_or_else(|| "PNG pixel index overflow".to_string())?;
+            Ok([
+                sample(offset)?,
+                sample(offset + 2)?,
+                sample(offset + 4)?,
+                sample(offset + 6)?,
+            ])
+        }
+        png::ColorType::Rgb => {
+            let offset = index
+                .checked_mul(6)
+                .ok_or_else(|| "PNG pixel index overflow".to_string())?;
+            Ok([
+                sample(offset)?,
+                sample(offset + 2)?,
+                sample(offset + 4)?,
+                65_535,
+            ])
+        }
+        png::ColorType::Grayscale => {
+            let offset = index
+                .checked_mul(2)
+                .ok_or_else(|| "PNG pixel index overflow".to_string())?;
+            let value = sample(offset)?;
+            Ok([value, value, value, 65_535])
+        }
+        png::ColorType::GrayscaleAlpha => {
+            let offset = index
+                .checked_mul(4)
+                .ok_or_else(|| "PNG pixel index overflow".to_string())?;
+            let value = sample(offset)?;
+            Ok([value, value, value, sample(offset + 2)?])
+        }
+        png::ColorType::Indexed => Err(
+            "palette PNG was not expanded to RGBA by the decoder; refusing to misread pixels"
+                .to_string(),
+        ),
+    }
 }
 
 fn read_signature(mut file: &fs::File) -> Result<Vec<u8>, String> {
@@ -601,5 +900,224 @@ mod tests {
         // (3,0) = palette index 3 = blue
         let p = region.get_pixel(3, 0);
         assert_eq!((p[0], p[1], p[2], p[3]), (0, 0, 255, 255));
+    }
+
+    /// Hand-rolled RGBA PNG with an extra chunk inserted before `IDAT`.
+    fn png_with_chunks(
+        width: u32,
+        height: u32,
+        bit_depth: u8,
+        rows: &[u8],
+        extra_chunks: &[(&[u8], &[u8])],
+    ) -> Vec<u8> {
+        let mut ihdr = Vec::new();
+        ihdr.extend_from_slice(&width.to_be_bytes());
+        ihdr.extend_from_slice(&height.to_be_bytes());
+        ihdr.push(bit_depth);
+        ihdr.push(6); // RGBA
+        ihdr.push(0);
+        ihdr.push(0);
+        ihdr.push(0);
+        let mut output = Vec::new();
+        output.extend_from_slice(&[0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n']);
+        output.extend_from_slice(&(ihdr.len() as u32).to_be_bytes());
+        output.extend_from_slice(b"IHDR");
+        output.extend_from_slice(&ihdr);
+        output.extend_from_slice(&crc32(b"IHDR", &ihdr).to_be_bytes());
+        for (kind, data) in extra_chunks {
+            output.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            output.extend_from_slice(kind);
+            output.extend_from_slice(data);
+            output.extend_from_slice(&crc32(kind, data).to_be_bytes());
+        }
+        for (kind, data) in [(&b"IDAT"[..], rows), (&b"IEND"[..], &[][..])] {
+            output.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            output.extend_from_slice(kind);
+            output.extend_from_slice(data);
+            output.extend_from_slice(&crc32(kind, data).to_be_bytes());
+        }
+        output
+    }
+
+    fn deflate(data: &[u8]) -> Vec<u8> {
+        use flate2::write::ZlibEncoder;
+        use flate2::Compression;
+        use std::io::Write;
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(data).expect("deflate");
+        encoder.finish().expect("finish deflate")
+    }
+
+    #[test]
+    fn gama_chunk_normalizes_pixels_to_working_space() {
+        use std::io::Cursor;
+        let directory = tempdir().expect("tempdir");
+        let plain = directory.path().join("gamma-plain.png");
+        let corrected = directory.path().join("gamma-0.5.png");
+        let image = ImageBuffer::from_fn(1, 1, |_, _| Rgba([128u8, 200, 60, 255]));
+        {
+            let mut bytes = Vec::new();
+            image::DynamicImage::ImageRgba8(image.clone())
+                .write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png)
+                .expect("encode png");
+            let rows = {
+                // filter byte + RGBA row.
+                let mut raw = vec![0u8];
+                raw.extend_from_slice(image.as_raw());
+                deflate(&raw)
+            };
+            std::fs::write(&plain, png_with_chunks(1, 1, 8, &rows, &[])).expect("write plain");
+            std::fs::write(
+                &corrected,
+                png_with_chunks(
+                    1,
+                    1,
+                    8,
+                    &rows,
+                    &[(&b"gAMA"[..], &50_000u32.to_be_bytes() as &[u8])],
+                ),
+            )
+            .expect("write corrected");
+        }
+
+        let plain_pixel = decode_image_with_metadata(&plain)
+            .expect("decode plain")
+            .image
+            .into_rgba8()
+            .get_pixel(0, 0)
+            .0;
+        assert_eq!(plain_pixel, [128, 200, 60, 255]);
+
+        let corrected_pixel = decode_image_with_metadata(&corrected)
+            .expect("decode corrected")
+            .image
+            .into_rgba8()
+            .get_pixel(0, 0)
+            .0;
+        // gAMA 0.5: linear = sample^2; sRGB re-encode of 0.252 ~ 137.
+        assert_eq!(corrected_pixel[0], 137);
+        assert_eq!(corrected_pixel[3], 255);
+    }
+
+    #[test]
+    fn pq_cicp_png_is_tone_mapped_into_srgb() {
+        let directory = tempdir().expect("tempdir");
+        let path = directory.path().join("pq-16bit.png");
+        // One 1x1 16-bit RGBA pixel at code 0.5 (PQ ~101 cd/m^2) + BT.2020.
+        let mut raw = vec![0u8];
+        for channel in [32767u16, 32767, 32767, 65535] {
+            raw.extend_from_slice(&channel.to_be_bytes());
+        }
+        let rows = deflate(&raw);
+        let cicp = [9u8, 16, 0, 1];
+        let bytes = png_with_chunks(1, 1, 16, &rows, &[(&b"cICP"[..], &cicp)]);
+        std::fs::write(&path, bytes).expect("write pq png");
+
+        let decoded = decode_image_with_metadata(&path).expect("decode pq");
+        let pixel = decoded.image.into_rgba8().get_pixel(0, 0).0;
+        assert!(
+            (100..130).contains(&pixel[0]),
+            "PQ mid code must map near an SDR gray, got {:?}",
+            pixel
+        );
+        assert_eq!(pixel[0], pixel[1]);
+        assert_eq!(pixel[0], pixel[2]);
+        assert_eq!(pixel[3], 255);
+
+        let region = decode_image_region(&path, 0, 0, 1, 1).expect("region decode pq");
+        let region_pixel = region.get_pixel(0, 0).0;
+        assert_eq!(region_pixel, pixel);
+    }
+
+    #[test]
+    fn embedded_srgb_icc_profile_decodes_identically() {
+        use tintbox::profile::serialize::save_to_mem;
+        use tintbox::profile::virtuals::build_srgb_profile;
+        let directory = tempdir().expect("tempdir");
+        let plain = directory.path().join("icc-plain.png");
+        let profiled = directory.path().join("icc-srgb.png");
+        let image = ImageBuffer::from_fn(2, 1, |x, _| Rgba([100u8, x as u8 * 80, 40, 255]));
+        let mut raw = vec![0u8];
+        raw.extend_from_slice(image.as_raw());
+        let rows = deflate(&raw);
+        std::fs::write(&plain, png_with_chunks(2, 1, 8, &rows, &[])).expect("write plain");
+
+        let profile = build_srgb_profile();
+        let profile_bytes = save_to_mem(&profile).expect("serialize profile");
+        let mut iccp = vec![b's'.to_ascii_uppercase()];
+        iccp.extend_from_slice(b"RGB profile\0");
+        iccp.push(0);
+        iccp.extend_from_slice(&deflate(&profile_bytes));
+        std::fs::write(
+            &profiled,
+            png_with_chunks(2, 1, 8, &rows, &[(&b"iCCP"[..], &iccp)]),
+        )
+        .expect("write profiled");
+
+        let plain_pixels = decode_image_with_metadata(&plain)
+            .expect("decode plain")
+            .image
+            .into_rgba8();
+        let profiled_pixels = decode_image_with_metadata(&profiled)
+            .expect("decode profiled")
+            .image
+            .into_rgba8();
+        assert_eq!(plain_pixels.as_raw(), profiled_pixels.as_raw());
+    }
+
+    #[test]
+    fn embedded_p3_icc_profile_transforms_to_srgb() {
+        use tintbox::prelude::{CIExyY, CIExyYTriple};
+        use tintbox::profile::serialize::save_to_mem;
+        use tintbox::profile::virtuals::build_rgb_profile;
+        let directory = tempdir().expect("tempdir");
+        let path = directory.path().join("icc-p3.png");
+        let image = ImageBuffer::from_fn(1, 1, |_, _| Rgba([200u8, 50, 30, 255]));
+        let mut raw = vec![0u8];
+        raw.extend_from_slice(image.as_raw());
+        let rows = deflate(&raw);
+
+        let primaries = CIExyYTriple {
+            red: CIExyY {
+                x: 0.680,
+                y: 0.320,
+                yy: 1.0,
+            },
+            green: CIExyY {
+                x: 0.265,
+                y: 0.690,
+                yy: 1.0,
+            },
+            blue: CIExyY {
+                x: 0.150,
+                y: 0.060,
+                yy: 1.0,
+            },
+        };
+        let d65 = CIExyY {
+            x: 0.3127,
+            y: 0.3290,
+            yy: 1.0,
+        };
+        let profile = build_rgb_profile(d65, primaries, &tintbox::curve::build_gamma(2.2), "P3");
+        let profile_bytes = save_to_mem(&profile).expect("serialize profile");
+        let mut iccp = vec![b'P'.to_ascii_uppercase()];
+        iccp.extend_from_slice(b"P3 profile\0");
+        iccp.push(0);
+        iccp.extend_from_slice(&deflate(&profile_bytes));
+        std::fs::write(
+            &path,
+            png_with_chunks(1, 1, 8, &rows, &[(&b"iCCP"[..], &iccp)]),
+        )
+        .expect("write p3 png");
+
+        let pixel = decode_image_with_metadata(&path)
+            .expect("decode p3")
+            .image
+            .into_rgba8()
+            .get_pixel(0, 0)
+            .0;
+        let shift = pixel[0].abs_diff(200) + pixel[1].abs_diff(50) + pixel[2].abs_diff(30);
+        assert!(shift > 20, "P3 decode must shift pixels, got {pixel:?}");
     }
 }

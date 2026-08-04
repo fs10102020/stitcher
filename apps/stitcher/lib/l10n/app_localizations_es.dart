@@ -1389,6 +1389,16 @@ class AppLocalizationsEs extends AppLocalizations {
   }
 
   @override
+  String annotationBlurRadiusLabel(int radius) {
+    return 'Radio de desenfoque: $radius px';
+  }
+
+  @override
+  String annotationBlockSizeLabel(int size) {
+    return 'Tamaño de bloque: $size px';
+  }
+
+  @override
   String get annotationNoOverlayImage =>
       'No se ha seleccionado imagen de superposición.';
 

@@ -1,8 +1,10 @@
 use image::DynamicImage;
 use std::path::Path;
 
+pub use stitch_core::color::{ColorNormalizer, ColorSource, HdrTransfer};
 pub use stitch_core::decode::{
-    decode_image_region, probe_image_metadata, DecodedImage, ImageMetadata, ProbedImageMetadata,
+    color_source_for_path, decode_image_region, probe_image_metadata, DecodedImage, ImageMetadata,
+    ProbedImageMetadata,
 };
 
 pub mod pdf;

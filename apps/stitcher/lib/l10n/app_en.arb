@@ -542,6 +542,14 @@
   "@annotationFontSizeLabel": {
     "placeholders": {"size": {"type": "int"}}
   },
+  "annotationBlurRadiusLabel": "Blur radius: {radius} px",
+  "@annotationBlurRadiusLabel": {
+    "placeholders": {"radius": {"type": "int"}}
+  },
+  "annotationBlockSizeLabel": "Block size: {size} px",
+  "@annotationBlockSizeLabel": {
+    "placeholders": {"size": {"type": "int"}}
+  },
   "annotationNoOverlayImage": "No overlay image selected.",
   "annotationProjectAsset": "Project asset: {path}",
   "@annotationProjectAsset": {

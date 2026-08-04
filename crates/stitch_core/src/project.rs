@@ -1540,7 +1540,7 @@ mod tests {
     #[test]
     fn load_rejects_any_non_current_schema_version_without_mutating_project_files() {
         let future_version = future_schema_version();
-        for found in ["3", "1", "0.1.0", "4.1", future_version.as_str()] {
+        for found in ["4", "1", "0.1.0", "4.1", "5.1", future_version.as_str()] {
             let directory = tempdir().unwrap();
             let (project_dir, _, recovery_bytes) = write_project_with_one_source(directory.path());
             let primary_path = project_dir.join(PROJECT_FILE);
@@ -1614,7 +1614,7 @@ mod tests {
         let recovery_path = project_dir.join(RECOVERY_FILE);
         fs::write(&primary_path, b"corrupt primary").unwrap();
         let mut old_value: serde_json::Value = serde_json::from_slice(&recovery_bytes).unwrap();
-        old_value["version"] = "3".into();
+        old_value["version"] = "4".into();
         let old_recovery_bytes = serde_json::to_vec_pretty(&old_value).unwrap();
         fs::write(&recovery_path, &old_recovery_bytes).unwrap();
 
@@ -1623,7 +1623,7 @@ mod tests {
         assert!(matches!(
             error,
             StitchError::ProjectSchemaIncompatible { ref found, ref supported }
-                if found == "3" && supported == PROJECT_SCHEMA_VERSION
+                if found == "4" && supported == PROJECT_SCHEMA_VERSION
         ));
         assert_eq!(fs::read(&primary_path).unwrap(), b"corrupt primary");
         assert_eq!(fs::read(&recovery_path).unwrap(), old_recovery_bytes);
@@ -1635,14 +1635,14 @@ mod tests {
         let (project_dir, primary_bytes, recovery_bytes) =
             write_project_with_one_source(directory.path());
         let mut document = load_project(&project_dir).unwrap();
-        document.version = "3".into();
+        document.version = "4".into();
 
         let error = save_project(&document, &project_dir).unwrap_err();
 
         assert!(matches!(
             error,
             StitchError::ProjectSchemaIncompatible { ref found, ref supported }
-                if found == "3" && supported == PROJECT_SCHEMA_VERSION
+                if found == "4" && supported == PROJECT_SCHEMA_VERSION
         ));
         assert_eq!(
             fs::read(project_dir.join(PROJECT_FILE)).unwrap(),
