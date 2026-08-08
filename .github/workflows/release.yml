@@ -81,7 +81,7 @@ jobs:
           java-version: '17'
 
       - name: Install pinned Android SDK components
-        run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358'
+        run: ${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
 
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.19.0
         with:
@@ -729,7 +729,7 @@ jobs:
           java-version: '17'
 
       - name: Install Android signature verifier
-        run: sdkmanager 'build-tools;36.0.0'
+        run: ${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager "build-tools;36.0.0"
 
       - name: Install native desktop package verifiers
         shell: bash

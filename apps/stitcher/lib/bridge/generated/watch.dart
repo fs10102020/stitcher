@@ -7,7 +7,7 @@ import 'frb_generated.dart';
 import 'operation.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `is_supported_image`, `parse_watch_id`, `watches`, `wire_event_kind`
+// These functions are ignored because they are not marked as `pub`: `is_supported_image`, `parse_watch_id`, `push_change`, `watch_error_code`, `watches`, `wire_event_kind`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `WatchRegistration`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `fmt`, `fmt`
 

@@ -116,6 +116,9 @@ void main() {
       repository.ensureReady(),
       throwsA(anything),
     );
+    // Release the file handle before the temporary directory is deleted;
+    // Windows cannot delete a directory containing an open database.
+    await repository.close();
   });
 
   test('export presets round-trip through the index', () async {

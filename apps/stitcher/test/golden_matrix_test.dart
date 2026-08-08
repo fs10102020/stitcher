@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -10,8 +12,12 @@ import 'package:stitcher_platform_api/stitcher_platform_api.dart';
 
 /// Golden captures of the product surfaces at the three form factors. The
 /// default test font (Ahem-like block glyphs) keeps renders deterministic
-/// across platforms; goldens are asserted on the Linux CI runner only.
+/// across platforms, but glyph rasterization still differs on non-Linux
+/// hosts, so goldens are asserted on the Linux CI runner only.
 void main() {
+  if (Platform.operatingSystem != 'linux') {
+    return;
+  }
   for (final (label, width) in [
     ('phone', 390.0),
     ('tablet', 800.0),
