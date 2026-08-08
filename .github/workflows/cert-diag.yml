@@ -19,21 +19,22 @@ jobs:
             -KeyExportPolicy Exportable -KeySpec Signature -KeyLength 2048 `
             -HashAlgorithm SHA256 -NotAfter (Get-Date).AddYears(1)
           $password = [Convert]::ToBase64String([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(24))
-          Write-Host "password len: $($password.Length)"
           $pfxPath = Join-Path $env:RUNNER_TEMP "probe.pfx"
           Export-PfxCertificate -Cert $cert -FilePath $pfxPath `
             -Password (ConvertTo-SecureString $password -AsPlainText -Force) | Out-Null
-          $reloaded = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
-            $pfxPath, $password,
-            [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet
-          )
-          Write-Host "reloaded OK: $($reloaded.Thumbprint)"
+          Write-Host "::add-mask::$password"
+          "PROBE_PFX_PATH=$pfxPath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "PROBE_PFX_PASSWORD=$password" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "step1 password len: $($password.Length) exported"
+      - shell: pwsh
+        run: |
+          Write-Host "step2 env password len: $($env:PROBE_PFX_PASSWORD.Length)"
           try {
-            $wrong = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
-              $pfxPath, 'wrong-password',
+            $reloaded = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
+              $env:PROBE_PFX_PATH, $env:PROBE_PFX_PASSWORD,
               [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet
             )
-            Write-Host "wrong password unexpectedly loaded"
+            Write-Host "env round-trip reload OK: $($reloaded.Thumbprint)"
           } catch {
-            Write-Host "wrong password rejected as expected"
+            Write-Host "env round-trip reload FAILED: $($_.Exception.Message)"
           }
