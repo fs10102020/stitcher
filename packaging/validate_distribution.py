@@ -864,7 +864,6 @@ def main() -> int:
             errors,
         )
     for forbidden in (
-        "contents: write",
         "gh release create",
         "softprops/action-gh-release",
         "ncipollo/release-action",
@@ -876,6 +875,54 @@ def main() -> int:
             f"release.yml must not use legacy mechanism {forbidden!r}",
             errors,
         )
+    # The workflow header must stay read-only; only the publish job may
+    # request contents: write so it can create the GitHub Release.
+    release_header = release_text.split("jobs:", maxsplit=1)[0]
+    require(
+        "permissions:" in release_header
+        and "contents: read" in release_header
+        and "contents: write" not in release_header,
+        "release.yml must keep workflow-level permissions read-only",
+        errors,
+    )
+    require(
+        "\n    permissions:\n      contents: write\n" in release_text,
+        "release.yml publish job must declare job-scoped contents: write",
+        errors,
+    )
+    # Every artifact the publish job downloads must have been uploaded under
+    # the exact same name by one of the platform builds.
+    artifact_upload: set[str] = set()
+    artifact_download: set[str] = set()
+    artifact_kind: str | None = None
+    upload_pins: set[str] = set()
+    download_pins: set[str] = set()
+    for line in release_text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("uses: actions/upload-artifact@"):
+            upload_pins.add(stripped.rsplit("@", maxsplit=1)[1].split()[0])
+            artifact_kind = "upload"
+        elif stripped.startswith("uses: actions/download-artifact@"):
+            download_pins.add(stripped.rsplit("@", maxsplit=1)[1].split()[0])
+            artifact_kind = "download"
+        elif stripped.startswith("name: stitcher-") and artifact_kind is not None:
+            artifact_target = (
+                artifact_upload if artifact_kind == "upload" else artifact_download
+            )
+            artifact_target.add(stripped.removeprefix("name: "))
+    require(
+        bool(artifact_download)
+        and artifact_download <= artifact_upload,
+        "every download-artifact name must exactly match an upload-artifact name",
+        errors,
+    )
+    require(
+        bool(upload_pins)
+        and bool(download_pins)
+        and not upload_pins.intersection(download_pins),
+        "upload-artifact and download-artifact must use distinct pinned commits",
+        errors,
+    )
     for obsolete in (
         "android.yml",
         "linux.yml",
