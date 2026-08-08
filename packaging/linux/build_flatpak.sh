@@ -101,7 +101,7 @@ SOURCE_DATE_EPOCH="$source_date_epoch" flatpak-builder \
   --disable-cache \
   --disable-rofiles-fuse \
   --force-clean \
-  --override-source-date-epoch \
+  --override-source-date-epoch="$source_date_epoch" \
   --collection-id="$app_id" \
   --repo="$repository" \
   --state-dir="$state_dir" \

@@ -40,33 +40,11 @@ if (-not (Test-Path -LiteralPath $resolvedCli -PathType Leaf)) {
     throw "The release CLI does not exist: $resolvedCli"
 }
 
-$sevenZip = $null
-$candidatePaths = @()
-foreach ($path in @(
-    (Join-Path ${env:ProgramFiles} "7-Zip\7zz.exe"),
-    (Join-Path ${env:ProgramFiles} "7-Zip\7z.exe"),
-    (Join-Path ${env:ProgramFiles(x86)} "7-Zip\7zz.exe"),
-    (Join-Path ${env:ProgramFiles(x86)} "7-Zip\7z.exe")
-)) {
-    if (Test-Path -LiteralPath $path -PathType Leaf) {
-        $candidatePaths += $path
-    }
-}
-if ($candidatePaths.Count -eq 0) {
-    foreach ($name in @("7zz.exe", "7z.exe")) {
-        $command = Get-Command $name -ErrorAction SilentlyContinue
-        if ($null -ne $command) {
-            $candidatePaths += $command.Source
-            break
-        }
-    }
-}
-if ($candidatePaths.Count -eq 0) {
-    throw "7-Zip was not found. Install 7-Zip or put 7z.exe on PATH."
-}
-# 7-Zip 26+ ships 7zz.exe as the full console tool; the 7z.exe wrapper only
-# supports a limited command set, so prefer 7zz whenever it is installed.
-$sevenZip = $candidatePaths[0]
+# 7-Zip 26 ships 7zz.exe as the full console tool while its 7z.exe wrapper
+# only supports a limited command set, and runner images may ship only the
+# wrapper. bsdtar (tar.exe) ships with Windows Server and creates zip
+# archives with full control, so it is the one archiver this recipe needs.
+$tar = Get-Command tar.exe -ErrorAction Stop
 $resolvedOutput = [System.IO.Path]::GetFullPath($OutputDir)
 New-Item -ItemType Directory -Force -Path $resolvedOutput | Out-Null
 
@@ -112,10 +90,9 @@ try {
     Remove-Item -LiteralPath $temporaryArchive -Force -ErrorAction SilentlyContinue
     Push-Location $stageRoot
     try {
-        & $sevenZip add -bd -y -tzip $temporaryArchive CrossPlatformStitch `
-            -mx=9 -mtc=off -mta=off
+        & $tar.Source --format zip -c -f $temporaryArchive CrossPlatformStitch
         if ($LASTEXITCODE -ne 0) {
-            throw "7-Zip failed to create the release package."
+            throw "tar failed to create the release package."
         }
     }
     finally {
@@ -130,9 +107,9 @@ try {
         $utf8NoBom
     )
 
-    & $sevenZip test $archivePath
+    & $tar.Source -t -f $archivePath *> $null
     if ($LASTEXITCODE -ne 0) {
-        throw "7-Zip validation failed for $archivePath."
+        throw "tar validation failed for $archivePath."
     }
     Write-Host "Created $archivePath"
 }
