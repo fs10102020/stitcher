@@ -492,6 +492,7 @@ jobs:
             -KeyExportPolicy Exportable -KeySpec Signature -KeyLength 2048 `
             -HashAlgorithm SHA256 -NotAfter (Get-Date).AddYears(1)
           $password = [Convert]::ToBase64String([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(24))
+          Write-Host "::add-mask::$password"
           $pfxPath = Join-Path $env:RUNNER_TEMP "stitcher-ci-signing.pfx"
           Export-PfxCertificate -Cert $cert -FilePath $pfxPath `
             -Password (ConvertTo-SecureString $password -AsPlainText -Force) | Out-Null

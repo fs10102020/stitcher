@@ -1,0 +1,53 @@
+name: Benchmark baseline refresh
+
+# One-shot helper for recording a fresh fixture benchmark baseline after the
+# hosted runner image hardware changes (the Quality gates job compares against
+# the committed fixtures/baseline.json with a 0.15 relative tolerance).
+# Run it, download the baseline.json artifact, commit it, and push.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: benchmark-baseline
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: '1'
+
+jobs:
+  benchmark:
+    name: Record the fixture benchmark baseline
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # v1
+
+      - name: Cache Cargo
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.4.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-benchmark-${{ hashFiles('Cargo.lock') }}
+
+      - name: Save the fixture benchmark baseline
+        env:
+          CARGO_BUILD_JOBS: '2'
+          RAYON_NUM_THREADS: '2'
+        run: |
+          cargo run --locked --bin stitch-cli -- benchmark fixtures/ \
+            --baseline save --baseline-path fixtures/baseline.json
+
+      - uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1 # v4.6.1
+        with:
+          name: baseline.json
+          if-no-files-found: error
+          retention-days: 30
+          path: fixtures/baseline.json

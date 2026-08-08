@@ -266,9 +266,9 @@ jobs:
           nohup "$ANDROID_HOME/emulator/emulator" -avd ci \
             -no-window -no-audio -no-boot-anim -no-snapshot \
             -gpu swiftshader_indirect >/tmp/emulator.log 2>&1 &
-          adb wait-for-device
+          "$ANDROID_HOME/platform-tools/adb" wait-for-device
           for _ in $(seq 1 120); do
-            if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+            if [ "$("$ANDROID_HOME/platform-tools/adb" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
               exit 0
             fi
             sleep 5
@@ -282,7 +282,7 @@ jobs:
 
       - name: Shut down the emulator
         if: always()
-        run: adb emu kill || true
+        run: ${ANDROID_HOME}/platform-tools/adb emu kill || true
 
   windows-debug:
     name: Windows Rust tests, Flutter tests, and app build
@@ -343,6 +343,7 @@ jobs:
             -KeyExportPolicy Exportable -KeySpec Signature -KeyLength 2048 `
             -HashAlgorithm SHA256 -NotAfter (Get-Date).AddYears(1)
           $password = [Convert]::ToBase64String([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(24))
+          Write-Host "::add-mask::$password"
           $pfxPath = Join-Path $env:RUNNER_TEMP "stitcher-ci-signing.pfx"
           Export-PfxCertificate -Cert $cert -FilePath $pfxPath `
             -Password (ConvertTo-SecureString $password -AsPlainText -Force) | Out-Null

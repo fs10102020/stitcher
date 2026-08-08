@@ -3,6 +3,10 @@ include: package:flutter_lints/flutter.yaml
 analyzer:
   exclude:
     - build/**
+    # Cargokit's nested build_tool package resolves its own dependencies only
+    # during a Flutter build; analyzing it before any build reports spurious
+    # unresolved imports. It is third-party build tooling, not app code.
+    - rust_builder/cargokit/**
 
 linter:
   rules:
