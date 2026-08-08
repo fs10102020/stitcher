@@ -111,7 +111,7 @@ if ($SourceDateEpoch -lt 0) { throw "SourceDateEpoch must be non-negative." }
 if ($IdentityName -notmatch '^[A-Za-z0-9.-]{3,50}$') {
     throw "IdentityName must be the reserved 3-50 character MSIX package identity."
 }
-if ($TimestampUrl -notmatch '^https://') { throw "TimestampUrl must use HTTPS." }
+if ($TimestampUrl -notmatch '^https?://') { throw "TimestampUrl must use HTTP(S)." }
 
 $resolvedBundle = (Resolve-Path -LiteralPath $BundleDir).Path
 $resolvedCli = (Resolve-Path -LiteralPath $CliPath).Path

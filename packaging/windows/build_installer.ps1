@@ -47,7 +47,7 @@ function Resolve-WindowsSdkTool([string]$ToolName, [string]$ExplicitPath) {
 if ($Version -notmatch '^[0-9A-Za-z][0-9A-Za-z._+-]*$') { throw "Unsafe package version: $Version" }
 if ($Architecture -notmatch '^[0-9A-Za-z_-]+$') { throw "Unsafe package architecture: $Architecture" }
 if ($SourceDateEpoch -lt 0) { throw "SourceDateEpoch must be non-negative." }
-if ($TimestampUrl -notmatch '^https://') { throw "TimestampUrl must use HTTPS." }
+if ($TimestampUrl -notmatch '^https?://') { throw "TimestampUrl must use HTTP(S)." }
 
 $resolvedBundle = (Resolve-Path -LiteralPath $BundleDir).Path
 $resolvedCli = (Resolve-Path -LiteralPath $CliPath).Path

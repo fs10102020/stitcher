@@ -404,11 +404,12 @@ jobs:
             "${GITHUB_SHA}" \
             "${FLUTTER_VERSION}"
           bundle="dist/linux/stitcher-${RELEASE_VERSION}-linux-x86_64.flatpak"
-          sha256sum --check --strict "${bundle}.sha256"
+          cd dist/linux
+          sha256sum --check --strict "stitcher-${RELEASE_VERSION}-linux-x86_64.flatpak.sha256"
           verification_repo="${RUNNER_TEMP}/stitcher-flatpak-verification"
           mkdir -p "${verification_repo}"
           ostree --repo="${verification_repo}" init --mode=archive-z2
-          flatpak build-import-bundle "${verification_repo}" "${bundle}"
+          flatpak build-import-bundle "${verification_repo}" "${GITHUB_WORKSPACE}/${bundle}"
           ref="app/com.crossplatformstitch.Stitcher/x86_64/stable"
           ostree --repo="${verification_repo}" rev-parse "${ref}" >/dev/null
           ostree --repo="${verification_repo}" ls "${ref}" /files/bin/stitcher >/dev/null
