@@ -1,0 +1,39 @@
+name: cert diagnostic
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - shell: pwsh
+        run: |
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert `
+            -Subject "CN=Cross-Platform Stitch CI" `
+            -CertStoreLocation Cert:\CurrentUser\My `
+            -KeyExportPolicy Exportable -KeySpec Signature -KeyLength 2048 `
+            -HashAlgorithm SHA256 -NotAfter (Get-Date).AddYears(1)
+          $password = [Convert]::ToBase64String([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(24))
+          Write-Host "password len: $($password.Length)"
+          $pfxPath = Join-Path $env:RUNNER_TEMP "probe.pfx"
+          Export-PfxCertificate -Cert $cert -FilePath $pfxPath `
+            -Password (ConvertTo-SecureString $password -AsPlainText -Force) | Out-Null
+          $reloaded = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
+            $pfxPath, $password,
+            [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet
+          )
+          Write-Host "reloaded OK: $($reloaded.Thumbprint)"
+          try {
+            $wrong = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
+              $pfxPath, 'wrong-password',
+              [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet
+            )
+            Write-Host "wrong password unexpectedly loaded"
+          } catch {
+            Write-Host "wrong password rejected as expected"
+          }
