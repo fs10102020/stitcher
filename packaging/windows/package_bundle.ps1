@@ -112,7 +112,7 @@ try {
     Remove-Item -LiteralPath $temporaryArchive -Force -ErrorAction SilentlyContinue
     Push-Location $stageRoot
     try {
-        & $sevenZip.Source add -bd -y -tzip $temporaryArchive CrossPlatformStitch `
+        & $sevenZip add -bd -y -tzip $temporaryArchive CrossPlatformStitch `
             -mx=9 -mtc=off -mta=off
         if ($LASTEXITCODE -ne 0) {
             throw "7-Zip failed to create the release package."
@@ -130,7 +130,7 @@ try {
         $utf8NoBom
     )
 
-    & $sevenZip.Source test $archivePath
+    & $sevenZip test $archivePath
     if ($LASTEXITCODE -ne 0) {
         throw "7-Zip validation failed for $archivePath."
     }

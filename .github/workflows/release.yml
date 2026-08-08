@@ -72,7 +72,8 @@ jobs:
 
       - name: Derive reproducible release metadata
         run: |
-          echo "RELEASE_VERSION=${GITHUB_REF_NAME#v}" >> "${GITHUB_ENV}"
+          RELEASE_VERSION="${{ inputs.dry_run == true && inputs.version || github.ref_name }}"
+          echo "RELEASE_VERSION=${RELEASE_VERSION#v}" >> "${GITHUB_ENV}"
           echo "SOURCE_DATE_EPOCH=$(git show --no-patch --format=%ct "${GITHUB_SHA}")" >> "${GITHUB_ENV}"
 
       - uses: actions/setup-java@d7793b545071e98d581d3bf084a51c3213318a07 # v4.7.0
@@ -232,7 +233,8 @@ jobs:
 
       - name: Derive reproducible release metadata
         run: |
-          echo "RELEASE_VERSION=${GITHUB_REF_NAME#v}" >> "${GITHUB_ENV}"
+          RELEASE_VERSION="${{ inputs.dry_run == true && inputs.version || github.ref_name }}"
+          echo "RELEASE_VERSION=${RELEASE_VERSION#v}" >> "${GITHUB_ENV}"
           echo "SOURCE_DATE_EPOCH=$(git show --no-patch --format=%ct "${GITHUB_SHA}")" >> "${GITHUB_ENV}"
 
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.19.0
@@ -439,7 +441,8 @@ jobs:
       - name: Derive reproducible release metadata
         shell: bash
         run: |
-          echo "RELEASE_VERSION=${GITHUB_REF_NAME#v}" >> "${GITHUB_ENV}"
+          RELEASE_VERSION="${{ inputs.dry_run == true && inputs.version || github.ref_name }}"
+          echo "RELEASE_VERSION=${RELEASE_VERSION#v}" >> "${GITHUB_ENV}"
           echo "SOURCE_DATE_EPOCH=$(git show --no-patch --format=%ct "${GITHUB_SHA}")" >> "${GITHUB_ENV}"
 
       - name: Validate and stage Windows package-signing prerequisites
@@ -680,7 +683,9 @@ jobs:
 
       - name: Derive release version
         shell: bash
-        run: echo "RELEASE_VERSION=${GITHUB_REF_NAME#v}" >> "${GITHUB_ENV}"
+        run: |
+          RELEASE_VERSION="${{ inputs.dry_run == true && inputs.version || github.ref_name }}"
+          echo "RELEASE_VERSION=${RELEASE_VERSION#v}" >> "${GITHUB_ENV}"
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
