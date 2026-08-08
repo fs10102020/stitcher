@@ -452,6 +452,7 @@ jobs:
           WINDOWS_SIGNING_PFX_BASE64: ${{ secrets.WINDOWS_SIGNING_PFX_BASE64 }}
           WINDOWS_SIGNING_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PFX_PASSWORD }}
           WINDOWS_PACKAGE_IDENTITY_NAME: ${{ secrets.WINDOWS_PACKAGE_IDENTITY_NAME }}
+          WINDOWS_PACKAGE_PUBLISHER_DISPLAY_NAME: ${{ secrets.WINDOWS_PACKAGE_PUBLISHER_DISPLAY_NAME }}
           WINDOWS_SIGNING_CERT_THUMBPRINT: ${{ secrets.WINDOWS_SIGNING_CERT_THUMBPRINT }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:WINDOWS_SIGNING_PFX_BASE64)) {
@@ -484,6 +485,17 @@ jobs:
           }
           "WINDOWS_SIGNING_PFX_PATH=$certificatePath" |
             Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          # Persist the remaining signing inputs to GITHUB_ENV so later steps
+          # consume one source of truth. GitHub masks these secret values in
+          # logs automatically.
+          "WINDOWS_SIGNING_PFX_PASSWORD=$env:WINDOWS_SIGNING_PFX_PASSWORD" |
+            Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "WINDOWS_PACKAGE_IDENTITY_NAME=$env:WINDOWS_PACKAGE_IDENTITY_NAME" |
+            Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          if (-not [string]::IsNullOrWhiteSpace($env:WINDOWS_PACKAGE_PUBLISHER_DISPLAY_NAME)) {
+            "WINDOWS_PACKAGE_PUBLISHER_DISPLAY_NAME=$env:WINDOWS_PACKAGE_PUBLISHER_DISPLAY_NAME" |
+              Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          }
 
       - name: Create ephemeral code-signing certificate (dry run)
         if: ${{ inputs.dry_run }}
@@ -573,7 +585,6 @@ jobs:
       - name: Build signed and timestamped Windows installer with file associations
         shell: pwsh
         env:
-          WINDOWS_SIGNING_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PFX_PASSWORD }}
           WINDOWS_SIGNING_TIMESTAMP_URL: ${{ secrets.WINDOWS_SIGNING_TIMESTAMP_URL }}
         run: |
           $timestampUrl = $env:WINDOWS_SIGNING_TIMESTAMP_URL
@@ -596,9 +607,6 @@ jobs:
       - name: Build signed, versioned MSIX package
         shell: pwsh
         env:
-          WINDOWS_SIGNING_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PFX_PASSWORD }}
-          WINDOWS_PACKAGE_IDENTITY_NAME: ${{ secrets.WINDOWS_PACKAGE_IDENTITY_NAME }}
-          WINDOWS_PACKAGE_PUBLISHER_DISPLAY_NAME: ${{ secrets.WINDOWS_PACKAGE_PUBLISHER_DISPLAY_NAME }}
           WINDOWS_SIGNING_TIMESTAMP_URL: ${{ secrets.WINDOWS_SIGNING_TIMESTAMP_URL }}
         run: |
           $timestampUrl = $env:WINDOWS_SIGNING_TIMESTAMP_URL

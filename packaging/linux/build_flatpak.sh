@@ -62,6 +62,9 @@ for recipe in \
   com.crossplatformstitch.Stitcher.yml; do
   install -m 0644 "$script_dir/$recipe" "$recipe_root/$recipe"
 done
+# The manifest references ../../LICENSE relative to itself, which resolves
+# to the staging root; stage the repository license there.
+install -m 0644 "$script_dir/../../LICENSE" "$stage_root/LICENSE"
 
 release_date="$(date --utc --date="@$source_date_epoch" +%F)"
 python3 - "$recipe_root/com.crossplatformstitch.Stitcher.metainfo.xml" "$version" "$release_date" <<'PY'
