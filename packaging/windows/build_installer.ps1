@@ -10,7 +10,7 @@ param(
     [Parameter(Mandatory = $true)] [string]$FlutterVersion,
     [Parameter(Mandatory = $true)] [string]$CertificatePath,
     [Parameter(Mandatory = $true)] [string]$CertificatePassword,
-    [string]$TimestampUrl = "https://timestamp.digicert.com",
+    [string]$TimestampUrl = "http://timestamp.digicert.com",
     [string]$InnoSetupPath = "",
     [string]$SignToolPath = ""
 )

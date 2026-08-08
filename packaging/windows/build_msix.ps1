@@ -12,7 +12,7 @@ param(
     [Parameter(Mandatory = $true)] [string]$CertificatePath,
     [Parameter(Mandatory = $true)] [string]$CertificatePassword,
     [string]$PublisherDisplayName = "",
-    [string]$TimestampUrl = "https://timestamp.digicert.com",
+    [string]$TimestampUrl = "http://timestamp.digicert.com",
     [string]$MakeAppxPath = "",
     [string]$SignToolPath = "",
     [string]$IconPath = ""

@@ -589,7 +589,7 @@ jobs:
         run: |
           $timestampUrl = $env:WINDOWS_SIGNING_TIMESTAMP_URL
           if ([string]::IsNullOrWhiteSpace($timestampUrl)) {
-            $timestampUrl = "https://timestamp.digicert.com"
+            $timestampUrl = "http://timestamp.digicert.com"
           }
           packaging/windows/build_installer.ps1 `
             -BundleDir apps/stitcher/build/windows/x64/runner/Release `
@@ -611,7 +611,7 @@ jobs:
         run: |
           $timestampUrl = $env:WINDOWS_SIGNING_TIMESTAMP_URL
           if ([string]::IsNullOrWhiteSpace($timestampUrl)) {
-            $timestampUrl = "https://timestamp.digicert.com"
+            $timestampUrl = "http://timestamp.digicert.com"
           }
           packaging/windows/build_msix.ps1 `
             -BundleDir apps/stitcher/build/windows/x64/runner/Release `
