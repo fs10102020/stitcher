@@ -43,7 +43,9 @@ Phase 2: Fix Lifecycles
 - [x] 8. Add bounded retention or terminal cleanup for abandoned Rust operations.
 Acceptance: route disposal cannot strand an operation; cancellation works during every phase; stale preview results cannot overwrite current state; redaction preview and export are opaque.
 Phase 3: Enforce Memory
-- [ ] 1. Instrument first: capture peak RSS, allocation high-water, per-stage time, and cancellation latency for representative fixtures.
+- [x] 1. Instrument first: capture peak RSS, allocation high-water, per-stage time, and cancellation latency for representative fixtures.
+
+  `stitch-cli benchmark` now reports per-category decode/grouping/alignment/stitch millis, baseline RSS (`VmRSS`), process peak RSS (`VmHWM`), per-category RSS high-water deltas, and `--cancel-probe` renders the largest fixture with mid-render cancellation and reports unwind latency (0.29 ms observed in a local debug run; row-granularity checks keep it far under the 250 ms target). Old baselines still parse (`#[serde(default)]`); `--baseline compare` is unchanged.
 - [x] 2. Introduce one typed render-budget reservation object shared by source decode, codec buffers, reconstruction, annotation assets, resized overlays, and effect scratch buffers.
 - [x] 3. Probe dimensions and metadata before full decode.
 - [x] 4. Implement a true sRGB RGBA8 identity path that does not allocate RGBA16.
