@@ -4,8 +4,10 @@ use std::path::Path;
 
 use flate2::write::ZlibEncoder;
 
+use crate::{FormatError, FormatResult};
+
 pub const MAX_PDF_PAGE_POINTS: f64 = 14_400.0;
-type RgbaWriter = Box<dyn FnMut(&mut dyn Write) -> Result<(), String>>;
+type RgbaWriter = Box<dyn FnMut(&mut dyn Write) -> FormatResult<()>>;
 
 /// A page source consumed by [`multipage_pdf_stream`].  The callback writes
 /// raw RGBA bytes in row-major order and is invoked once, so callers may back
@@ -28,7 +30,7 @@ impl PdfPageSource {
             write_rgba: Box::new(move |writer| {
                 std::io::copy(&mut reader, writer)
                     .map(|_| ())
-                    .map_err(|error| format!("read PDF page pixels: {error}"))
+                    .map_err(|error| FormatError::io("read PDF page pixels", error))
             }),
         }
     }
@@ -42,16 +44,21 @@ pub fn multipage_pdf_stream<F>(
     path: &Path,
     title: &str,
     mut next_page: F,
-) -> Result<(), String>
+) -> FormatResult<()>
 where
-    F: FnMut(usize) -> Result<PdfPageSource, String>,
+    F: FnMut(usize) -> FormatResult<PdfPageSource>,
 {
     if page_count == 0 {
-        return Err("cannot generate a PDF without pages".into());
+        return Err(FormatError::invalid_input(
+            "cannot generate a PDF without pages",
+        ));
     }
 
-    let info_id = 3 + page_count * 3;
-    let file = File::create(path).map_err(|error| format!("create PDF: {error}"))?;
+    let info_id = page_count
+        .checked_mul(3)
+        .and_then(|value| value.checked_add(3))
+        .ok_or_else(|| FormatError::invalid_input("PDF page count overflows this platform"))?;
+    let file = File::create(path).map_err(|error| FormatError::io("create PDF", error))?;
     let mut writer = BufWriter::new(file);
     let mut position = 0u64;
     let mut offsets = vec![0u64; info_id];
@@ -79,7 +86,9 @@ where
     for index in 0..page_count {
         let mut page = next_page(index)?;
         if page.width == 0 || page.height == 0 {
-            return Err("PDF pages must have non-zero dimensions".into());
+            return Err(FormatError::invalid_input(
+                "PDF pages must have non-zero dimensions",
+            ));
         }
         let page_id = 3 + index * 3;
         let content_id = page_id + 1;
@@ -163,7 +172,7 @@ where
     )?;
     writer
         .flush()
-        .map_err(|error| format!("flush PDF: {error}"))
+        .map_err(|error| FormatError::io("flush PDF", error))
 }
 
 fn pdf_page_size(width: u32, height: u32) -> (f64, f64) {
@@ -189,7 +198,7 @@ fn write_object(
     offsets: &mut [u64],
     id: usize,
     bytes: &[u8],
-) -> Result<(), String> {
+) -> FormatResult<()> {
     offsets[id - 1] = *position;
     write_counted(writer, position, format!("{id} 0 obj\n").as_bytes())?;
     write_counted(writer, position, bytes)?;
@@ -203,7 +212,7 @@ fn write_stream_object(
     id: usize,
     dictionary: &str,
     data: &[u8],
-) -> Result<(), String> {
+) -> FormatResult<()> {
     let header = format!("<< {dictionary} /Length {} >>\nstream\n", data.len());
     offsets[id - 1] = *position;
     write_counted(writer, position, format!("{id} 0 obj\n").as_bytes())?;
@@ -220,18 +229,19 @@ fn write_spooled_stream_object(
     dictionary: &str,
     path: &Path,
     length: u64,
-) -> Result<(), String> {
+) -> FormatResult<()> {
     let header = format!("<< {dictionary} /Length {length} >>\nstream\n");
     offsets[id - 1] = *position;
     write_counted(writer, position, format!("{id} 0 obj\n").as_bytes())?;
     write_counted(writer, position, header.as_bytes())?;
-    let mut input =
-        BufReader::new(File::open(path).map_err(|error| format!("open PDF page spool: {error}"))?);
+    let mut input = BufReader::new(
+        File::open(path).map_err(|error| FormatError::io("open PDF page spool", error))?,
+    );
     let mut buffer = [0u8; 64 * 1024];
     loop {
         let read = input
             .read(&mut buffer)
-            .map_err(|error| format!("read PDF page spool: {error}"))?;
+            .map_err(|error| FormatError::io("read PDF page spool", error))?;
         if read == 0 {
             break;
         }
@@ -243,9 +253,9 @@ fn write_spooled_stream_object(
 fn temporary_page_spool(
     destination: &Path,
     index: usize,
-) -> Result<(tempfile::NamedTempFile, std::path::PathBuf), String> {
+) -> FormatResult<(tempfile::NamedTempFile, std::path::PathBuf)> {
     let parent = destination.parent().unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent).map_err(|error| format!("create PDF directory: {error}"))?;
+    fs::create_dir_all(parent).map_err(|error| FormatError::io("create PDF directory", error))?;
     let name = destination
         .file_name()
         .and_then(|name| name.to_str())
@@ -254,28 +264,28 @@ fn temporary_page_spool(
         .prefix(&format!(".{name}.{index}."))
         .suffix(".pdf-page")
         .tempfile_in(parent)
-        .map_err(|error| format!("reserve temporary PDF page spool: {error}"))?;
+        .map_err(|error| FormatError::io("reserve temporary PDF page spool", error))?;
     let path = file.path().to_path_buf();
     Ok((file, path))
 }
 
-fn flatten_page_to_spool(page: &mut PdfPageSource, file: &mut File) -> Result<u64, String> {
+fn flatten_page_to_spool(page: &mut PdfPageSource, file: &mut File) -> FormatResult<u64> {
     let expected_rgba = u64::from(page.width)
         .checked_mul(u64::from(page.height))
         .and_then(|pixels| pixels.checked_mul(4))
-        .ok_or_else(|| "PDF page dimensions overflow this platform".to_string())?;
+        .ok_or_else(|| FormatError::invalid_input("PDF page dimensions overflow this platform"))?;
     let mut zlib = ZlibEncoder::new(BufWriter::new(file), flate2::Compression::default());
     let mut rgb = RgbaToRgb::new(&mut zlib, expected_rgba);
-    (page.write_rgba)(&mut rgb).map_err(|error| format!("write PDF page pixels: {error}"))?;
+    (page.write_rgba)(&mut rgb).map_err(|error| error.with_context("write PDF page pixels"))?;
     rgb.finish()
-        .map_err(|error| format!("finish PDF image stream: {error}"))?;
+        .map_err(|error| FormatError::encoding("finish PDF image stream", error))?;
     zlib.try_finish()
-        .map_err(|error| format!("finish PDF image stream: {error}"))?;
+        .map_err(|error| FormatError::encoding("finish PDF image stream", error))?;
     let compressed_len = zlib.total_out();
     zlib.finish()
-        .map_err(|error| format!("finalize PDF image stream: {error}"))?
+        .map_err(|error| FormatError::encoding("finalize PDF image stream", error))?
         .flush()
-        .map_err(|error| format!("flush PDF image stream: {error}"))?;
+        .map_err(|error| FormatError::encoding("flush PDF image stream", error))?;
     Ok(compressed_len)
 }
 
@@ -339,11 +349,13 @@ impl<W: Write> Write for RgbaToRgb<'_, W> {
     }
 }
 
-fn write_counted(writer: &mut impl Write, position: &mut u64, bytes: &[u8]) -> Result<(), String> {
+fn write_counted(writer: &mut impl Write, position: &mut u64, bytes: &[u8]) -> FormatResult<()> {
     writer
         .write_all(bytes)
-        .map_err(|error| format!("write PDF: {error}"))?;
-    *position += bytes.len() as u64;
+        .map_err(|error| FormatError::io("write PDF", error))?;
+    *position = position
+        .checked_add(bytes.len() as u64)
+        .ok_or_else(|| FormatError::invalid_input("PDF output size overflows this platform"))?;
     Ok(())
 }
 
@@ -371,7 +383,7 @@ mod tests {
                     Box::new(move |writer| {
                         writer
                             .write_all(data.as_raw())
-                            .map_err(|error| format!("write PDF page pixels: {error}"))
+                            .map_err(|error| FormatError::io("write PDF page pixels", error))
                     })
                 },
             })
@@ -407,7 +419,7 @@ mod tests {
                         Box::new(move |writer| {
                             writer
                                 .write_all(data.as_raw())
-                                .map_err(|error| format!("write PDF page pixels: {error}"))
+                                .map_err(|error| FormatError::io("write PDF page pixels", error))
                         })
                     },
                 })
@@ -431,6 +443,6 @@ mod tests {
         )
         .expect_err("empty PDF should be rejected");
 
-        assert!(error.contains("without pages"));
+        assert!(error.to_string().contains("without pages"));
     }
 }
