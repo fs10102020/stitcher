@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/intl.dart';
 import 'package:stitcher/l10n/app_localizations.dart';
 import 'package:stitcher_domain/stitcher_domain.dart';
 import 'package:stitcher_widgets/stitcher_widgets.dart';
@@ -357,11 +358,7 @@ class _ProjectCardState extends ConsumerState<_ProjectCard> {
   Widget build(BuildContext context) {
     final project = widget.project;
     final strings = AppLocalizations.of(context);
-    final opened = project.lastOpenedAtUtc
-        .toLocal()
-        .toString()
-        .split('.')
-        .first;
+    final opened = _localizedOpenedAt(context, project.lastOpenedAtUtc);
     return Card(
       clipBehavior: Clip.antiAlias,
       child: Column(
@@ -514,4 +511,13 @@ bool _shouldAttemptProjectRecovery(Object loadError) {
       loadError.recoverable &&
       (loadError.code == 'projectPrimaryMissing' ||
           loadError.code == 'projectPrimaryCorrupt');
+}
+
+/// Locale-aware "last opened" timestamp (short date + local time).
+String _localizedOpenedAt(BuildContext context, DateTime lastOpenedAtUtc) {
+  final locale = AppLocalizations.of(context).localeName;
+  final local = lastOpenedAtUtc.toLocal();
+  final date = DateFormat.yMMMd(locale).format(local);
+  final time = DateFormat.Hm(locale).format(local);
+  return '$date · $time';
 }
