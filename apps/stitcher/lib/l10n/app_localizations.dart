@@ -1724,6 +1724,42 @@ abstract class AppLocalizations {
   /// **'JPEG quality: {quality}%'**
   String exportJpegQuality(int quality);
 
+  /// No description provided for @exportJpegDimensionLimitTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Too wide for JPEG'**
+  String get exportJpegDimensionLimitTitle;
+
+  /// No description provided for @exportJpegDimensionLimitMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'JPEG supports at most 65,535 pixels per side, and this project is {width} × {height} px. Choose a different format or scale the export down.'**
+  String exportJpegDimensionLimitMessage(int width, int height);
+
+  /// No description provided for @exportJpegRecommendSlices.
+  ///
+  /// In en, this message translates to:
+  /// **'Export as sliced PNGs'**
+  String get exportJpegRecommendSlices;
+
+  /// No description provided for @exportJpegRecommendPdf.
+  ///
+  /// In en, this message translates to:
+  /// **'Export as PDF pages'**
+  String get exportJpegRecommendPdf;
+
+  /// No description provided for @exportJpegRecommendScale.
+  ///
+  /// In en, this message translates to:
+  /// **'Scale to a smaller size'**
+  String get exportJpegRecommendScale;
+
+  /// No description provided for @exportJpegScaledTo.
+  ///
+  /// In en, this message translates to:
+  /// **'Export dimension set to {dimension} px so the JPEG limit is satisfied.'**
+  String exportJpegScaledTo(int dimension);
+
   /// No description provided for @exportPdfDescription.
   ///
   /// In en, this message translates to:

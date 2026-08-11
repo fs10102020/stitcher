@@ -1045,6 +1045,28 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get exportJpegDimensionLimitTitle => 'Too wide for JPEG';
+
+  @override
+  String exportJpegDimensionLimitMessage(int width, int height) {
+    return 'JPEG supports at most 65,535 pixels per side, and this project is $width × $height px. Choose a different format or scale the export down.';
+  }
+
+  @override
+  String get exportJpegRecommendSlices => 'Export as sliced PNGs';
+
+  @override
+  String get exportJpegRecommendPdf => 'Export as PDF pages';
+
+  @override
+  String get exportJpegRecommendScale => 'Scale to a smaller size';
+
+  @override
+  String exportJpegScaledTo(int dimension) {
+    return 'Export dimension set to $dimension px so the JPEG limit is satisfied.';
+  }
+
+  @override
   String get exportPdfDescription =>
       'Long results are exported as a multi-page PDF.';
 

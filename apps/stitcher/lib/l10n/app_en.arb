@@ -411,6 +411,18 @@
   "@exportJpegQuality": {
     "placeholders": {"quality": {"type": "int"}}
   },
+  "exportJpegDimensionLimitTitle": "Too wide for JPEG",
+  "exportJpegDimensionLimitMessage": "JPEG supports at most 65,535 pixels per side, and this project is {width} × {height} px. Choose a different format or scale the export down.",
+  "@exportJpegDimensionLimitMessage": {
+    "placeholders": {"width": {"type": "int"}, "height": {"type": "int"}}
+  },
+  "exportJpegRecommendSlices": "Export as sliced PNGs",
+  "exportJpegRecommendPdf": "Export as PDF pages",
+  "exportJpegRecommendScale": "Scale to a smaller size",
+  "exportJpegScaledTo": "Export dimension set to {dimension} px so the JPEG limit is satisfied.",
+  "@exportJpegScaledTo": {
+    "placeholders": {"dimension": {"type": "int"}}
+  },
   "exportPdfDescription": "Long results are exported as a multi-page PDF.",
   "exportSlicedPngDescription": "Long results will be split into viewer-friendly PNG slices.",
   "exportMaximumDimensionLabel": "Maximum output dimension",

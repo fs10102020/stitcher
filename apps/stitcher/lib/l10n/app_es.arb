@@ -277,6 +277,18 @@
   "exportFormatPdf": "PDF",
   "exportFormatSlicedPng": "PNG dividido",
   "exportJpegQuality": "Calidad JPEG: {quality}%",
+  "exportJpegDimensionLimitTitle": "Demasiado grande para JPEG",
+  "exportJpegDimensionLimitMessage": "JPEG admite como máximo 65 535 píxeles por lado, y este proyecto mide {width} × {height} px. Elige otro formato o reduce la escala de la exportación.",
+  "@exportJpegDimensionLimitMessage": {
+    "placeholders": {"width": {"type": "int"}, "height": {"type": "int"}}
+  },
+  "exportJpegRecommendSlices": "Exportar como PNG dividido",
+  "exportJpegRecommendPdf": "Exportar como páginas PDF",
+  "exportJpegRecommendScale": "Reducir la escala",
+  "exportJpegScaledTo": "Dimensión de exportación fijada a {dimension} px para cumplir el límite de JPEG.",
+  "@exportJpegScaledTo": {
+    "placeholders": {"dimension": {"type": "int"}}
+  },
   "exportPdfDescription": "Los resultados largos se exportan como un PDF de varias páginas.",
   "exportSlicedPngDescription": "Los resultados largos se dividirán en imágenes PNG fáciles de visualizar.",
   "exportMaximumDimensionLabel": "Dimensión máxima de salida",
