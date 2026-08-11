@@ -38,7 +38,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.12.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1883286505;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1722202572;
 
 // Section: executor
 
@@ -221,6 +221,45 @@ fn wire__crate__api__create_project_impl(
         },
     )
 }
+fn wire__crate__api__delete_annotation_asset_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "delete_annotation_asset",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_project_dir = <String>::sse_decode(&mut deserializer);
+            let api_managed_projects_root = <String>::sse_decode(&mut deserializer);
+            let api_relative_path = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, crate::operation::BridgeError>((move || {
+                    let output_ok = crate::api::delete_annotation_asset(
+                        api_project_dir,
+                        api_managed_projects_root,
+                        api_relative_path,
+                    )?;
+                    Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__api__delete_masks_at_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -254,6 +293,41 @@ fn wire__crate__api__delete_masks_at_impl(
                         api_seam_id,
                         api_mask_indices,
                     )?;
+                    Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__api__delete_project_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "delete_project",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_project_dir = <String>::sse_decode(&mut deserializer);
+            let api_managed_projects_root = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, crate::operation::BridgeError>((move || {
+                    let output_ok =
+                        crate::api::delete_project(api_project_dir, api_managed_projects_root)?;
                     Ok(output_ok)
                 })())
             }
@@ -356,6 +430,45 @@ fn wire__crate__api__group_assets_impl(
             move |context| {
                 transform_result_sse::<_, crate::operation::BridgeError>((move || {
                     let output_ok = crate::api::group_assets(api_assets)?;
+                    Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__api__import_annotation_asset_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "import_annotation_asset",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_project_dir = <String>::sse_decode(&mut deserializer);
+            let api_managed_projects_root = <String>::sse_decode(&mut deserializer);
+            let api_source_path = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, crate::operation::BridgeError>((move || {
+                    let output_ok = crate::api::import_annotation_asset(
+                        api_project_dir,
+                        api_managed_projects_root,
+                        api_source_path,
+                    )?;
                     Ok(output_ok)
                 })())
             }
@@ -561,6 +674,43 @@ fn wire__crate__api__reorder_project_sources_impl(
                     let output_ok = crate::api::reorder_project_sources(
                         api_project_dir,
                         api_ordered_source_ids,
+                    )?;
+                    Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__api__request_discovery_thumbnail_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "request_discovery_thumbnail",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_source_path = <String>::sse_decode(&mut deserializer);
+            let api_max_dimension = <u32>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, crate::operation::BridgeError>((move || {
+                    let output_ok = crate::api::request_discovery_thumbnail(
+                        api_source_path,
+                        api_max_dimension,
                     )?;
                     Ok(output_ok)
                 })())
@@ -1929,31 +2079,35 @@ fn pde_ffi_dispatcher_primary_impl(
         3 => wire__crate__operation__cancel_operation_impl(port, ptr, rust_vec_len, data_len),
         4 => wire__crate__api__clear_masks_impl(port, ptr, rust_vec_len, data_len),
         5 => wire__crate__api__create_project_impl(port, ptr, rust_vec_len, data_len),
-        6 => wire__crate__api__delete_masks_at_impl(port, ptr, rust_vec_len, data_len),
-        7 => wire__crate__api__export_project_impl(port, ptr, rust_vec_len, data_len),
-        8 => wire__crate__operation__forget_operation_impl(port, ptr, rust_vec_len, data_len),
-        9 => wire__crate__api__group_assets_impl(port, ptr, rust_vec_len, data_len),
-        10 => wire__crate__api__load_project_impl(port, ptr, rust_vec_len, data_len),
-        11 => wire__crate__watch__poll_folder_watch_impl(port, ptr, rust_vec_len, data_len),
-        12 => wire__crate__operation__poll_operation_impl(port, ptr, rust_vec_len, data_len),
-        13 => wire__crate__api__reanalyze_join_impl(port, ptr, rust_vec_len, data_len),
-        14 => wire__crate__api__recover_project_impl(port, ptr, rust_vec_len, data_len),
-        15 => wire__crate__api__reorder_project_sources_impl(port, ptr, rust_vec_len, data_len),
-        16 => wire__crate__api__request_preview_impl(port, ptr, rust_vec_len, data_len),
-        17 => {
+        6 => wire__crate__api__delete_annotation_asset_impl(port, ptr, rust_vec_len, data_len),
+        7 => wire__crate__api__delete_masks_at_impl(port, ptr, rust_vec_len, data_len),
+        8 => wire__crate__api__delete_project_impl(port, ptr, rust_vec_len, data_len),
+        9 => wire__crate__api__export_project_impl(port, ptr, rust_vec_len, data_len),
+        10 => wire__crate__operation__forget_operation_impl(port, ptr, rust_vec_len, data_len),
+        11 => wire__crate__api__group_assets_impl(port, ptr, rust_vec_len, data_len),
+        12 => wire__crate__api__import_annotation_asset_impl(port, ptr, rust_vec_len, data_len),
+        13 => wire__crate__api__load_project_impl(port, ptr, rust_vec_len, data_len),
+        14 => wire__crate__watch__poll_folder_watch_impl(port, ptr, rust_vec_len, data_len),
+        15 => wire__crate__operation__poll_operation_impl(port, ptr, rust_vec_len, data_len),
+        16 => wire__crate__api__reanalyze_join_impl(port, ptr, rust_vec_len, data_len),
+        17 => wire__crate__api__recover_project_impl(port, ptr, rust_vec_len, data_len),
+        18 => wire__crate__api__reorder_project_sources_impl(port, ptr, rust_vec_len, data_len),
+        19 => wire__crate__api__request_discovery_thumbnail_impl(port, ptr, rust_vec_len, data_len),
+        20 => wire__crate__api__request_preview_impl(port, ptr, rust_vec_len, data_len),
+        21 => {
             wire__crate__api__request_selected_seam_preview_impl(port, ptr, rust_vec_len, data_len)
         }
-        18 => wire__crate__api__reset_seam_to_automatic_impl(port, ptr, rust_vec_len, data_len),
-        19 => wire__crate__api__select_video_keyframes_impl(port, ptr, rust_vec_len, data_len),
-        20 => wire__crate__api__set_composition_mode_impl(port, ptr, rust_vec_len, data_len),
-        21 => wire__crate__api__set_export_settings_impl(port, ptr, rust_vec_len, data_len),
-        22 => wire__crate__api__set_floating_control_mode_impl(port, ptr, rust_vec_len, data_len),
-        23 => wire__crate__watch__start_folder_watch_impl(port, ptr, rust_vec_len, data_len),
-        24 => wire__crate__watch__stop_folder_watch_impl(port, ptr, rust_vec_len, data_len),
-        25 => wire__crate__operation__take_operation_result_impl(port, ptr, rust_vec_len, data_len),
-        26 => wire__crate__api__update_annotations_impl(port, ptr, rust_vec_len, data_len),
-        27 => wire__crate__api__update_crop_impl(port, ptr, rust_vec_len, data_len),
-        28 => wire__crate__api__update_seam_confirmed_impl(port, ptr, rust_vec_len, data_len),
+        22 => wire__crate__api__reset_seam_to_automatic_impl(port, ptr, rust_vec_len, data_len),
+        23 => wire__crate__api__select_video_keyframes_impl(port, ptr, rust_vec_len, data_len),
+        24 => wire__crate__api__set_composition_mode_impl(port, ptr, rust_vec_len, data_len),
+        25 => wire__crate__api__set_export_settings_impl(port, ptr, rust_vec_len, data_len),
+        26 => wire__crate__api__set_floating_control_mode_impl(port, ptr, rust_vec_len, data_len),
+        27 => wire__crate__watch__start_folder_watch_impl(port, ptr, rust_vec_len, data_len),
+        28 => wire__crate__watch__stop_folder_watch_impl(port, ptr, rust_vec_len, data_len),
+        29 => wire__crate__operation__take_operation_result_impl(port, ptr, rust_vec_len, data_len),
+        30 => wire__crate__api__update_annotations_impl(port, ptr, rust_vec_len, data_len),
+        31 => wire__crate__api__update_crop_impl(port, ptr, rust_vec_len, data_len),
+        32 => wire__crate__api__update_seam_confirmed_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }

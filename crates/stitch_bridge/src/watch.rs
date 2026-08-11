@@ -1,5 +1,5 @@
 use std::collections::{HashMap, VecDeque};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -40,28 +40,87 @@ const EVENT_DEBOUNCE: Duration = Duration::from_millis(300);
 /// kinds replace earlier ones so the consumer sees one change per burst.
 fn push_change(queue: &mut VecDeque<FolderChangeEvent>, event: FolderChangeEvent) {
     const MAX_BUFFERED_EVENTS: usize = 512;
-    if let Some(last) = queue.back() {
-        let same_path = last.paths == event.paths;
-        let within_window = event
-            .created_at_utc
-            .signed_duration_since(last.created_at_utc)
-            <= chrono::TimeDelta::from_std(EVENT_DEBOUNCE).unwrap_or_default();
-        if same_path && within_window {
-            if last.kind == event.kind {
-                return;
-            }
-            if let Some(mut merged) = queue.pop_back() {
-                merged.kind = event.kind;
-                merged.created_at_utc = event.created_at_utc;
-                queue.push_back(merged);
-            }
+    let mut event = event;
+    event.paths = normalize_paths(&event.paths);
+
+    if event.error.is_none() && !event.paths.is_empty() {
+        let debounce = chrono::TimeDelta::from_std(EVENT_DEBOUNCE).unwrap_or_default();
+        let matching_index = queue
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(index, previous)| {
+                if previous.error.is_some()
+                    || previous.paths.is_empty()
+                    || !paths_intersect(&previous.paths, &event.paths)
+                {
+                    return None;
+                }
+                let elapsed = event
+                    .created_at_utc
+                    .signed_duration_since(previous.created_at_utc);
+                (elapsed >= chrono::TimeDelta::zero() && elapsed <= debounce).then_some(index)
+            });
+        if let Some(index) = matching_index {
+            let mut merged = queue
+                .remove(index)
+                .expect("the matching queue entry was found by index");
+            merged.kind = event.kind;
+            merged.created_at_utc = event.created_at_utc;
+            merged.paths.extend(event.paths);
+            merged.paths.sort();
+            merged.paths.dedup();
+            queue.insert(index, merged);
             return;
         }
     }
-    if queue.len() == MAX_BUFFERED_EVENTS {
+    if queue.len() >= MAX_BUFFERED_EVENTS {
         queue.pop_front();
     }
     queue.push_back(event);
+}
+
+fn paths_intersect(left: &[String], right: &[String]) -> bool {
+    left.iter()
+        .any(|left_path| right.iter().any(|right_path| left_path == right_path))
+}
+
+fn normalize_paths(paths: &[String]) -> Vec<String> {
+    let mut normalized: Vec<String> = paths.iter().map(|path| normalize_path(path)).collect();
+    normalized.sort();
+    normalized.dedup();
+    normalized
+}
+
+fn normalize_path(value: &str) -> String {
+    let mut components = Vec::new();
+    for component in Path::new(value).components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir
+                if components
+                    .last()
+                    .is_some_and(|last| matches!(last, Component::Normal(_))) =>
+            {
+                components.pop();
+            }
+            Component::ParentDir
+                if components.last().is_some_and(|last| {
+                    matches!(last, Component::RootDir | Component::Prefix(_))
+                }) => {}
+            component => components.push(component),
+        }
+    }
+
+    let mut normalized = PathBuf::new();
+    for component in components {
+        normalized.push(component.as_os_str());
+    }
+    if normalized.as_os_str().is_empty() {
+        ".".into()
+    } else {
+        normalized.to_string_lossy().into_owned()
+    }
 }
 
 /// Maps a notify watch error to a stable bridge code, separating the common
@@ -315,6 +374,34 @@ mod tests {
 
         assert_eq!(queue.len(), 1);
         assert_eq!(queue[0].kind, "modify");
+    }
+
+    #[test]
+    fn push_change_coalesces_interleaved_normalized_paths() {
+        let mut queue = VecDeque::new();
+        let base = Utc::now();
+        push_change(&mut queue, change(vec!["/shots/a.png"], "create", base));
+        push_change(
+            &mut queue,
+            change(
+                vec!["/shots/b.png"],
+                "modify",
+                base + chrono::Duration::milliseconds(100),
+            ),
+        );
+        push_change(
+            &mut queue,
+            change(
+                vec!["/shots/./a.png"],
+                "modify",
+                base + chrono::Duration::milliseconds(200),
+            ),
+        );
+
+        assert_eq!(queue.len(), 2);
+        assert_eq!(queue[0].paths, vec!["/shots/a.png".to_string()]);
+        assert_eq!(queue[0].kind, "modify");
+        assert_eq!(queue[1].paths, vec!["/shots/b.png".to_string()]);
     }
 
     #[test]
