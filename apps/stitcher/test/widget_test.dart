@@ -431,6 +431,18 @@ class _MockGateway implements StitchEngineGateway {
   }
 
   @override
+  Future<void> deleteProject(String projectId) =>
+      Future<void>.error(UnimplementedError());
+
+  @override
+  Future<String> importAnnotationAsset(String projectId, String sourcePath) =>
+      Future<String>.error(UnimplementedError());
+
+  @override
+  Future<void> deleteAnnotationAsset(String projectId, String relativePath) =>
+      Future<void>.error(UnimplementedError());
+
+  @override
   Future<ProjectDescriptor> addProjectSources(
     String projectId,
     List<ProjectSourceDraft> sources, {
@@ -446,6 +458,10 @@ class _MockGateway implements StitchEngineGateway {
   }) => exportEvents.stream;
 
   @override
+  Future<String> requestDiscoveryThumbnail(
+    String sourcePath, {
+    int maxDimension = discoveryThumbnailMaxDimension,
+  }) => Future<String>.error(UnimplementedError());
 
   @override
   Future<String> requestPreviewPath(

@@ -87,6 +87,43 @@ void main() {
     },
   );
 
+  test(
+    'revalidates an indexed project whose path is outside managed storage',
+    () async {
+      const projectId = '44444444-4444-4444-8444-444444444444';
+      final repository = AppIndexRepository(
+        AppIndexDatabase(NativeDatabase.memory()),
+      );
+      addTearDown(repository.close);
+      await repository.upsertRecentProject(
+        ProjectSummary(
+          id: projectId,
+          displayName: 'Stale project',
+          projectPath: '/unmanaged/$projectId',
+          lastOpenedAtUtc: DateTime.utc(2026, 7, 27),
+          sourceCount: 1,
+        ),
+        processingState: ProjectProcessingState.ready,
+      );
+      final engine = _BootstrapGateway();
+      final controller = ProjectIndexBootstrapController(
+        repository,
+        _ProjectStorage([_managed(projectId, hasPrimary: true)]),
+        engine,
+      );
+      addTearDown(controller.dispose);
+
+      await controller.ready;
+
+      expect(engine.loadCalls, [projectId]);
+      final projects = await repository.listRecentProjects();
+      expect(
+        projects.single.project.projectPath,
+        '/managed/projects/$projectId',
+      );
+    },
+  );
+
   testWidgets('Project Browser exposes bootstrap failure and retry', (
     tester,
   ) async {

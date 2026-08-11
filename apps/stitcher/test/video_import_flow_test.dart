@@ -62,6 +62,7 @@ void main() {
       ]);
       expect(temporary.releasedPaths, ['/tmp/frame-3.png', '/tmp/frame-4.png']);
       expect(controller.state.infoMessage, contains('Detected 2 scroll runs'));
+      expect(controller.state.videoPhase, VideoImportPhase.completed);
       expect(retained, 1);
       expect(released, 1);
     },
@@ -87,6 +88,7 @@ void main() {
       '/tmp/frame-2.png',
     ]);
     expect(controller.state.errorMessage, 'No scrolling sequence found.');
+    expect(controller.state.videoPhase, VideoImportPhase.idle);
   });
 }
 

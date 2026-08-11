@@ -16,8 +16,9 @@ import 'package:stitcher_platform_api/stitcher_platform_api.dart';
 /// Responsive, accessibility, and pointer-kind matrix for the product layouts.
 void main() {
   group('responsive layout matrix', () {
-    testWidgets('home shell uses bottom navigation on phones and rails above',
-        (tester) async {
+    testWidgets('home shell uses bottom navigation on phones and rails above', (
+      tester,
+    ) async {
       final engine = _MatrixGateway();
       final services = _matrixServices();
       await _pumpHomeShell(tester, engine: engine, services: services);
@@ -33,12 +34,14 @@ void main() {
         expect(
           find.byType(NavigationRail),
           expectsRail ? findsOneWidget : findsNothing,
-          reason: 'at $width the shell must ${expectsRail ? 'use' : 'hide'} the rail',
+          reason:
+              'at $width the shell must ${expectsRail ? 'use' : 'hide'} the rail',
         );
         expect(
           find.byType(NavigationBar),
           expectsRail ? findsNothing : findsOneWidget,
-          reason: 'at $width the bottom bar must ${expectsRail ? 'hide' : 'show'}',
+          reason:
+              'at $width the bottom bar must ${expectsRail ? 'hide' : 'show'}',
         );
       }
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -126,7 +129,8 @@ void main() {
         expect(
           find.byType(GridView),
           expectsGrid ? findsOneWidget : findsNothing,
-          reason: 'at $width the browser must ${expectsGrid ? 'use' : 'avoid'} a grid',
+          reason:
+              'at $width the browser must ${expectsGrid ? 'use' : 'avoid'} a grid',
         );
       }
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -199,7 +203,49 @@ void main() {
       await gesture.moveTo(
         Offset(rect.left + rect.width * 0.4, rect.top + rect.height * 0.6),
       );
-      await gesture.moveTo(Offset(rect.right - 8, rect.top + rect.height * 0.4));
+      await gesture.moveTo(
+        Offset(rect.right - 8, rect.top + rect.height * 0.4),
+      );
+      await gesture.up();
+      await tester.pumpAndSettle();
+
+      expect(engine.drawnSeamPoints, isNotEmpty);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+    });
+
+    testWidgets('seam canvas edits with a touch pointer kind', (tester) async {
+      final engine = _MatrixGateway();
+      await tester.binding.setSurfaceSize(const Size(1200, 800));
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            platformServicesProvider.overrideWithValue(_matrixServices()),
+            stitchEngineProvider.overrideWithValue(engine),
+          ],
+          child: MaterialApp(
+            localizationsDelegates: _delegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: SeamEditorScreen(project: _project()),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final canvas = find.byKey(const Key('seam-preview-canvas'));
+      await tester.ensureVisible(find.byKey(const Key('edit-seam-path')));
+      await tester.tap(find.byKey(const Key('edit-seam-path')));
+      await tester.pump();
+      final rect = tester.getRect(canvas);
+      final gesture = await tester.startGesture(
+        Offset(rect.left + 8, rect.top + rect.height * 0.3),
+        kind: PointerDeviceKind.touch,
+      );
+      await gesture.moveTo(
+        Offset(rect.left + rect.width * 0.4, rect.top + rect.height * 0.6),
+      );
+      await gesture.moveTo(
+        Offset(rect.right - 8, rect.top + rect.height * 0.4),
+      );
       await gesture.up();
       await tester.pumpAndSettle();
 

@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:stitcher/application/home_shell.dart';
+import 'package:stitcher/application/persistence/app_index_repository.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:stitcher/application/providers.dart';
 import 'package:stitcher/bridge/generated/operation.dart' as generated;
@@ -86,6 +88,67 @@ void main() {
     ]);
   });
 
+  testWidgets('discovery tiles use Rust thumbnail paths instead of sources', (
+    tester,
+  ) async {
+    final gateway = _ThumbnailGroupingGateway(_groupingResult);
+    await tester.pumpWidget(_discoveryApp(gateway));
+    await tester.pumpAndSettle();
+
+    expect(gateway.requestedThumbnailPaths.toSet(), {
+      '/missing/first.png',
+      '/missing/second.png',
+      '/missing/ambiguous.png',
+    });
+    expect(
+      find.byKey(const ValueKey('discovery-thumbnail-/cache/first.png')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('discovery-thumbnail-/missing/first.png')),
+      findsNothing,
+    );
+  });
+
+  testWidgets(
+    'compact launch presents a confident discovery result with actions',
+    (tester) async {
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            platformServicesProvider.overrideWithValue(_platformServices),
+            stitchEngineProvider.overrideWithValue(
+              _CompletedGroupingGateway(_groupingResult),
+            ),
+            appIndexRepositoryProvider.overrideWithValue(
+              AppIndexRepository.disabled(),
+            ),
+          ],
+          child: const MaterialApp(
+            localizationsDelegates: [
+              AppLocalizations.delegate,
+              GlobalMaterialLocalizations.delegate,
+              GlobalWidgetsLocalizations.delegate,
+              GlobalCupertinoLocalizations.delegate,
+            ],
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: HomeShell(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('Recent')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('discovery-create-selected')),
+        findsOneWidget,
+      );
+      expect(find.byType(ComposerScreen), findsNothing);
+    },
+  );
+
   testWidgets('manual review receives only ungrouped screenshots', (
     tester,
   ) async {
@@ -135,7 +198,10 @@ void main() {
       await tester.pumpWidget(_discoveryApp(const _FailedGroupingGateway()));
       await tester.pumpAndSettle();
 
-      expect(find.text('Visual grouping failed safely.'), findsOneWidget);
+      expect(
+        find.text('The image engine reported: Visual grouping failed safely.'),
+        findsOneWidget,
+      );
       expect(
         find.byKey(const ValueKey('discovery-review-selected')),
         findsNothing,
@@ -248,7 +314,10 @@ class _ConsumerExit implements Exception {
   const _ConsumerExit();
 }
 
-Widget _discoveryApp(StitchEngineGateway gateway) {
+Widget _discoveryApp(
+  StitchEngineGateway gateway, {
+  Size size = const Size(1280, 800),
+}) {
   return ProviderScope(
     overrides: [
       platformServicesProvider.overrideWithValue(_platformServices),
@@ -263,9 +332,7 @@ Widget _discoveryApp(StitchEngineGateway gateway) {
       ],
       supportedLocales: AppLocalizations.supportedLocales,
       builder: (context, child) => MediaQuery(
-        data: MediaQuery.of(context).copyWith(
-          size: const Size(1280, 800),
-        ),
+        data: MediaQuery.of(context).copyWith(size: size),
         child: child!,
       ),
       home: const Scaffold(body: DiscoveryScreen(embedded: true)),
@@ -356,6 +423,21 @@ class _CompletedGroupingGateway extends UnavailableStitchEngineGateway {
       ),
       result: result,
     );
+  }
+}
+
+class _ThumbnailGroupingGateway extends _CompletedGroupingGateway {
+  final List<String> requestedThumbnailPaths = [];
+
+  _ThumbnailGroupingGateway(super.result);
+
+  @override
+  Future<String> requestDiscoveryThumbnail(
+    String sourcePath, {
+    int maxDimension = discoveryThumbnailMaxDimension,
+  }) async {
+    requestedThumbnailPaths.add(sourcePath);
+    return '/cache/${sourcePath.split('/').last}';
   }
 }
 

@@ -32,6 +32,9 @@ void main() {
       final documents = Directory(p.join(temp.path, 'documents'));
       final exports = Directory(p.join(temp.path, 'exports'))..createSync();
       final sources = Directory(p.join(temp.path, 'sources'))..createSync();
+      final platform = Platform.isWindows
+          ? StitchPlatform.windows
+          : StitchPlatform.linux;
       for (final name in _fixturePair) {
         final fixture = _locateFixture(name);
         File(fixture).copySync(p.join(sources.path, name));
@@ -46,12 +49,12 @@ void main() {
             originalReference: p.join(sources.path, name),
             byteLength: File(p.join(sources.path, name)).lengthSync(),
             mimeType: 'image/png',
-            sourcePlatform: StitchPlatform.linux,
+            sourcePlatform: platform,
           ),
       ];
       final exportPath = p.join(exports.path, 'stitch.png');
       final services = createDesktopPlatformServices(
-        StitchPlatform.linux,
+        platform,
         documentsDirectory: () async => documents,
         exportDestinationService: _FixedDestination(exportPath),
       );
