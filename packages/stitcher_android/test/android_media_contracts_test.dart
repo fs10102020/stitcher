@@ -441,6 +441,129 @@ void main() {
       });
     },
   );
+
+  test(
+    'legacy export requests WRITE_EXTERNAL_STORAGE at destination time',
+    () async {
+      final root = await Directory.systemTemp.createTemp('android-legacy-export-');
+      addTearDown(() => root.delete(recursive: true));
+      final channel = const MethodChannel('test.legacy.export');
+      final calls = <MethodCall>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            calls.add(call);
+            return switch (call.method) {
+              'ensureLegacyExportPermission' => <String, Object?>{
+                'state': 'granted',
+                'sdkInt': 28,
+                'requiredPermission': 'android.permission.WRITE_EXTERNAL_STORAGE',
+              },
+              'saveExport' => <String, Object?>{
+                'uri': 'content://media/external/images/1',
+                'displayName': 'stitch.png',
+                'mimeType': 'image/png',
+                'relativePath': 'Pictures/Stitcher',
+                'byteLength': 42,
+              },
+              _ => throw StateError('Unexpected call ${call.method}'),
+            };
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null),
+      );
+      final service = AndroidExportDestinationService(
+        AndroidMediaChannel(channel: channel),
+        requiresLegacyExportPermission: true,
+        temporaryDirectory: () async => root,
+      );
+
+      final destination = await service.selectExportPath(
+        suggestedName: 'Conversation',
+        extension: 'png',
+      );
+      final uri = await service.finalizeEngineOutput(destination);
+
+      expect(uri, 'content://media/external/images/1');
+      expect(calls.map((call) => call.method), [
+        'ensureLegacyExportPermission',
+        'saveExport',
+      ]);
+      expect(
+        calls.first.arguments,
+        isNull,
+        reason: 'the permission request takes no arguments',
+      );
+    },
+  );
+
+  test('legacy export skips the permission request when not required', () async {
+    final root = await Directory.systemTemp.createTemp('android-modern-export-');
+    addTearDown(() => root.delete(recursive: true));
+    final channel = const MethodChannel('test.modern.export');
+    final calls = <MethodCall>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          calls.add(call);
+          return switch (call.method) {
+            'saveExport' => <String, Object?>{
+              'uri': 'content://media/external/images/2',
+              'displayName': 'stitch.png',
+              'mimeType': 'image/png',
+              'relativePath': 'Pictures/Stitcher',
+              'byteLength': 42,
+            },
+            _ => throw StateError('Unexpected call ${call.method}'),
+          };
+        });
+    addTearDown(
+      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null),
+    );
+    final service = AndroidExportDestinationService(
+      AndroidMediaChannel(channel: channel),
+      requiresLegacyExportPermission: false,
+      temporaryDirectory: () async => root,
+    );
+
+    final destination = await service.selectExportPath(
+      suggestedName: 'Conversation',
+      extension: 'png',
+    );
+    await service.finalizeEngineOutput(destination);
+
+    expect(calls.map((call) => call.method), ['saveExport']);
+  });
+
+  test('legacy export surfaces permission denial as a typed error', () async {
+    final root = await Directory.systemTemp.createTemp('android-denied-export-');
+    addTearDown(() => root.delete(recursive: true));
+    final channel = const MethodChannel('test.denied.export');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          return <String, Object?>{
+            'state': 'denied',
+            'sdkInt': 28,
+            'requiredPermission': 'android.permission.WRITE_EXTERNAL_STORAGE',
+          };
+        });
+    addTearDown(
+      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null),
+    );
+    final service = AndroidExportDestinationService(
+      AndroidMediaChannel(channel: channel),
+      requiresLegacyExportPermission: true,
+    );
+
+    await expectLater(
+      service.selectExportPath(suggestedName: 'x', extension: 'png'),
+      throwsA(
+        isA<PlatformServiceException>()
+            .having((error) => error.code, 'code', 'permission_denied'),
+      ),
+    );
+  });
 }
 
 Map<String, Object?> _videoFrame(

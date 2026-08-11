@@ -391,10 +391,10 @@ class _DiscoveryService implements MediaDiscoveryService {
   const _DiscoveryService();
 
   @override
-  Future<List<PlatformAsset>> discoverRecentScreenshots({
+  Future<ScreenshotDiscoveryResult> discoverRecentScreenshots({
     int limit = 20,
     List<String> additionalFolders = const [],
-  }) async => _assets;
+  }) async => const ScreenshotDiscoveryResult(assets: _assets);
 }
 
 class _CompletedGroupingGateway extends UnavailableStitchEngineGateway {

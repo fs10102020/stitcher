@@ -201,12 +201,12 @@ class DesktopMediaDiscoveryService implements MediaDiscoveryService {
   const DesktopMediaDiscoveryService(this.pathAdapter);
 
   @override
-  Future<List<PlatformAsset>> discoverRecentScreenshots({
+  Future<ScreenshotDiscoveryResult> discoverRecentScreenshots({
     int limit = 20,
     List<String> additionalFolders = const [],
   }) async {
     final maximum = limit.clamp(0, 100).toInt();
-    if (maximum == 0) return const [];
+    if (maximum == 0) return const ScreenshotDiscoveryResult(assets: []);
 
     final files = <String, File>{};
     final directories = _uniquePaths([
@@ -241,10 +241,11 @@ class DesktopMediaDiscoveryService implements MediaDiscoveryService {
     }
     entries.sort(_compareScreenshotFiles);
 
-    return [
-      for (final entry in entries.take(maximum))
-        _assetFor(entry.file, entry.stat),
-    ];
+    return ScreenshotDiscoveryResult(
+      assets: [
+        for (final entry in entries.take(maximum)) _assetFor(entry.file, entry.stat),
+      ],
+    );
   }
 
   PlatformAsset _assetFor(File file, FileStat stat) {

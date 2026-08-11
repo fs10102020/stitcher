@@ -198,13 +198,13 @@ class _TestMediaDiscoveryService implements MediaDiscoveryService {
   final List<List<String>> additionalFolders = [];
 
   @override
-  Future<List<PlatformAsset>> discoverRecentScreenshots({
+  Future<ScreenshotDiscoveryResult> discoverRecentScreenshots({
     int limit = 20,
     List<String> additionalFolders = const [],
   }) async {
     callCount += 1;
     this.additionalFolders.add(List.unmodifiable(additionalFolders));
-    return const [];
+    return const ScreenshotDiscoveryResult(assets: []);
   }
 }
 

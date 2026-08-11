@@ -12,12 +12,13 @@ reference for supported source-management actions.
 | --- | --- | --- |
 | `getCapabilities` | none | Capability map documented below |
 | `requestPhotoAccess` | none | `{state, sdkInt, requiredPermissions}` after the system prompt |
+| `ensureLegacyExportPermission` | none | `{state, sdkInt, requiredPermission}`; API <= 28 requests `WRITE_EXTERNAL_STORAGE` at export destination time (never at startup); state is `notRequired`\|`granted`\|`notDetermined`\|`denied` |
 | `persistUriPermissions` | `{uris: List<String>}`; content URIs returned by the Android picker | `{requestedCount, persistedCount, rejectedCount, warningCode?}` |
 | `getPendingSharedImages` | `{consume?: bool}`; default `false` (peek) | List of normalized asset maps |
 | `acknowledgeSharedImages` | `{localPaths: List<String>}` after durable Rust project creation | `{acknowledgedCount, remainingCount}` |
 | `queryRecentScreenshots` | `{limit?: int, sinceEpochMillis?: int}`; native limit is 1–100 and the default window is 30 days | List of normalized asset maps |
 | `extractVideoFrames` | `{reference, displayName, maximumFrames}`; reference is a picker-granted `content://` URI or local path and the native maximum is 120 | `{displayName, originalReference, durationMs, frames: List<{timestampMs, asset}>}`; references returned to Dart are managed local paths |
-| `saveExport` | `{sourcePath, displayName, mimeType?, relativePath?}` | `{uri, displayName, mimeType, relativePath, byteLength}` |
+| `saveExport` | `{sourcePath, displayName, mimeType?, relativePath?}` | `{uri, displayName, mimeType, relativePath, byteLength}`; API <= 28 fails with `permission_required` until `ensureLegacyExportPermission` reports `granted` |
 | `selectSlicedExportTree` | none | `{treeUri}` after writable SAF folder selection, or `null` when cancelled |
 | `publishSlicedExport` | `{sourceDirectory, treeUri, collectionName}`; source must be app-managed cache output | `{collectionReference, sliceReferences}` in render order |
 | `discardSlicedExport` | `{sourceDirectory}`; app-managed cache output only | `{discarded: true}` |
@@ -55,8 +56,10 @@ supportsLimitedPhotoAccess, requiredPhotoPermissions, photoAccess
 ```
 
 Deletion consent is exposed on Android 11+ only. Discovery handles both full
-and selected-photo access. Pre-Android 10 export additionally requires legacy
-write permission; that permission is manifest-capped to Android 9.
+and selected-photo access. Pre-Android 10 export requires legacy
+`WRITE_EXTERNAL_STORAGE`, requested through `ensureLegacyExportPermission`
+only when the user first exports; that permission is manifest-capped to
+Android 9.
 
 ## Android to Dart
 

@@ -54,6 +54,7 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
     private var isForeground = false
     private var observerRegistered = false
     private var pendingPermissionResult: MethodChannel.Result? = null
+    private var pendingLegacyExportPermissionResult: MethodChannel.Result? = null
     private var pendingDeletion: PendingDeletion? = null
     private var pendingSlicedExportTree: MethodChannel.Result? = null
     private var disposed = false
@@ -119,13 +120,21 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
         try {
             ioExecutor.execute {
                 val accepted = mutableListOf<Map<String, Any?>>()
-                var rejectedCount = 0
+                val rejected = mutableListOf<Map<String, Any?>>()
                 try {
                     for (uri in uris) {
                         try {
                             accepted += normalizer.normalize(uri, "shared-intake")
-                        } catch (_: Throwable) {
-                            rejectedCount += 1
+                        } catch (error: Throwable) {
+                            rejected +=
+                                mapOf(
+                                    "reference" to uri.toString(),
+                                    "code" to
+                                        ((error as? HostBridgeException)?.code
+                                            ?: AndroidMediaErrorCode.UNSUPPORTED_IMAGE_DATA),
+                                    "message" to
+                                        (error.message ?: "The shared image could not be read."),
+                                )
                         }
                     }
                     val supersededPaths = mutableListOf<String>()
@@ -156,7 +165,8 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
                             "sharedImagesAvailable",
                             mapOf(
                                 "acceptedCount" to accepted.size,
-                                "rejectedCount" to rejectedCount,
+                                "rejectedCount" to rejected.size,
+                                "rejected" to rejected,
                                 "overflowCount" to overflowCount,
                                 "errorCode" to
                                     if (overflowCount > 0) {
@@ -180,7 +190,8 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
                             "sharedImagesAvailable",
                             mapOf(
                                 "acceptedCount" to 0,
-                                "rejectedCount" to rejectedCount,
+                                "rejectedCount" to rejected.size,
+                                "rejected" to rejected,
                                 "overflowCount" to overflowCount,
                                 "errorCode" to
                                     ((error as? HostBridgeException)?.code
@@ -229,11 +240,19 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
     }
 
     fun onRequestPermissionsResult(requestCode: Int): Boolean {
-        if (requestCode != REQUEST_MEDIA_PERMISSION) return false
-        val result = pendingPermissionResult ?: return true
-        pendingPermissionResult = null
-        result.success(photoAccessPayload())
-        return true
+        if (requestCode == REQUEST_MEDIA_PERMISSION) {
+            val result = pendingPermissionResult ?: return true
+            pendingPermissionResult = null
+            result.success(photoAccessPayload())
+            return true
+        }
+        if (requestCode == REQUEST_LEGACY_EXPORT_PERMISSION) {
+            val result = pendingLegacyExportPermissionResult ?: return true
+            pendingLegacyExportPermissionResult = null
+            result.success(legacyExportPermissionPayload())
+            return true
+        }
+        return false
     }
 
     fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
@@ -335,6 +354,9 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
             "canReceiveSharedImages" to true,
             "canImportVideo" to true,
             "canSaveToMediaStore" to true,
+            "requiresLegacyExportPermission" to
+                (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P),
+            "legacyExportPermission" to legacyExportPermissionState(),
             "canExportSlicedImages" to true,
             "canShareFiles" to true,
             "canDeleteOriginalAssets" to (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R),
@@ -416,6 +438,59 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
             activity,
             requiredPhotoPermissions(),
             REQUEST_MEDIA_PERMISSION,
+        )
+    }
+
+    /**
+     * API <= 28 writes through MediaStore still require WRITE_EXTERNAL_STORAGE.
+     * The permission is requested at export destination time (never at
+     * startup) so users only see the prompt when they actually save.
+     */
+    private fun legacyExportPermissionState(): String {
+        if (Build.VERSION.SDK_INT > Build.VERSION_CODES.P) return "notRequired"
+        val granted =
+            ContextCompat.checkSelfPermission(
+                activity,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE,
+            ) == PackageManager.PERMISSION_GRANTED
+        if (granted) return "granted"
+        return if (preferences.getBoolean(PREFERENCE_LEGACY_EXPORT_REQUESTED, false)) {
+            "denied"
+        } else {
+            "notDetermined"
+        }
+    }
+
+    private fun legacyExportPermissionPayload(): Map<String, Any?> =
+        mapOf(
+            "state" to legacyExportPermissionState(),
+            "sdkInt" to Build.VERSION.SDK_INT,
+            "requiredPermission" to Manifest.permission.WRITE_EXTERNAL_STORAGE,
+        )
+
+    private fun ensureLegacyExportPermission(result: MethodChannel.Result) {
+        val state = legacyExportPermissionState()
+        if (state == "notRequired" || state == "granted") {
+            result.success(legacyExportPermissionPayload())
+            return
+        }
+        if (pendingPermissionResult != null || pendingLegacyExportPermissionResult != null) {
+            result.error(
+                AndroidMediaErrorCode.PERMISSION_REQUEST_IN_PROGRESS,
+                "A permission request is already open.",
+                errorDetails("ensureLegacyExportPermission", recoverable = true),
+            )
+            return
+        }
+        pendingLegacyExportPermissionResult = result
+        preferences
+            .edit()
+            .putBoolean(PREFERENCE_LEGACY_EXPORT_REQUESTED, true)
+            .apply()
+        ActivityCompat.requestPermissions(
+            activity,
+            arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE),
+            REQUEST_LEGACY_EXPORT_PERMISSION,
         )
     }
 
@@ -536,30 +611,51 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
         runIo("queryRecentScreenshots", result) {
             val rows = mediaStore.queryRecentScreenshots(limit, since.coerceAtLeast(0L))
             val seenIds = mutableSetOf<String>()
-            rows.mapNotNull { row ->
-                runCatching {
-                    normalizer.normalize(
-                        row.uri,
-                        "media-store",
-                        MediaAssetHints(
-                            displayName = row.displayName,
-                            mimeType = row.mimeType,
-                            byteLength = row.byteLength,
-                            capturedAtEpochMillis = row.capturedAtEpochMillis,
-                            width = row.width,
-                            height = row.height,
-                            bucketName = row.bucketName,
-                            relativePath = row.relativePath,
-                        ),
-                    )
-                }.getOrNull()?.also { asset ->
+            val assets = mutableListOf<Map<String, Any?>>()
+            val skipped = mutableListOf<Map<String, Any?>>()
+            for (row in rows) {
+                try {
+                    val asset =
+                        normalizer.normalize(
+                            row.uri,
+                            "media-store",
+                            MediaAssetHints(
+                                displayName = row.displayName,
+                                mimeType = row.mimeType,
+                                byteLength = row.byteLength,
+                                capturedAtEpochMillis = row.capturedAtEpochMillis,
+                                width = row.width,
+                                height = row.height,
+                                bucketName = row.bucketName,
+                                relativePath = row.relativePath,
+                            ),
+                        )
                     // Byte-identical screenshots (e.g. a duplicated capture)
                     // share a content-hash id; the grouping engine rejects
                     // duplicate ids, so present only the first row.
                     val id = asset["id"] as? String
-                    if (id != null && !seenIds.add(id)) return@mapNotNull null
+                    if (id != null && !seenIds.add(id)) continue
+                    assets += asset
+                } catch (error: Throwable) {
+                    // A single unreadable or oversized screenshot must not
+                    // hide the rest of the discovery batch.
+                    skipped +=
+                        mapOf(
+                            "reference" to row.uri.toString(),
+                            "displayName" to row.displayName,
+                            "code" to
+                                ((error as? HostBridgeException)?.code
+                                    ?: AndroidMediaErrorCode.UNSUPPORTED_IMAGE_DATA),
+                            "message" to
+                                (error.message ?: "The screenshot could not be read."),
+                        )
                 }
             }
+            mapOf(
+                "assets" to assets,
+                "skippedCount" to skipped.size,
+                "skipped" to skipped,
+            )
         }
     }
 
@@ -640,6 +736,21 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
         val displayName = requiredString(args, "displayName")
         val mimeType = args["mimeType"] as? String
         val relativePath = args["relativePath"] as? String
+        if (
+            Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
+                legacyExportPermissionState() != "granted"
+        ) {
+            result.error(
+                AndroidMediaErrorCode.PERMISSION_REQUIRED,
+                "Legacy storage permission is required to save exports on this device.",
+                errorDetails(
+                    "saveExport",
+                    recoverable = true,
+                    extra = mapOf("legacyExportPermission" to legacyExportPermissionState()),
+                ),
+            )
+            return
+        }
         runIo("saveExport", result) {
             mediaStore.saveExport(sourcePath, displayName, mimeType, relativePath)
         }
@@ -1113,9 +1224,12 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
         const val CHANNEL_NAME = "com.crossplatformstitch/media"
         const val CONTRACT_VERSION = 2
         private const val REQUEST_MEDIA_PERMISSION = 7_421
+        private const val REQUEST_LEGACY_EXPORT_PERMISSION = 7_424
         private const val REQUEST_DELETE_MEDIA = 7_422
         private const val REQUEST_SLICED_EXPORT_TREE = 7_423
         private const val EXTRA_ALREADY_HANDLED = "com.crossplatformstitch.extra.SHARE_HANDLED"
+        private const val PREFERENCE_LEGACY_EXPORT_REQUESTED =
+            "legacy_export_permission_requested"
         private const val PREFERENCE_PERMISSION_REQUESTED = "photo_permission_requested"
         private const val PREFERENCE_PENDING_SHARED_ASSETS = "pending_shared_assets_v1"
         private const val MAX_SHARED_IMAGES = 128

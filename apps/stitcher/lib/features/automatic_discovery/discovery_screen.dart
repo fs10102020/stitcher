@@ -16,10 +16,12 @@ import '../manual_import/manual_import_screen.dart';
 class RecentScreenshotDiscovery {
   final List<PlatformAsset> assets;
   final ScreenshotGroupingResult grouping;
+  final List<DiscoverySkippedItem> skipped;
 
   const RecentScreenshotDiscovery({
     required this.assets,
     required this.grouping,
+    this.skipped = const [],
   });
 
   List<PlatformAsset> assetsFor(ScreenshotGroup group) {
@@ -55,14 +57,16 @@ final recentScreenshotsProvider =
               'Recent screenshot discovery is unavailable on this platform.',
         );
       }
-      final assets = await discovery.discoverRecentScreenshots(
+      final result = await discovery.discoverRecentScreenshots(
         limit: 40,
         additionalFolders: ref.read(watchedFoldersProvider).watchedFolders,
       );
+      final assets = result.assets;
       if (assets.isEmpty) {
-        return const RecentScreenshotDiscovery(
-          assets: [],
-          grouping: ScreenshotGroupingResult.empty(),
+        return RecentScreenshotDiscovery(
+          assets: const [],
+          grouping: const ScreenshotGroupingResult.empty(),
+          skipped: List.unmodifiable(result.skipped),
         );
       }
 
@@ -171,6 +175,7 @@ final recentScreenshotsProvider =
       return RecentScreenshotDiscovery(
         assets: List.unmodifiable(assets),
         grouping: grouping,
+        skipped: result.skipped,
       );
     });
 
@@ -309,6 +314,62 @@ String _localizedDiscoveryEngineError(
   _ => strings.discoveryEngineErrorWithDetail(error.message),
 };
 
+class _DiscoverySkippedBanner extends StatelessWidget {
+  final List<DiscoverySkippedItem> skipped;
+
+  const _DiscoverySkippedBanner({required this.skipped});
+
+  @override
+  Widget build(BuildContext context) {
+    final strings = AppLocalizations.of(context);
+    final colors = Theme.of(context).colorScheme;
+    final first = skipped.first;
+    return Semantics(
+      container: true,
+      liveRegion: true,
+      label: strings.discoverySkippedSemantics(skipped.length),
+      child: Card(
+        color: colors.errorContainer.withValues(alpha: 0.45),
+        margin: const EdgeInsets.only(bottom: 12),
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(Icons.warning_amber_outlined, color: colors.error),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      strings.discoverySkippedTitle(skipped.length),
+                      style: Theme.of(context).textTheme.titleSmall,
+                    ),
+                    const SizedBox(height: 4),
+                    Text(strings.discoverySkippedDetail(
+                      first.displayName ?? first.reference,
+                      _localizedSkippedCode(strings, first.code),
+                    )),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+String _localizedSkippedCode(AppLocalizations strings, String code) =>
+    switch (code) {
+      'unsupported_media_type' || 'unsupported_image_data' =>
+        strings.discoverySkippedUnsupportedFormat,
+      'media_too_large' => strings.discoverySkippedTooLarge,
+      _ => strings.discoverySkippedUnreadable,
+    };
+
 class _DiscoveryResults extends StatefulWidget {
   final RecentScreenshotDiscovery discovery;
   final Future<void> Function(List<PlatformAsset>) onCreate;
@@ -348,6 +409,10 @@ class _DiscoveryResultsState extends State<_DiscoveryResults> {
         child: ListView(
           physics: const AlwaysScrollableScrollPhysics(),
           children: [
+            if (discovery.skipped.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              _DiscoverySkippedBanner(skipped: discovery.skipped),
+            ],
             const SizedBox(height: 96),
             Icon(
               Icons.photo_library_outlined,
@@ -380,6 +445,9 @@ class _DiscoveryResultsState extends State<_DiscoveryResults> {
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
         children: [
+          if (discovery.skipped.isNotEmpty) ...[_DiscoverySkippedBanner(
+            skipped: discovery.skipped,
+          )],
           Wrap(
             spacing: 8,
             runSpacing: 8,

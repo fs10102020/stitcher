@@ -60,7 +60,11 @@ Future<PlatformServiceBundle> createAndroidPlatformServices({
     importService: nativeContractValid ? AndroidImportService(media) : null,
     exportDestinationService:
         nativeContractValid && nativeCapabilities['canSaveToMediaStore'] == true
-            ? AndroidExportDestinationService(media)
+            ? AndroidExportDestinationService(
+                media,
+                requiresLegacyExportPermission:
+                    nativeCapabilities['requiresLegacyExportPermission'] == true,
+              )
             : null,
     slicedExportDestinationService:
         nativeContractValid && nativeCapabilities['canExportSlicedImages'] == true
@@ -603,7 +607,7 @@ class AndroidMediaDiscoveryService implements MediaDiscoveryService {
   const AndroidMediaDiscoveryService(this._media);
 
   @override
-  Future<List<PlatformAsset>> discoverRecentScreenshots({
+  Future<ScreenshotDiscoveryResult> discoverRecentScreenshots({
     int limit = 20,
     List<String> additionalFolders = const [],
   }) async {
@@ -617,24 +621,57 @@ class AndroidMediaDiscoveryService implements MediaDiscoveryService {
         message: 'Photo access is required to discover recent screenshots.',
       );
     }
-    final raw = await _media.invoke<Object?>('queryRecentScreenshots', {
-      'limit': limit.clamp(1, 100),
-    });
-    return _assetsFromResult(raw);
+    final raw = _objectMap(
+      await _media.invoke<Object?>('queryRecentScreenshots', {
+        'limit': limit.clamp(1, 100),
+      }),
+    );
+    final skipped = <DiscoverySkippedItem>[
+      for (final item in (raw['skipped'] as List?) ?? const []) ...[
+        if (item is Map)
+          DiscoverySkippedItem(
+            reference: _objectMap(item)['reference'] as String? ?? '',
+            displayName: _objectMap(item)['displayName'] as String?,
+            code: _objectMap(item)['code'] as String? ?? 'unknown',
+            message: _objectMap(item)['message'] as String? ?? '',
+          ),
+      ],
+    ];
+    return ScreenshotDiscoveryResult(
+      assets: _assetsFromResult(raw['assets']),
+      skipped: skipped,
+    );
   }
 }
 
 class AndroidExportDestinationService implements ExportDestinationService {
   final AndroidMediaChannel _media;
+  final bool requiresLegacyExportPermission;
+  final Future<Directory> Function() _temporaryDirectory;
 
-  const AndroidExportDestinationService(this._media);
+  AndroidExportDestinationService(
+    this._media, {
+    this.requiresLegacyExportPermission = false,
+    Future<Directory> Function()? temporaryDirectory,
+  }) : _temporaryDirectory = temporaryDirectory ?? getTemporaryDirectory;
 
   @override
   Future<String> selectExportPath({
     required String suggestedName,
     required String extension,
   }) async {
-    final temporary = await getTemporaryDirectory();
+    // Destination-time legacy permission: API <= 28 devices need
+    // WRITE_EXTERNAL_STORAGE for MediaStore writes; the prompt appears only
+    // when the user first exports, never at startup.
+    final state = await _ensureLegacyExportPermission();
+    if (state != 'notRequired' && state != 'granted') {
+      throw PlatformServiceException(
+        code: 'permission_denied',
+        message:
+            'Storage permission is required to save exports on this device.',
+      );
+    }
+    final temporary = await _temporaryDirectory();
     final safeName = suggestedName
         .replaceAll(RegExp(r'[^A-Za-z0-9._ -]+'), '_')
         .trim();
@@ -645,6 +682,26 @@ class AndroidExportDestinationService implements ExportDestinationService {
       const Uuid().v4(),
       fileName,
     );
+  }
+
+  /// Returns the legacy export permission state, requesting the permission
+  /// when the platform requires it and the user has not decided yet.
+  Future<String> _ensureLegacyExportPermission() async {
+    if (!requiresLegacyExportPermission) {
+      return 'notRequired';
+    }
+    final result = _objectMap(
+      await _media.invoke<Object?>('ensureLegacyExportPermission'),
+    );
+    final state = result['state'];
+    if (state is! String) {
+      throw PlatformServiceException(
+        code: AndroidMediaErrorCode.androidMediaContractMismatch.wireName,
+        message:
+            'The native export permission response did not include a state.',
+      );
+    }
+    return state;
   }
 
   @override

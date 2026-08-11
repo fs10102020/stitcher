@@ -11,6 +11,22 @@
   "refreshRecentScreenshots": "Actualizar capturas recientes",
   "scanningRecentScreenshots": "Buscando capturas recientes",
   "noRecentScreenshots": "No se encontraron capturas recientes",
+  "discoverySkippedTitle": "No se pudo leer {count} captura",
+  "@discoverySkippedTitle": {
+    "placeholders": {"count": {"type": "int"}},
+    "plural": {"other": "No se pudieron leer {count} capturas"}
+  },
+  "discoverySkippedDetail": "Se omitió \u201c{name}\u201d: {reason}",
+  "@discoverySkippedDetail": {
+    "placeholders": {"name": {"type": "String"}, "reason": {"type": "String"}}
+  },
+  "discoverySkippedSemantics": "No se pudieron leer {count} capturas",
+  "@discoverySkippedSemantics": {
+    "placeholders": {"count": {"type": "int"}}
+  },
+  "discoverySkippedUnsupportedFormat": "formato de imagen no compatible",
+  "discoverySkippedTooLarge": "la imagen es demasiado grande",
+  "discoverySkippedUnreadable": "la imagen no se pudo decodificar",
   "recentScreenshotCount": "{count, plural, =0{Ninguna captura reciente} =1{1 captura reciente} other{{count} capturas recientes}}",
   "loadingSettings": "Cargando la configuración de Stitcher",
   "onboardingStitchTitle": "Unir capturas",

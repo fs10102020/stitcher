@@ -11,6 +11,22 @@
   "refreshRecentScreenshots": "Refresh recent screenshots",
   "scanningRecentScreenshots": "Scanning recent screenshots",
   "noRecentScreenshots": "No recent screenshots found",
+  "discoverySkippedTitle": "{count} screenshot could not be read",
+  "@discoverySkippedTitle": {
+    "placeholders": {"count": {"type": "int"}},
+    "plural": {"other": "{count} screenshots could not be read"}
+  },
+  "discoverySkippedDetail": "\u201c{name}\u201d was skipped: {reason}",
+  "@discoverySkippedDetail": {
+    "placeholders": {"name": {"type": "String"}, "reason": {"type": "String"}}
+  },
+  "discoverySkippedSemantics": "{count} screenshots could not be read",
+  "@discoverySkippedSemantics": {
+    "placeholders": {"count": {"type": "int"}}
+  },
+  "discoverySkippedUnsupportedFormat": "unsupported image format",
+  "discoverySkippedTooLarge": "the image is too large",
+  "discoverySkippedUnreadable": "the image could not be decoded",
   "recentScreenshotCount": "{count, plural, =0{No recent screenshots} =1{1 recent screenshot} other{{count} recent screenshots}}",
   "@recentScreenshotCount": {
     "placeholders": {

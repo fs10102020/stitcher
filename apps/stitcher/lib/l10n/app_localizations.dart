@@ -164,6 +164,42 @@ abstract class AppLocalizations {
   /// **'No recent screenshots found'**
   String get noRecentScreenshots;
 
+  /// No description provided for @discoverySkippedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} screenshot could not be read'**
+  String discoverySkippedTitle(int count);
+
+  /// No description provided for @discoverySkippedDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'“{name}” was skipped: {reason}'**
+  String discoverySkippedDetail(String name, String reason);
+
+  /// No description provided for @discoverySkippedSemantics.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} screenshots could not be read'**
+  String discoverySkippedSemantics(int count);
+
+  /// No description provided for @discoverySkippedUnsupportedFormat.
+  ///
+  /// In en, this message translates to:
+  /// **'unsupported image format'**
+  String get discoverySkippedUnsupportedFormat;
+
+  /// No description provided for @discoverySkippedTooLarge.
+  ///
+  /// In en, this message translates to:
+  /// **'the image is too large'**
+  String get discoverySkippedTooLarge;
+
+  /// No description provided for @discoverySkippedUnreadable.
+  ///
+  /// In en, this message translates to:
+  /// **'the image could not be decoded'**
+  String get discoverySkippedUnreadable;
+
   /// No description provided for @recentScreenshotCount.
   ///
   /// In en, this message translates to:

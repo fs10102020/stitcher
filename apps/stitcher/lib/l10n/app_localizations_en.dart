@@ -42,6 +42,30 @@ class AppLocalizationsEn extends AppLocalizations {
   String get noRecentScreenshots => 'No recent screenshots found';
 
   @override
+  String discoverySkippedTitle(int count) {
+    return '$count screenshot could not be read';
+  }
+
+  @override
+  String discoverySkippedDetail(String name, String reason) {
+    return '“$name” was skipped: $reason';
+  }
+
+  @override
+  String discoverySkippedSemantics(int count) {
+    return '$count screenshots could not be read';
+  }
+
+  @override
+  String get discoverySkippedUnsupportedFormat => 'unsupported image format';
+
+  @override
+  String get discoverySkippedTooLarge => 'the image is too large';
+
+  @override
+  String get discoverySkippedUnreadable => 'the image could not be decoded';
+
+  @override
   String recentScreenshotCount(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,
