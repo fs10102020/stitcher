@@ -8,6 +8,8 @@ use tracing::debug;
 
 use crate::types::*;
 
+const MINIMUM_SHARED_WIDTH: u32 = 16;
+
 /// Aligns `below` in the coordinate system of `above`.
 ///
 /// `offset_x`/`offset_y` are the document-space coordinates of `below`'s
@@ -50,7 +52,8 @@ pub fn align_pair(
     }
 
     let shortest_height = above_height.min(below_height);
-    if shortest_height < 16 || above_width.min(below_width) < 16 {
+    if shortest_height < MINIMUM_SHARED_WIDTH || above_width.min(below_width) < MINIMUM_SHARED_WIDTH
+    {
         return Ok(rejected_alignment(
             AlignmentStatus::RejectedInsufficientOverlap,
             0,
@@ -59,8 +62,9 @@ pub fn align_pair(
         ));
     }
     let minimum_overlap = ((options.min_overlap_ratio * f64::from(shortest_height)).ceil() as u32)
-        .max(16)
+        .max(MINIMUM_SHARED_WIDTH)
         .min(shortest_height);
+    let minimum_overlap_area = u64::from(minimum_overlap) * u64::from(MINIMUM_SHARED_WIDTH);
     let maximum_horizontal_shift = options.max_horizontal_shift.max(0);
 
     // Alignment operates on copies with the fixed status/navigation bars
@@ -77,12 +81,13 @@ pub fn align_pair(
     );
     let pyramid_above = pyramid::build_pyramid(&above_gradient, pyramid_levels);
     let pyramid_below = pyramid::build_pyramid(&below_gradient, pyramid_levels);
-    let coarse = matching::coarse_vertical_match(
+    let coarse = matching::coarse_vertical_match_with_support(
         &pyramid_above,
         &pyramid_below,
         maximum_horizontal_shift,
         above_height,
         below_height,
+        Some((minimum_overlap, MINIMUM_SHARED_WIDTH, minimum_overlap_area)),
     )?;
 
     // A strong, unique phase peak beyond the supported horizontal range is
@@ -107,40 +112,71 @@ pub fn align_pair(
         ));
     }
 
+    // Reject unsupported offsets before NCC sees them. A tiny overlap can
+    // produce a perfect correlation by chance and must not win the ranking.
+    let legal_candidates: Vec<(i32, i32)> = coarse
+        .candidates
+        .iter()
+        .copied()
+        .filter(|&(candidate_y, candidate_x)| {
+            fine_match::legal_overlap_geometry(
+                &above_gray,
+                &below_gray,
+                candidate_y,
+                candidate_x,
+                minimum_overlap,
+                MINIMUM_SHARED_WIDTH,
+                minimum_overlap_area,
+            )
+            .is_some()
+        })
+        .collect();
+
     let mut best_refinement = None;
+    let mut best_refinement_rank = f64::NEG_INFINITY;
     let mut second_candidate_score: f64 = 0.0;
-    for &(candidate_y, candidate_x) in &coarse.candidates {
-        let candidate = fine_match::ncc_refine_detailed(
+    for &(candidate_y, candidate_x) in &legal_candidates {
+        let Some(candidate) = fine_match::ncc_refine_detailed_with_support(
             &above_gray,
             &below_gray,
-            candidate_y,
-            candidate_x,
-            8,
-            2,
-            Some((-maximum_horizontal_shift, maximum_horizontal_shift)),
-        );
-        if best_refinement
-            .as_ref()
-            .is_none_or(|best: &fine_match::NccRefinement| candidate.best_score > best.best_score)
-        {
+            fine_match::NccSearchOptions {
+                initial_y: candidate_y,
+                initial_x: candidate_x,
+                search_radius: 8,
+                sub_step: 2,
+                horizontal_bounds: Some((-maximum_horizontal_shift, maximum_horizontal_shift)),
+            },
+            (minimum_overlap, MINIMUM_SHARED_WIDTH, minimum_overlap_area),
+        ) else {
+            continue;
+        };
+        let candidate_rank =
+            fine_match::support_aware_refinement_score(&above_gray, &below_gray, &candidate)
+                .unwrap_or(f64::NEG_INFINITY);
+        if best_refinement.is_none() || candidate_rank > best_refinement_rank {
             if let Some(best) = best_refinement.replace(candidate) {
                 second_candidate_score = second_candidate_score.max(best.best_score);
             }
+            best_refinement_rank = candidate_rank;
         } else {
             second_candidate_score = second_candidate_score.max(candidate.best_score);
         }
     }
-    let best_refinement = best_refinement.unwrap_or_else(|| {
-        fine_match::ncc_refine_detailed(
+    let Some(best_refinement) = best_refinement else {
+        let overlap_height = fine_match::overlap_geometry(
             &above_gray,
             &below_gray,
             coarse.offset_y,
             coarse.offset_x,
-            8,
-            2,
-            Some((-maximum_horizontal_shift, maximum_horizontal_shift)),
         )
-    });
+        .map_or(0, |geometry| geometry.height);
+        return Ok(rejected_alignment(
+            AlignmentStatus::RejectedInsufficientOverlap,
+            coarse.offset_y,
+            coarse.offset_x,
+            overlap_height,
+        ));
+    };
     let refinement = fine_match::NccRefinement {
         offset_y: best_refinement.offset_y,
         offset_x: best_refinement.offset_x,
@@ -156,24 +192,25 @@ pub fn align_pair(
     };
     let offset_y = refinement.offset_y;
     let offset_x = refinement.offset_x;
-    let Some(overlap) = fine_match::overlap_geometry(&above_gray, &below_gray, offset_y, offset_x)
-    else {
+    let Some(overlap) = fine_match::legal_overlap_geometry(
+        &above_gray,
+        &below_gray,
+        offset_y,
+        offset_x,
+        minimum_overlap,
+        MINIMUM_SHARED_WIDTH,
+        minimum_overlap_area,
+    ) else {
+        let overlap_height =
+            fine_match::overlap_geometry(&above_gray, &below_gray, offset_y, offset_x)
+                .map_or(0, |geometry| geometry.height);
         return Ok(rejected_alignment(
             AlignmentStatus::RejectedInsufficientOverlap,
             offset_y,
             offset_x,
-            0,
+            overlap_height,
         ));
     };
-    if overlap.height < minimum_overlap {
-        return Ok(rejected_alignment(
-            AlignmentStatus::RejectedInsufficientOverlap,
-            offset_y,
-            offset_x,
-            overlap.height,
-        ));
-    }
-
     let gradient_score =
         fine_match::gradient_similarity(&above_gray, &below_gray, offset_y, offset_x);
     let gradient_strip_score =

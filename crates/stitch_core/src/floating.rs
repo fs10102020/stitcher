@@ -146,19 +146,35 @@ fn subtract_rects(
                 next.push((x, y, width, height));
                 continue;
             }
-            if removal_x > x {
-                next.push((x, y, removal_x - x, height));
-            }
-            if removal_right < right {
-                next.push((removal_right, y, right - removal_right, height));
-            }
             let clipped_top = y.max(removal_y);
             let clipped_bottom = bottom.min(removal_bottom);
+            let clipped_left = x.max(removal_x);
+            let clipped_right = right.min(removal_right);
+
+            // Split the remaining middle band into left and right pieces.
+            // Emitting full-height side strips together with full-width top
+            // and bottom strips would double-cover their corner regions.
             if clipped_top > y {
                 next.push((x, y, width, clipped_top - y));
             }
             if clipped_bottom < bottom {
                 next.push((x, clipped_bottom, width, bottom - clipped_bottom));
+            }
+            if clipped_left > x && clipped_top < clipped_bottom {
+                next.push((
+                    x,
+                    clipped_top,
+                    clipped_left - x,
+                    clipped_bottom - clipped_top,
+                ));
+            }
+            if clipped_right < right && clipped_top < clipped_bottom {
+                next.push((
+                    clipped_right,
+                    clipped_top,
+                    right - clipped_right,
+                    clipped_bottom - clipped_top,
+                ));
             }
         }
         remainder = next;
@@ -404,18 +420,12 @@ impl FloatingMaskPolicy {
     pub fn for_document(doc: &ProjectDocument) -> Self {
         let representative =
             if doc.floating_control_mode == FloatingControlMode::KeepOneRepresentative {
-                doc.stitches.iter().find_map(|stitch| {
-                    let above_index = doc
-                        .sources
-                        .iter()
-                        .position(|source| source.id == stitch.above_source_id)?;
-                    let adjacent = doc
-                        .sources
-                        .get(above_index + 1)
-                        .is_some_and(|source| source.id == stitch.below_source_id);
-                    if !stitch.enabled || !adjacent {
-                        return None;
-                    }
+                doc.sources.windows(2).find_map(|pair| {
+                    let stitch = doc.stitches.iter().find(|stitch| {
+                        stitch.enabled
+                            && stitch.above_source_id == pair[0].id
+                            && stitch.below_source_id == pair[1].id
+                    })?;
                     stitch
                         .floating_masks
                         .iter()
@@ -779,6 +789,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn rectangle_subtraction_returns_pairwise_non_overlapping_partitions() {
+        let remainder = subtract_rects((0, 0, 10, 10), &[(3, 3, 4, 4)]);
+
+        assert_eq!(
+            remainder
+                .iter()
+                .map(|(_, _, width, height)| u64::from(*width) * u64::from(*height))
+                .sum::<u64>(),
+            84
+        );
+        assert!(remainder
+            .iter()
+            .all(|(_, _, width, height)| *width > 0 && *height > 0));
+        for (index, left) in remainder.iter().enumerate() {
+            for right in remainder.iter().skip(index + 1) {
+                assert!(
+                    !rectangles_overlap(*left, *right),
+                    "{left:?} overlaps {right:?}"
+                );
+            }
+        }
+    }
+
     fn stitch_with_masks(masks: Vec<MaskRegion>) -> Stitch {
         Stitch {
             id: Uuid::new_v4(),
@@ -901,6 +935,22 @@ mod tests {
 
         assert!(!policy.removes_floating_control(first.id, 0));
         assert!(policy.removes_floating_control(first.id, 1));
+        assert!(policy.removes_floating_control(second.id, 0));
+    }
+
+    #[test]
+    fn keep_one_representative_uses_source_order_not_stitch_storage_order() {
+        let first = stitch_with_masks(vec![floating_mask()]);
+        let second = stitch_with_masks(vec![floating_mask()]);
+        let mut document = policy_document(
+            FloatingControlMode::KeepOneRepresentative,
+            vec![first.clone(), second.clone()],
+        );
+        document.stitches.reverse();
+
+        let policy = FloatingMaskPolicy::for_document(&document);
+
+        assert!(!policy.removes_floating_control(first.id, 0));
         assert!(policy.removes_floating_control(second.id, 0));
     }
 

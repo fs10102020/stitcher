@@ -1,7 +1,5 @@
 pub mod alignment;
 pub mod analysis;
-pub mod color;
-pub mod decode;
 pub mod floating;
 pub mod grouping;
 pub mod project;

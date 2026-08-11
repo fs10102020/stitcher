@@ -2,6 +2,7 @@ use image::GrayImage;
 use tracing::debug;
 
 const MAX_SEARCH_SAMPLES: u64 = 16_384;
+const MINIMUM_NCC_SUPPORT: (u32, u32, u64) = (16, 16, 256);
 
 /// Intersection of two images for a signed translation.
 ///
@@ -33,6 +34,15 @@ pub struct NccRefinement {
     pub best_score: f64,
     pub second_best_score: f64,
     pub margin: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct NccSearchOptions {
+    pub initial_y: i32,
+    pub initial_x: i32,
+    pub search_radius: i32,
+    pub sub_step: i32,
+    pub horizontal_bounds: Option<(i32, i32)>,
 }
 
 #[derive(Debug, Default)]
@@ -102,6 +112,24 @@ pub fn overlap_geometry(
         below_y: (above_y - offset_y) as u32,
         width: (right - above_x) as u32,
         height: (bottom - above_y) as u32,
+    })
+}
+
+/// Returns the overlap only when it has enough vertical, horizontal, and
+/// total-pixel support for a reliable correlation.
+pub(crate) fn legal_overlap_geometry(
+    above: &GrayImage,
+    below: &GrayImage,
+    offset_y: i32,
+    offset_x: i32,
+    minimum_height: u32,
+    minimum_width: u32,
+    minimum_area: u64,
+) -> Option<OverlapGeometry> {
+    overlap_geometry(above, below, offset_y, offset_x).filter(|geometry| {
+        geometry.height >= minimum_height
+            && geometry.width >= minimum_width
+            && u64::from(geometry.width) * u64::from(geometry.height) >= minimum_area
     })
 }
 
@@ -205,35 +233,73 @@ pub fn ncc_refine_detailed(
     sub_step: i32,
     horizontal_bounds: Option<(i32, i32)>,
 ) -> NccRefinement {
-    let radius = search_radius.clamp(0, 512);
-    let step = sub_step.clamp(1, 8);
-    let (minimum_x, maximum_x) = horizontal_bounds.unwrap_or((i32::MIN, i32::MAX));
-    let initial_x = initial_x.clamp(minimum_x, maximum_x);
-    let mut candidates = Vec::new();
+    ncc_refine_detailed_with_support(
+        above,
+        below,
+        NccSearchOptions {
+            initial_y,
+            initial_x,
+            search_radius,
+            sub_step,
+            horizontal_bounds,
+        },
+        MINIMUM_NCC_SUPPORT,
+    )
+    .unwrap_or(NccRefinement {
+        offset_y: initial_y,
+        offset_x: initial_x,
+        best_score: 0.0,
+        second_best_score: 0.0,
+        margin: 0.0,
+    })
+}
 
-    let mut consider = |offset_y: i32, offset_x: i32| {
-        if !(minimum_x..=maximum_x).contains(&offset_x) {
-            return;
-        }
-        let score = ncc_at_offset_sampled(above, below, offset_y, offset_x);
-        candidates.push((offset_y, offset_x, score));
-    };
+/// Refines a displacement while rejecting candidate offsets that do not have
+/// enough overlap support. The support-aware rank prevents a tiny, perfect
+/// correlation from outranking a slightly weaker match backed by much more
+/// shared image area.
+pub(crate) fn ncc_refine_detailed_with_support(
+    above: &GrayImage,
+    below: &GrayImage,
+    options: NccSearchOptions,
+    overlap_requirements: (u32, u32, u64),
+) -> Option<NccRefinement> {
+    let radius = options.search_radius.clamp(0, 512);
+    let step = options.sub_step.clamp(1, 8);
+    let (minimum_x, maximum_x) = options.horizontal_bounds.unwrap_or((i32::MIN, i32::MAX));
+    let initial_x = options.initial_x.clamp(minimum_x, maximum_x);
+    let maximum_support = (u64::from(above.width()) * u64::from(above.height()))
+        .min(u64::from(below.width()) * u64::from(below.height()))
+        .max(1);
+    let mut candidates: Vec<(i32, i32, f64, u64)> = Vec::new();
 
     for delta_y in stepped_offsets(radius, step) {
         for delta_x in stepped_offsets(radius, step) {
-            consider(
-                initial_y.saturating_add(delta_y),
-                initial_x.saturating_add(delta_x),
+            push_candidate(
+                &mut candidates,
+                above,
+                below,
+                (
+                    options.initial_y.saturating_add(delta_y),
+                    initial_x.saturating_add(delta_x),
+                ),
+                (minimum_x, maximum_x),
+                overlap_requirements,
             );
         }
     }
-    consider(initial_y, initial_x);
+    push_candidate(
+        &mut candidates,
+        above,
+        below,
+        (options.initial_y, initial_x),
+        (minimum_x, maximum_x),
+        overlap_requirements,
+    );
 
-    let mut best = candidates
-        .iter()
-        .copied()
-        .max_by(|left, right| compare_candidates(*left, *right, initial_y, initial_x))
-        .unwrap_or((initial_y, initial_x, 0.0));
+    let mut best = candidates.iter().copied().max_by(|left, right| {
+        compare_candidates(*left, *right, options.initial_y, initial_x, maximum_support)
+    })?;
 
     if step > 1 {
         for delta_y in -step..=step {
@@ -243,12 +309,27 @@ pub fn ncc_refine_detailed(
                 if !(minimum_x..=maximum_x).contains(&offset_x) {
                     continue;
                 }
-                let score = ncc_at_offset_sampled(above, below, offset_y, offset_x);
-                candidates.push((offset_y, offset_x, score));
-                if compare_candidates((offset_y, offset_x, score), best, initial_y, initial_x)
+                let before = candidates.len();
+                push_candidate(
+                    &mut candidates,
+                    above,
+                    below,
+                    (offset_y, offset_x),
+                    (minimum_x, maximum_x),
+                    overlap_requirements,
+                );
+                if let Some(&candidate) = candidates.get(before) {
+                    if compare_candidates(
+                        candidate,
+                        best,
+                        options.initial_y,
+                        initial_x,
+                        maximum_support,
+                    )
                     .is_gt()
-                {
-                    best = (offset_y, offset_x, score);
+                    {
+                        best = candidate;
+                    }
                 }
             }
         }
@@ -257,11 +338,11 @@ pub fn ncc_refine_detailed(
     let exclusion_radius = step.max(2);
     let second_best_score = candidates
         .iter()
-        .filter(|(offset_y, offset_x, _)| {
+        .filter(|(offset_y, offset_x, _, _)| {
             (offset_y - best.0).abs() > exclusion_radius
                 || (offset_x - best.1).abs() > exclusion_radius
         })
-        .map(|(_, _, score)| *score)
+        .map(|(_, _, score, _)| *score)
         .fold(f64::NEG_INFINITY, f64::max)
         .max(0.0);
     let exact_best_score = ncc_at_offset(above, below, best.0, best.1);
@@ -271,13 +352,44 @@ pub fn ncc_refine_detailed(
         "NCC refined to ({}, {}) score={:.4} margin={:.4}",
         best.0, best.1, exact_best_score, margin
     );
-    NccRefinement {
+    Some(NccRefinement {
         offset_y: best.0,
         offset_x: best.1,
         best_score: exact_best_score,
         second_best_score,
         margin,
+    })
+}
+
+fn push_candidate(
+    candidates: &mut Vec<(i32, i32, f64, u64)>,
+    above: &GrayImage,
+    below: &GrayImage,
+    offset: (i32, i32),
+    horizontal_bounds: (i32, i32),
+    overlap_requirements: (u32, u32, u64),
+) {
+    let (offset_y, offset_x) = offset;
+    let (minimum_x, maximum_x) = horizontal_bounds;
+    if !(minimum_x..=maximum_x).contains(&offset_x) {
+        return;
     }
+    let (minimum_height, minimum_width, minimum_area) = overlap_requirements;
+    let geometry = legal_overlap_geometry(
+        above,
+        below,
+        offset_y,
+        offset_x,
+        minimum_height,
+        minimum_width,
+        minimum_area,
+    );
+    let Some(geometry) = geometry else {
+        return;
+    };
+    let score = ncc_at_offset_sampled(above, below, offset_y, offset_x);
+    let support = u64::from(geometry.width) * u64::from(geometry.height);
+    candidates.push((offset_y, offset_x, score, support));
 }
 
 fn stepped_offsets(radius: i32, step: i32) -> Vec<i32> {
@@ -295,14 +407,16 @@ fn stepped_offsets(radius: i32, step: i32) -> Vec<i32> {
 }
 
 fn compare_candidates(
-    left: (i32, i32, f64),
-    right: (i32, i32, f64),
+    left: (i32, i32, f64, u64),
+    right: (i32, i32, f64, u64),
     initial_y: i32,
     initial_x: i32,
+    maximum_support: u64,
 ) -> std::cmp::Ordering {
-    left.2
-        .partial_cmp(&right.2)
-        .unwrap_or(std::cmp::Ordering::Less)
+    support_aware_score(left.2, left.3, maximum_support)
+        .total_cmp(&support_aware_score(right.2, right.3, maximum_support))
+        .then_with(|| left.2.total_cmp(&right.2))
+        .then_with(|| left.3.cmp(&right.3))
         .then_with(|| {
             let left_distance = (i64::from(left.0) - i64::from(initial_y)).pow(2)
                 + (i64::from(left.1) - i64::from(initial_x)).pow(2);
@@ -310,6 +424,29 @@ fn compare_candidates(
                 + (i64::from(right.1) - i64::from(initial_x)).pow(2);
             right_distance.cmp(&left_distance)
         })
+        .then_with(|| (right.0, right.1).cmp(&(left.0, left.1)))
+}
+
+fn support_aware_score(score: f64, support: u64, maximum_support: u64) -> f64 {
+    score * (support as f64 / maximum_support.max(1) as f64).sqrt()
+}
+
+/// Scores a refined offset using both correlation and the amount of shared
+/// source area. This is used when comparing independent coarse candidates.
+pub(crate) fn support_aware_refinement_score(
+    above: &GrayImage,
+    below: &GrayImage,
+    refinement: &NccRefinement,
+) -> Option<f64> {
+    let geometry = overlap_geometry(above, below, refinement.offset_y, refinement.offset_x)?;
+    let maximum_support = (u64::from(above.width()) * u64::from(above.height()))
+        .min(u64::from(below.width()) * u64::from(below.height()))
+        .max(1);
+    Some(support_aware_score(
+        refinement.best_score,
+        u64::from(geometry.width) * u64::from(geometry.height),
+        maximum_support,
+    ))
 }
 
 pub fn gradient_similarity(
@@ -460,6 +597,43 @@ mod tests {
         assert_eq!(
             (negative.above_y, negative.below_y, negative.height),
             (0, 40, 120)
+        );
+    }
+
+    #[test]
+    fn legal_overlap_requires_height_width_and_area_support() {
+        let above = GrayImage::new(64, 64);
+        let below = GrayImage::new(64, 64);
+
+        assert!(legal_overlap_geometry(&above, &below, 32, 0, 32, 16, 512).is_some());
+        assert!(legal_overlap_geometry(&above, &below, 48, 0, 32, 16, 512).is_none());
+        assert!(legal_overlap_geometry(&above, &below, 32, 56, 32, 16, 512).is_none());
+        assert!(legal_overlap_geometry(&above, &below, 32, 0, 32, 16, 2_100).is_none());
+    }
+
+    #[test]
+    fn support_constrained_refinement_skips_an_illegal_candidate() {
+        let document = pattern(32, 100);
+        let above = image::imageops::crop_imm(&document, 0, 0, 32, 64).to_image();
+        let below = image::imageops::crop_imm(&document, 0, 24, 32, 64).to_image();
+
+        let refinement = ncc_refine_detailed_with_support(
+            &above,
+            &below,
+            NccSearchOptions {
+                initial_y: 40,
+                initial_x: 0,
+                search_radius: 16,
+                sub_step: 2,
+                horizontal_bounds: Some((0, 0)),
+            },
+            (32, 16, 512),
+        )
+        .expect("a legal candidate should be found");
+
+        assert!((refinement.offset_y - 24).abs() <= 1);
+        assert!(
+            legal_overlap_geometry(&above, &below, refinement.offset_y, 0, 32, 16, 512).is_some()
         );
     }
 

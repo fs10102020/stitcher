@@ -197,7 +197,9 @@ fn group_screenshots_with_options_cancellable(
 }
 
 fn load_preview(path: &Path) -> Result<DynamicImage, String> {
-    let image = crate::decode::decode_image_with_metadata(path)?.image;
+    let image = stitch_formats::decode_image_with_metadata(path)
+        .map_err(|error| error.to_string())?
+        .image;
     if image.width().max(image.height()) <= PREVIEW_MAX_DIMENSION {
         Ok(image)
     } else {
@@ -375,41 +377,64 @@ fn select_pair_graph(
         }
     }
 
-    let mut edge_indices: Vec<usize> = pair_evidence
+    let edge_indices: Vec<usize> = pair_evidence
         .iter()
         .enumerate()
         .filter(|(_, evidence)| eligible(evidence))
         .map(|(index, _)| index)
         .collect();
-    edge_indices.sort_by(|&left, &right| {
-        total_cmp_desc(
-            pair_evidence[left].combined_score,
-            pair_evidence[right].combined_score,
-        )
-    });
 
+    // Endpoint matching maximizes total confidence instead of committing to a
+    // locally strongest edge. The selected edges are then walked as ordered
+    // paths; a cycle is forbidden and solved again so a lower-confidence
+    // acyclic alternative can still be recovered.
+    let mut forbidden_cycles = HashSet::new();
+    let selected_edges = loop {
+        let selected = maximum_confidence_matching(
+            source_count,
+            &edge_indices,
+            pair_evidence,
+            &forbidden_cycles,
+        );
+        let Some(cycle) = find_selected_cycle(source_count, &selected, pair_evidence) else {
+            break selected;
+        };
+        let weakest = cycle
+            .into_iter()
+            .min_by(|left, right| {
+                pair_evidence[*left]
+                    .combined_score
+                    .total_cmp(&pair_evidence[*right].combined_score)
+                    .then_with(|| left.cmp(right))
+            })
+            .expect("a selected cycle contains an edge");
+        forbidden_cycles.insert(weakest);
+    };
+
+    let selected_set: HashSet<usize> = selected_edges.iter().copied().collect();
     let mut outgoing = vec![None; source_count];
     let mut incoming = vec![None; source_count];
-    for evidence_index in edge_indices {
+    for &evidence_index in &selected_edges {
         let evidence = &pair_evidence[evidence_index];
         let above = evidence.above_index;
         let below = evidence.below_index;
-
-        if outgoing[above].is_some() || incoming[below].is_some() {
-            pair_evidence[evidence_index].decision = PairDecision::RejectedCompetingAlternative;
-            pair_evidence[evidence_index].detail =
-                Some("a stronger transition already occupies this endpoint".into());
-            continue;
-        }
-        if would_create_cycle(above, below, &outgoing) {
-            pair_evidence[evidence_index].decision = PairDecision::RejectedCycle;
-            pair_evidence[evidence_index].detail = Some("transition would create a cycle".into());
-            continue;
-        }
-
         outgoing[above] = Some((below, evidence_index));
         incoming[below] = Some(above);
         pair_evidence[evidence_index].decision = PairDecision::Selected;
+    }
+
+    for &evidence_index in &edge_indices {
+        if selected_set.contains(&evidence_index) {
+            continue;
+        }
+        if forbidden_cycles.contains(&evidence_index) {
+            pair_evidence[evidence_index].decision = PairDecision::RejectedCycle;
+            pair_evidence[evidence_index].detail = Some("transition would create a cycle".into());
+        } else {
+            pair_evidence[evidence_index].decision = PairDecision::RejectedCompetingAlternative;
+            pair_evidence[evidence_index].detail =
+                Some("not selected by the maximum-confidence ordered path cover".into());
+        }
     }
 
     let mut groups = Vec::new();
@@ -463,19 +488,147 @@ fn select_pair_graph(
     }
 }
 
-fn would_create_cycle(above: usize, below: usize, outgoing: &[Option<(usize, usize)>]) -> bool {
-    let mut current = below;
-    let mut visited = HashSet::new();
-    while visited.insert(current) {
-        if current == above {
-            return true;
-        }
-        let Some((next, _)) = outgoing[current] else {
-            return false;
-        };
-        current = next;
+fn maximum_confidence_matching(
+    source_count: usize,
+    edge_indices: &[usize],
+    pair_evidence: &[PairEvidence],
+    forbidden: &HashSet<usize>,
+) -> Vec<usize> {
+    if source_count == 0 {
+        return Vec::new();
     }
-    true
+
+    // Add one private dummy destination per source. Hungarian assignment over
+    // real plus dummy destinations therefore permits unmatched sources while
+    // maximizing the sum of selected edge confidence.
+    let destination_count = source_count.saturating_mul(2);
+    let unavailable_cost = 1_000_000.0;
+    let mut costs = vec![vec![0.0; destination_count]; source_count];
+    for row in &mut costs {
+        row[..source_count].fill(unavailable_cost);
+    }
+    let mut edge_by_pair = vec![vec![None; source_count]; source_count];
+    for &edge_index in edge_indices {
+        if forbidden.contains(&edge_index) {
+            continue;
+        }
+        let evidence = &pair_evidence[edge_index];
+        let entry = &mut edge_by_pair[evidence.above_index][evidence.below_index];
+        let replace = entry.is_none_or(|(score, existing_index)| {
+            evidence.combined_score.total_cmp(&score).is_gt()
+                || (evidence.combined_score.total_cmp(&score).is_eq()
+                    && edge_index < existing_index)
+        });
+        if replace {
+            *entry = Some((evidence.combined_score, edge_index));
+            costs[evidence.above_index][evidence.below_index] = -evidence.combined_score;
+        }
+    }
+
+    let mut row_potentials = vec![0.0; source_count + 1];
+    let mut column_potentials = vec![0.0; destination_count + 1];
+    let mut matched_row = vec![0usize; destination_count + 1];
+    let mut previous_column = vec![0usize; destination_count + 1];
+
+    for row in 1..=source_count {
+        matched_row[0] = row;
+        let mut column = 0;
+        let mut minimum = vec![f64::INFINITY; destination_count + 1];
+        let mut used = vec![false; destination_count + 1];
+
+        loop {
+            used[column] = true;
+            let matched = matched_row[column];
+            let mut delta = f64::INFINITY;
+            let mut next_column = 0;
+            for candidate in 1..=destination_count {
+                if used[candidate] {
+                    continue;
+                }
+                let reduced_cost = costs[matched - 1][candidate - 1]
+                    - row_potentials[matched]
+                    - column_potentials[candidate];
+                if reduced_cost < minimum[candidate] {
+                    minimum[candidate] = reduced_cost;
+                    previous_column[candidate] = column;
+                }
+                if minimum[candidate] < delta
+                    || (minimum[candidate].total_cmp(&delta).is_eq() && candidate < next_column)
+                {
+                    delta = minimum[candidate];
+                    next_column = candidate;
+                }
+            }
+
+            for candidate in 0..=destination_count {
+                if used[candidate] {
+                    row_potentials[matched_row[candidate]] += delta;
+                    column_potentials[candidate] -= delta;
+                } else {
+                    minimum[candidate] -= delta;
+                }
+            }
+            column = next_column;
+            if matched_row[column] == 0 {
+                break;
+            }
+        }
+
+        loop {
+            let previous = previous_column[column];
+            matched_row[column] = matched_row[previous];
+            column = previous;
+            if column == 0 {
+                break;
+            }
+        }
+    }
+
+    let mut selected = Vec::new();
+    for (destination, &row) in matched_row
+        .iter()
+        .enumerate()
+        .take(source_count + 1)
+        .skip(1)
+    {
+        if row == 0 {
+            continue;
+        }
+        let above = row - 1;
+        let below = destination - 1;
+        if let Some((_, edge_index)) = edge_by_pair[above][below] {
+            selected.push(edge_index);
+        }
+    }
+    selected.sort_unstable();
+    selected
+}
+
+fn find_selected_cycle(
+    source_count: usize,
+    selected_edges: &[usize],
+    pair_evidence: &[PairEvidence],
+) -> Option<Vec<usize>> {
+    let mut outgoing = vec![None; source_count];
+    for &edge_index in selected_edges {
+        let evidence = &pair_evidence[edge_index];
+        outgoing[evidence.above_index] = Some((evidence.below_index, edge_index));
+    }
+
+    for start in 0..source_count {
+        let mut positions = HashMap::new();
+        let mut path_edges = Vec::new();
+        let mut current = start;
+        while let Some((next, edge_index)) = outgoing[current] {
+            if let Some(&position) = positions.get(&current) {
+                return Some(path_edges[position..].to_vec());
+            }
+            positions.insert(current, path_edges.len());
+            path_edges.push(edge_index);
+            current = next;
+        }
+    }
+    None
 }
 
 fn total_cmp_desc(left: f64, right: f64) -> Ordering {
@@ -760,6 +913,62 @@ mod tests {
             let value = ((x * 17 + y * 31 + (x / 7) * (y / 11)) % 251) as u8;
             Luma([value])
         })
+    }
+
+    fn graph_evidence(above_index: usize, below_index: usize, score: f64) -> PairEvidence {
+        PairEvidence {
+            above_index,
+            below_index,
+            time_score: score,
+            dimension_score: score,
+            screenshot_prior: score,
+            color_similarity: score,
+            edge_overlap_score: score,
+            visual_score: score,
+            combined_score: score,
+            alignment: Some(AlignmentResult {
+                offset_y: 1,
+                offset_x: 0,
+                confidence: score,
+                ambiguity: 0.0,
+                overlap_height: 32,
+                content_coverage: 1.0,
+                fixed_overlay_coverage: 0.0,
+                status: AlignmentStatus::Accepted,
+            }),
+            decision: PairDecision::RejectedLowConfidence,
+            detail: None,
+        }
+    }
+
+    #[test]
+    fn maximum_confidence_path_cover_beats_greedy_edge_selection() {
+        let options = GroupingOptions {
+            minimum_pair_score: 0.5,
+            ambiguity_margin: 0.0,
+            ..GroupingOptions::default()
+        };
+        let mut evidence = vec![
+            graph_evidence(0, 2, 0.99),
+            graph_evidence(0, 1, 0.90),
+            graph_evidence(1, 2, 0.90),
+        ];
+
+        let result = select_pair_graph(3, &mut evidence, &options);
+
+        assert_eq!(result.groups[0].source_indices, vec![0, 1, 2]);
+        assert_eq!(
+            evidence
+                .iter()
+                .filter(|candidate| candidate.decision == PairDecision::Selected)
+                .count(),
+            2
+        );
+        assert_eq!(
+            evidence[0].decision,
+            PairDecision::RejectedCompetingAlternative
+        );
+        assert!(!result.rejected_alternatives.is_empty());
     }
 
     #[test]
