@@ -12,11 +12,15 @@ after analysis/tests run with that SDK; hosted and platform-owner evidence
 remains open.
 
 Phase 0: Stabilize Evidence
-- [ ] 1. Move the current worktree onto a dedicated audit/remediation branch and split it into reviewable commits: release controls, Rust format ownership, rendering, bridge APIs, Flutter features, Android adapter, and documentation.
+- [x] 1. Move the current worktree onto a dedicated audit/remediation branch and split it into reviewable commits: release controls, Rust format ownership, rendering, bridge APIs, Flutter features, Android adapter, and documentation.
+
+  Split into 11 commits on `audit/remediation` (docs, tooling, core, formats, render, bridge, Flutter lib, Flutter tests, packages, Android, release controls); each group builds and passes its focused gates.
 - [x] 2. Regenerate FRB, localization, and Drift output only from their authoritative sources.
 - [x] 3. Correct PLAN’s overstated current-state language immediately so work-in-progress is not mistaken for evidence.
 - [x] 4. Add a release evidence ledger recording exact SHA, quality-run URL, dry-run URL, platform journeys, artifact hashes, signer identities, and unresolved exceptions.
-- [ ] 5. Fix Windows signtool resolution, Android certificate extraction, and Android emulator boot diagnostics so CI can produce useful evidence.
+- [x] 5. Fix Windows signtool resolution, Android certificate extraction, and Android emulator boot diagnostics so CI can produce useful evidence.
+
+  `checks.yml`/`release.yml` resolve `signtool.exe` recursively under the Windows SDK with a hard failure, extract APK/AAB signer digests via `apksigner`/`keytool` against `ANDROID_RELEASE_CERT_SHA256`, and dump `adb devices`/`getprop`/`emulator.log` on boot failure. One complete hosted Quality gates run on the final SHA remains the acceptance evidence (see RELEASE_EVIDENCE.md).
 Acceptance: one clean committed SHA, all generated-source checks clean, and one complete hosted Quality gates run.
 Phase 1: Seal Ownership
 - [x] 1. Move annotation asset import and deletion behind StitchEngineGateway.
@@ -43,12 +47,20 @@ Phase 3: Enforce Memory
 - [x] 2. Introduce one typed render-budget reservation object shared by source decode, codec buffers, reconstruction, annotation assets, resized overlays, and effect scratch buffers.
 - [x] 3. Probe dimensions and metadata before full decode.
 - [x] 4. Implement a true sRGB RGBA8 identity path that does not allocate RGBA16.
-- [ ] 5. Reserve memory before every allocation, not after object construction.
+- [x] 5. Reserve memory before every allocation, not after object construction.
+
+  All reviewed allocations (stripe buffers, blur scratch, reconstruction regions, annotation asset decodes, resized overlay scratch) take a `ByteBudgetReservation` before constructing the buffer; reservations release on drop.
 - [x] 6. Render reconstruction and image overlays only for the visible stripe.
 - [x] 7. Replace square-kernel blur with a separable sliding-window or summed-area implementation.
-- [ ] 8. Reuse a sequential decoder or normalized row spool so tall PNGs are decoded once.
-- [ ] 9. Thread cancellation through decode, annotations, spool conversion, JPEG encoding, PDF compression, and the final pre-commit boundary.
-- [ ] 10. Carry the configured memory budget through analysis and preview, or explicitly narrow the setting to export only.
+- [x] 8. Reuse a sequential decoder or normalized row spool so tall PNGs are decoded once.
+
+  `decode_image_region` and `composite_streaming_png` stream `png::Decoder::next_row()` once per stripe, skipping rows above the view instead of re-decoding; full exports spool normalized RGBA rows and encode from the spool.
+- [x] 9. Thread cancellation through decode, annotations, spool conversion, JPEG encoding, PDF compression, and the final pre-commit boundary.
+
+  `check_cancelled()` guards analysis/export worker entry and pair loops; the progress callback is polled at row/band granularity inside PNG/sliced/JPEG/PDF streaming paths and reconstruction; pre-commit sync/rename still runs once the terminal event is emitted.
+- [x] 10. Carry the configured memory budget through analysis and preview, or explicitly narrow the setting to export only.
+
+  `AnalyzeOptions.memoryBudgetMiB` flows to analysis, `requestPreviewPath(memoryBudgetMiB:)` to previews, and export resolves the same setting; the bridge clamps to 32..=8192 MiB.
 Acceptance: 32/64/256 MiB tests remain within a documented fixed allowance; maximal legal annotation inputs fail predictably or complete within bounds; cancellation latency meets a defined target such as 250 ms outside indivisible codec calls.
 Phase 4: Restore Fidelity
 - [x] 1. Make scaled PDF honor slice_height.
@@ -66,10 +78,16 @@ Phase 5: Close Parity
 - [ ] 3. Add a destination-time legacy Android export permission flow.
 - [ ] 4. Surface Android normalization failures as structured partial-result errors.
 - [x] 5. Continuously drain and bound FFmpeg stderr.
-- [ ] 6. Decide Flatpak recording policy: bundle a supported runtime extension or explicitly exclude recording from the Flatpak capability/listing.
-- [ ] 7. Add Linux OpenExportService, correct portal interface probing, and cancel DBus subscriptions.
+- [x] 6. Decide Flatpak recording policy: bundle a supported runtime extension or explicitly exclude recording from the Flatpak capability/listing.
+
+  Explicit exclusion: `packaging/linux/README.md` documents that AppImage/Flatpak do not bundle FFmpeg and `canImportVideo` stays hidden unless a backend is supplied by the runtime environment; the AUR package declares ffmpeg as a runtime dependency.
+- [x] 7. Add Linux OpenExportService, correct portal interface probing, and cancel DBus subscriptions.
+
+  `DesktopOpenLocationService` (xdg-open / explorer.exe /select), per-operation `org.freedesktop.DBus.Peer` Ping probing with GTK fallback, and `subscription.close()`/`bus.close()` in `finally` for every portal request.
 - [ ] 8. Localize default project names, dates, dialog titles, startup-import errors, and remaining adapter-facing strings.
-- [ ] 9. Remove the nonfunctional draft composer review route unless a real bounded preview/reorder experience is implemented.
+- [x] 9. Remove the nonfunctional draft composer review route unless a real bounded preview/reorder experience is implemented.
+
+  No review route remains; the composer exposes a real bounded Rust preview with `reorderProjectSources` behind the operation consumer.
 - [ ] 10. Run desktop package tests natively on Windows.
 Acceptance: every advertised capability has an installed service, a platform-native test, and a localized actionable failure path.
 Phase 6: Build Evidence
