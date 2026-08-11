@@ -15,6 +15,7 @@ use crate::annotations::{
     render_annotations_with_assets_at, validate_annotations_for_render, AnnotationAssetCache,
 };
 use crate::compositing::CompositeOptions;
+use crate::error::RenderError;
 use crate::tiled_canvas::{
     apply_border, apply_scaled_reconstruction_regions, atomic_save_png, blend_pixel, build_layout,
     build_reconstruction_regions, document_view, effective_border_width, has_png_signature,
@@ -29,7 +30,7 @@ const PREVIEW_MEMORY_BUDGET: usize = 256 * 1024 * 1024;
 pub fn render_preview(
     project_dir: &Path,
     max_dimension: u32,
-) -> Result<(PathBuf, u32, u32), String> {
+) -> Result<(PathBuf, u32, u32), RenderError> {
     render_preview_with_options(project_dir, max_dimension, true, PREVIEW_MEMORY_BUDGET)
 }
 
@@ -39,14 +40,15 @@ pub fn render_preview_with_options(
     max_dimension: u32,
     include_annotations: bool,
     memory_budget_bytes: usize,
-) -> Result<(PathBuf, u32, u32), String> {
+) -> Result<(PathBuf, u32, u32), RenderError> {
     if max_dimension == 0 {
-        return Err("preview maximum dimension must be greater than zero".into());
+        return Err(RenderError::invalid("preview maximum dimension must be greater than zero"));
     }
     if memory_budget_bytes == 0 {
-        return Err("preview memory budget must be greater than zero".into());
+        return Err(RenderError::invalid("preview memory budget must be greater than zero"));
     }
-    let doc = project::load_project(project_dir).map_err(|error| format!("{error:?}"))?;
+    let doc = project::load_project(project_dir)
+        .map_err(|error| RenderError::invalid(format!("{error:?}")))?;
     let mut options = CompositeOptions::default();
     if doc.floating_control_mode == FloatingControlMode::PreserveEverything {
         options.enable_floating_removal = false;
@@ -64,9 +66,9 @@ pub fn render_preview_with_options(
     let preview_height = scaled_dimension(view.height, scale);
     let preview_bytes = rgba_bytes(preview_width, preview_height)?;
     if preview_bytes > memory_budget_bytes {
-        return Err(format!(
+        return Err(RenderError::MemoryBudgetExceeded(format!(
             "bounded preview requires {preview_bytes} bytes, exceeding its memory budget"
-        ));
+        )));
     }
 
     let sources = project_sources(project_dir, &doc);
@@ -79,7 +81,12 @@ pub fn render_preview_with_options(
     for placement in &layout.placements {
         let (source, path) = sources
             .get(placement.source_index)
-            .ok_or_else(|| format!("missing source path for index {}", placement.source_index))?;
+            .ok_or_else(|| {
+                RenderError::invalid(format!(
+                    "missing source path for index {}",
+                    placement.source_index
+                ))
+            })?;
         let scaled_width = scaled_dimension(source.width, scale);
         let scaled_height = scaled_dimension(source.height, scale);
         let resized = decode_preview_source(
@@ -108,7 +115,9 @@ pub fn render_preview_with_options(
     let reconstruction_bytes = reconstruction.iter().try_fold(0usize, |total, region| {
         rgba_bytes(region.pixels.width(), region.pixels.height()).and_then(|bytes| {
             total.checked_add(bytes).ok_or_else(|| {
-                "preview reconstruction memory estimate overflows this platform".to_string()
+                RenderError::Overflow(
+                    "preview reconstruction memory estimate overflows this platform".into(),
+                )
             })
         })
     })?;
@@ -116,24 +125,24 @@ pub fn render_preview_with_options(
         .checked_mul(2)
         .and_then(|bytes| preview_bytes.checked_add(bytes))
         .ok_or_else(|| {
-            "preview reconstruction memory estimate overflows this platform".to_string()
+            RenderError::Overflow("preview reconstruction memory estimate overflows this platform".into())
         })?;
     if reconstruction_peak > memory_budget_bytes {
-        return Err(format!(
+        return Err(RenderError::MemoryBudgetExceeded(format!(
             "bounded preview reconstruction requires {reconstruction_peak} bytes, exceeding its memory budget"
-        ));
+        )));
     }
     apply_scaled_reconstruction_regions(&mut preview, &reconstruction, view, scale);
     drop(reconstruction);
 
     if include_annotations && options.enable_annotations && !doc.annotations.is_empty() {
         let annotation_peak = preview_bytes.checked_mul(3).ok_or_else(|| {
-            "preview annotation memory estimate overflows this platform".to_string()
+            RenderError::Overflow("preview annotation memory estimate overflows this platform".into())
         })?;
         if annotation_peak > memory_budget_bytes {
-            return Err(format!(
+            return Err(RenderError::MemoryBudgetExceeded(format!(
                 "bounded preview annotations require {annotation_peak} bytes, exceeding its memory budget"
-            ));
+            )));
         }
         let shifted = shifted_annotations(&doc.annotations, view.x, view.y);
         let annotation_cache_budget = memory_budget_bytes.saturating_sub(annotation_peak);
@@ -229,17 +238,22 @@ fn decode_preview_source(
     scaled_height: u32,
     persistent_preview_bytes: usize,
     memory_budget_bytes: usize,
-) -> Result<RgbaImage, String> {
+) -> Result<RgbaImage, RenderError> {
     let source_bytes = rgba_bytes(source.width, source.height)?;
     let scaled_bytes = rgba_bytes(scaled_width, scaled_height)?;
     let decoded_peak = source_bytes
         .checked_mul(2)
         .and_then(|value| value.checked_add(scaled_bytes))
         .and_then(|value| value.checked_add(persistent_preview_bytes))
-        .ok_or_else(|| "preview memory estimate overflows this platform".to_string())?;
+        .ok_or_else(|| RenderError::invalid("preview memory estimate overflows this platform"))?;
 
     if decoded_peak <= memory_budget_bytes {
-        let decoded = stitch_formats::decode_image(path)?;
+        let decoded = stitch_formats::decode_image(path).map_err(|error| {
+            RenderError::SourceDecodeFailed {
+                path: path.display().to_string(),
+                detail: error.to_string(),
+            }
+        })?;
         validate_source_dimensions(source, path, decoded.width(), decoded.height())?;
         return Ok(decoded
             .resize_exact(scaled_width, scaled_height, FilterType::Lanczos3)
@@ -247,10 +261,10 @@ fn decode_preview_source(
     }
 
     if !has_png_signature(path)? {
-        return Err(format!(
+        return Err(RenderError::MemoryBudgetExceeded(format!(
             "preview source {} exceeds the bounded decoder budget; use PNG input or a smaller source",
             path.display()
-        ));
+        )));
     }
     let streaming_peak = persistent_preview_bytes
         .checked_add(scaled_bytes)
@@ -259,12 +273,12 @@ fn decode_preview_source(
                 .ok()
                 .and_then(|row| value.checked_add(row.saturating_mul(4)))
         })
-        .ok_or_else(|| "streaming preview memory estimate overflows this platform".to_string())?;
+        .ok_or_else(|| RenderError::invalid("streaming preview memory estimate overflows this platform"))?;
     if streaming_peak > memory_budget_bytes {
-        return Err(format!(
+        return Err(RenderError::MemoryBudgetExceeded(format!(
             "preview source {} cannot be downsampled within the bounded preview budget",
             path.display()
-        ));
+        )));
     }
     decode_png_preview_streaming(source, path, scaled_width, scaled_height)
 }
@@ -274,12 +288,12 @@ fn decode_png_preview_streaming(
     path: &Path,
     scaled_width: u32,
     scaled_height: u32,
-) -> Result<RgbaImage, String> {
+) -> Result<RgbaImage, RenderError> {
     let file = File::open(path)
-        .map_err(|error| format!("open PNG preview source {}: {error}", path.display()))?;
+        .map_err(|error| RenderError::io(path, format!("open PNG preview source: {error}")))?;
     let mut decoder = png::Decoder::new(BufReader::new(file));
     let color_source = stitch_formats::color_source_for_path(path)
-        .map_err(|error| error.to_string())?
+        .map_err(|error| RenderError::invalid(format!("read color metadata: {error}")))?
         .unwrap_or(stitch_formats::ColorSource::Srgb);
     let hdr = matches!(color_source, stitch_formats::ColorSource::Hdr(_));
     let mut transformations = png::Transformations::ALPHA | png::Transformations::EXPAND;
@@ -289,27 +303,27 @@ fn decode_png_preview_streaming(
     decoder.set_transformations(transformations);
     let mut reader = decoder
         .read_info()
-        .map_err(|error| format!("decode PNG preview header {}: {error}", path.display()))?;
+        .map_err(|error| RenderError::io(path, format!("decode PNG preview header: {error}")))?;
     validate_source_dimensions(source, path, reader.info().width, reader.info().height)?;
     if reader.info().interlaced {
-        return Err(format!(
+        return Err(RenderError::Invalid(format!(
             "interlaced PNG preview source {} exceeds the bounded decoder budget",
             path.display()
-        ));
+        )));
     }
     let (color_type, bit_depth) = reader.output_color_type();
     let sixteen_bit = bit_depth == png::BitDepth::Sixteen;
     if !sixteen_bit && bit_depth != png::BitDepth::Eight {
-        return Err(format!(
+        return Err(RenderError::Invalid(format!(
             "PNG preview source {} is not 8/16-bit color",
             path.display()
-        ));
+        )));
     }
     if hdr && !sixteen_bit {
-        return Err(format!(
+        return Err(RenderError::Invalid(format!(
             "PNG preview source {} declares an HDR transfer but is not 16-bit",
             path.display()
-        ));
+        )));
     }
     let normalizer = color_source.build();
 
@@ -318,8 +332,13 @@ fn decode_png_preview_streaming(
     for source_y in 0..source.height {
         let row = reader
             .next_row()
-            .map_err(|error| format!("decode PNG preview row {}: {error}", path.display()))?
-            .ok_or_else(|| format!("PNG preview source {} ended early", path.display()))?;
+            .map_err(|error| RenderError::io(path, format!("decode PNG preview row: {error}")))?
+            .ok_or_else(|| {
+                RenderError::Invalid(format!(
+                    "PNG preview source {} ended early",
+                    path.display()
+                ))
+            })?;
         let row_pixels: Vec<u8>;
         let (row_samples, row_color_type) = if hdr {
             row_pixels = crate::tiled_canvas::tone_mapped_row16(
@@ -350,10 +369,10 @@ fn decode_png_preview_streaming(
         }
     }
     if next_destination_y != scaled_height {
-        return Err(format!(
+        return Err(RenderError::Invalid(format!(
             "PNG preview source {} did not produce every scaled row",
             path.display()
-        ));
+        )));
     }
     Ok(output)
 }
@@ -366,7 +385,7 @@ pub fn render_seam_preview(
     project_dir: &Path,
     seam_id: Uuid,
     viewport: (u32, u32, u32, u32),
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, RenderError> {
     render_seam_preview_crop(project_dir, seam_id, Some(viewport)).map(|result| result.path)
 }
 
@@ -392,23 +411,24 @@ pub fn render_seam_preview_crop(
     project_dir: &Path,
     seam_id: Uuid,
     viewport: Option<(u32, u32, u32, u32)>,
-) -> Result<SeamPreviewRender, String> {
-    let doc = project::load_project(project_dir).map_err(|error| format!("{error:?}"))?;
+) -> Result<SeamPreviewRender, RenderError> {
+    let doc = project::load_project(project_dir)
+        .map_err(|error| RenderError::invalid(format!("{error:?}")))?;
     let stitch = doc
         .stitches
         .iter()
         .find(|stitch| stitch.id == seam_id)
-        .ok_or_else(|| "seam not found".to_string())?;
+        .ok_or_else(|| RenderError::invalid("seam not found"))?;
     let above_source = doc
         .sources
         .iter()
         .find(|source| source.id == stitch.above_source_id)
-        .ok_or_else(|| "above source not found".to_string())?;
+        .ok_or_else(|| RenderError::invalid("above source not found"))?;
     let below_source = doc
         .sources
         .iter()
         .find(|source| source.id == stitch.below_source_id)
-        .ok_or_else(|| "below source not found".to_string())?;
+        .ok_or_else(|| RenderError::invalid("below source not found"))?;
     let above_path = project_dir.join(&above_source.local_path);
     let below_path = project_dir.join(&below_source.local_path);
 
@@ -438,7 +458,7 @@ pub fn render_seam_preview_crop(
         )
     });
     if preview_bounds.2 == 0 || preview_bounds.3 == 0 {
-        return Err("selected pair has no pixels to preview".into());
+        return Err(RenderError::invalid("selected pair has no pixels to preview"));
     }
     let view = match viewport {
         Some(viewport) => viewport,
@@ -458,21 +478,21 @@ pub fn render_seam_preview_crop(
         }
     };
     if view.2 == 0 || view.3 == 0 {
-        return Err("seam viewport must have non-zero dimensions".into());
+        return Err(RenderError::invalid("seam viewport must have non-zero dimensions"));
     }
     if viewport.is_some() && (view.2 > PREVIEW_MAX_DIMENSION || view.3 > PREVIEW_MAX_DIMENSION) {
-        return Err("seam viewport exceeds the supported 4096 pixel bounds".into());
+        return Err(RenderError::invalid("seam viewport exceeds the supported 4096 pixel bounds"));
     }
     if view.0.checked_add(view.2).is_none() || view.1.checked_add(view.3).is_none() {
-        return Err("seam viewport bounds overflow".into());
+        return Err(RenderError::Overflow("seam viewport bounds overflow".into()));
     }
 
     // Decode only the viewport region to stay within the memory budget.
     let full_above =
         stitch_formats::decode_image_region(&above_path, view.0, view.1, view.2, view.3)
-            .map_err(|error| format!("region decode above source: {error}"))?;
+            .map_err(|error| RenderError::invalid(format!("region decode above source: {error}")))?;
     if view.0 > above_source.width || view.1 > above_source.height {
-        return Err("above source viewport starts outside the image".into());
+        return Err(RenderError::invalid("above source viewport starts outside the image"));
     }
     let above = &full_above;
 
@@ -499,7 +519,7 @@ pub fn render_seam_preview_crop(
             below_w,
             below_h,
         )
-        .map_err(|error| format!("region decode below source: {error}"))?;
+        .map_err(|error| RenderError::invalid(format!("region decode below source: {error}")))?;
         below = &full_below;
     }
 

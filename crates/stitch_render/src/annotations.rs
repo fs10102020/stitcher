@@ -7,6 +7,8 @@ use std::sync::OnceLock;
 use ab_glyph::{point, Font, FontRef, Glyph, GlyphId, PxScale, ScaleFont};
 use image::{Rgba, RgbaImage};
 use stitch_core::{Annotation, AnnotationType};
+
+use crate::error::RenderError;
 use tiny_skia::{
     ColorU8, FilterQuality, Paint, Path as TinyPath, PathBuilder, Pixmap, PixmapPaint, Rect,
     Stroke, Transform,
@@ -109,7 +111,7 @@ impl AnnotationAssetCache {
     pub(crate) fn reserve_scratch(
         &mut self,
         bytes: usize,
-    ) -> Result<Option<ByteBudgetReservation>, String> {
+    ) -> Result<Option<ByteBudgetReservation>, RenderError> {
         let Some(budget) = self.budget.clone() else {
             return Ok(None);
         };
@@ -127,9 +129,9 @@ impl AnnotationAssetCache {
         reserve_shared_budget(&budget, bytes)
             .map(Some)
             .ok_or_else(|| {
-                format!(
+                RenderError::MemoryBudgetExceeded(format!(
                     "annotation scratch storage requires {bytes} bytes in the shared render budget"
-                )
+                ))
             })
     }
 
@@ -223,7 +225,7 @@ pub fn render_annotations_with_assets(
     scale: f64,
     asset_root: Option<&Path>,
     cache: &mut AnnotationAssetCache,
-) -> Result<(), String> {
+) -> Result<(), RenderError> {
     render_annotations_with_assets_at(canvas, annotations, scale, asset_root, cache, (0.0, 0.0))
 }
 
@@ -237,7 +239,7 @@ pub(crate) fn render_annotations_with_assets_at(
     asset_root: Option<&Path>,
     cache: &mut AnnotationAssetCache,
     document_origin: (f64, f64),
-) -> Result<(), String> {
+) -> Result<(), RenderError> {
     if canvas.width() == 0 || canvas.height() == 0 || !scale.is_finite() || scale <= 0.0 {
         return Ok(());
     }
@@ -252,10 +254,10 @@ pub(crate) fn render_annotations_with_assets_at(
                 .and_then(|height| width.checked_mul(height))
         })
         .and_then(|pixels| pixels.checked_mul(4))
-        .ok_or_else(|| "annotation canvas memory estimate overflows this platform".to_string())?;
+        .ok_or_else(|| RenderError::invalid("annotation canvas memory estimate overflows this platform"))?;
     let _pixmap_reservation = cache.reserve_scratch(pixmap_bytes)?;
     let Some(mut pixmap) = Pixmap::new(canvas.width(), canvas.height()) else {
-        return Err("annotation canvas dimensions are unsupported".into());
+        return Err(RenderError::invalid("annotation canvas dimensions are unsupported"));
     };
     copy_image_to_pixmap(canvas, &mut pixmap);
 
@@ -391,11 +393,11 @@ struct FaceEntry {
 }
 
 impl FaceEntry {
-    fn load(data: &'static [u8], index: usize, label: &str) -> Result<FaceEntry, String> {
+    fn load(data: &'static [u8], index: usize, label: &str) -> Result<FaceEntry, RenderError> {
         let font = FontRef::try_from_slice_and_index(data, index as u32)
-            .map_err(|error| format!("load {label}: {error}"))?;
+            .map_err(|error| RenderError::invalid(format!("load {label}: {error}")))?;
         let face = rustybuzz::Face::from_slice(data, index as u32)
-            .ok_or_else(|| format!("shape {label}"))?;
+            .ok_or_else(|| RenderError::invalid(format!("shape {label}")))?;
         Ok(FaceEntry { font, face })
     }
 
@@ -405,8 +407,8 @@ impl FaceEntry {
     }
 }
 
-fn font_chain() -> Result<&'static [FaceEntry], String> {
-    static CHAIN: OnceLock<Result<Vec<FaceEntry>, String>> = OnceLock::new();
+fn font_chain() -> Result<&'static [FaceEntry], RenderError> {
+    static CHAIN: OnceLock<Result<Vec<FaceEntry>, RenderError>> = OnceLock::new();
     let chain = CHAIN.get_or_init(|| {
         let mut chain = Vec::with_capacity(6);
         chain.push(FaceEntry::load(NOTO_SANS, 0, "bundled Noto Sans font")?);
@@ -425,7 +427,7 @@ fn font_chain() -> Result<&'static [FaceEntry], String> {
     }
 }
 
-fn render_text(pixmap: &mut Pixmap, annotation: &Annotation, scale: f64) -> Result<(), String> {
+fn render_text(pixmap: &mut Pixmap, annotation: &Annotation, scale: f64) -> Result<(), RenderError> {
     let Some(text) = annotation.text.as_deref().filter(|text| !text.is_empty()) else {
         return Ok(());
     };
@@ -449,7 +451,7 @@ fn draw_shaped_text(
     text: &str,
     mut origin: (f32, f32),
     clip: Rect,
-) -> Result<(), String> {
+) -> Result<(), RenderError> {
     let chain = font_chain()?;
     let primary = &chain[0];
     let font_size = annotation
@@ -621,11 +623,11 @@ fn render_image_overlay(
     asset_root: Option<&Path>,
     cache: &mut AnnotationAssetCache,
     watermark: bool,
-) -> Result<(), String> {
+) -> Result<(), RenderError> {
     let raw_path = annotation
         .text
         .as_deref()
-        .ok_or_else(|| "image annotation is missing its project-relative asset path".to_string())?;
+        .ok_or_else(|| RenderError::invalid("image annotation is missing its project-relative asset path"))?;
     let raw_path = raw_path.strip_prefix("image:").unwrap_or(raw_path);
     let path = resolve_asset_path(asset_root, raw_path)?;
     let Some(rect) = annotation_rect(annotation, scale) else {
@@ -634,16 +636,21 @@ fn render_image_overlay(
     if let Some(image) = cache.get(&path) {
         return draw_image_overlay(pixmap, annotation, scale, rect, image, watermark);
     }
-    let decoded = stitch_formats::decode_image(&path)?.into_rgba8();
+    let decoded = stitch_formats::decode_image(&path)
+        .map_err(|error| RenderError::SourceDecodeFailed {
+            path: path.display().to_string(),
+            detail: error.to_string(),
+        })?
+        .into_rgba8();
     let image = match cache.insert(path.clone(), decoded) {
         Ok(()) => cache
             .get(&path)
-            .ok_or_else(|| "inserted annotation asset must be retrievable".to_string())?,
+            .ok_or_else(|| RenderError::invalid("inserted annotation asset must be retrievable"))?,
         Err(_) => {
-            return Err(format!(
+            return Err(RenderError::MemoryBudgetExceeded(format!(
                 "image annotation exceeds the shared render budget: {}",
                 path.display()
-            ))
+            )))
         }
     };
     draw_image_overlay(pixmap, annotation, scale, rect, image, watermark)
@@ -656,13 +663,13 @@ fn draw_image_overlay(
     rect: Rect,
     image: &RgbaImage,
     watermark: bool,
-) -> Result<(), String> {
+) -> Result<(), RenderError> {
     let width = rect.width().round().max(1.0) as u32;
     let height = rect.height().round().max(1.0) as u32;
     let resized =
         image::imageops::resize(image, width, height, image::imageops::FilterType::Lanczos3);
     let Some(mut overlay) = Pixmap::new(width, height) else {
-        return Err("image annotation dimensions are unsupported".into());
+        return Err(RenderError::invalid("image annotation dimensions are unsupported"));
     };
     copy_image_to_pixmap(&resized, &mut overlay);
     let paint = PixmapPaint {
@@ -691,7 +698,7 @@ fn render_watermark(
     scale: f64,
     asset_root: Option<&Path>,
     cache: &mut AnnotationAssetCache,
-) -> Result<(), String> {
+) -> Result<(), RenderError> {
     let Some(text) = annotation.text.as_deref().filter(|text| !text.is_empty()) else {
         return Ok(());
     };
@@ -723,26 +730,28 @@ fn render_watermark(
     Ok(())
 }
 
-fn resolve_asset_path(asset_root: Option<&Path>, raw_path: &str) -> Result<PathBuf, String> {
+fn resolve_asset_path(asset_root: Option<&Path>, raw_path: &str) -> Result<PathBuf, RenderError> {
     let root = asset_root.ok_or_else(|| {
-        "image annotations require a project asset root during authoritative rendering".to_string()
+        RenderError::invalid(
+            "image annotations require a project asset root during authoritative rendering",
+        )
     })?;
     let relative = Path::new(raw_path);
     if relative.is_absolute() {
-        return Err("image annotation asset paths must be project-relative".into());
+        return Err(RenderError::invalid("image annotation asset paths must be project-relative"));
     }
     let canonical_root = root
         .canonicalize()
-        .map_err(|error| format!("resolve project asset root {}: {error}", root.display()))?;
+        .map_err(|error| RenderError::io(root, format!("resolve project asset root: {error}")))?;
     let candidate = canonical_root.join(relative);
     let canonical = candidate
         .canonicalize()
-        .map_err(|error| format!("resolve annotation asset {}: {error}", candidate.display()))?;
+        .map_err(|error| RenderError::io(candidate, format!("resolve annotation asset: {error}")))?;
     if !canonical.starts_with(&canonical_root) {
-        return Err(format!(
+        return Err(RenderError::invalid(format!(
             "annotation asset {} escapes the project directory",
             relative.display()
-        ));
+        )));
     }
     Ok(canonical)
 }
@@ -944,12 +953,12 @@ fn rotate_point(point: (f64, f64), center: (f64, f64), angle: f64) -> (f64, f64)
     )
 }
 
-fn validate_annotation_for_render(annotation: &Annotation) -> Result<(), String> {
+fn validate_annotation_for_render(annotation: &Annotation) -> Result<(), RenderError> {
     if !annotation.geometry.rotation.is_finite() {
-        return Err(format!(
+        return Err(RenderError::invalid(format!(
             "annotation {} has a non-finite rotation",
             annotation.id
-        ));
+        )));
     }
     if annotation.geometry.rotation != 0.0
         && matches!(
@@ -957,15 +966,15 @@ fn validate_annotation_for_render(annotation: &Annotation) -> Result<(), String>
             AnnotationType::BlurRegion | AnnotationType::PixelateRegion
         )
     {
-        return Err(format!(
+        return Err(RenderError::invalid(format!(
             "annotation {} uses rotation for an effect that only supports axis-aligned geometry",
             annotation.id
-        ));
+        )));
     }
     Ok(())
 }
 
-pub(crate) fn validate_annotations_for_render(annotations: &[Annotation]) -> Result<(), String> {
+pub(crate) fn validate_annotations_for_render(annotations: &[Annotation]) -> Result<(), RenderError> {
     annotations
         .iter()
         .filter(|annotation| annotation.visible)
@@ -1124,7 +1133,7 @@ fn apply_box_blur(
     rect: Rect,
     radius: u32,
     cache: &mut AnnotationAssetCache,
-) -> Result<(), String> {
+) -> Result<(), RenderError> {
     let width = pixmap.width();
     let height = pixmap.height();
     let radius = radius.max(1);
@@ -1154,7 +1163,7 @@ fn apply_box_blur(
     };
     let scratch_bytes = intermediate_len
         .checked_mul(4)
-        .ok_or_else(|| "blur scratch memory estimate overflows this platform".to_string())?;
+        .ok_or_else(|| RenderError::invalid("blur scratch memory estimate overflows this platform"))?;
     let _scratch_reservation = cache.reserve_scratch(scratch_bytes)?;
     let mut horizontal = vec![[0u8; 4]; intermediate_len];
 
@@ -1617,6 +1626,10 @@ mod tests {
         )
         .expect_err("escaping image asset should fail closed");
 
-        assert!(error.contains("resolve annotation asset") || error.contains("escapes"));
+        assert!(matches!(error, RenderError::Io { .. } | RenderError::Invalid(_)));
+        assert!(
+            error.to_string().contains("resolve annotation asset")
+                || error.to_string().contains("escapes")
+        );
     }
 }

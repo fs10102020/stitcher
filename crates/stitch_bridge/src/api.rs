@@ -1851,7 +1851,7 @@ pub fn export_project(
             },
         );
         if let Err(error) = render_result {
-            if error == "operationCancelled" {
+            if matches!(error, stitch_render::RenderError::Cancelled) {
                 return Err(BridgeError::recoverable(
                     "operationCancelled",
                     "operation cancelled",
@@ -2283,20 +2283,19 @@ fn core_error(code: &str, error: impl std::fmt::Display) -> BridgeError {
     BridgeError::new(code, error.to_string())
 }
 
-fn render_bridge_error(code: &str, error: impl Into<String>) -> BridgeError {
-    let message = error.into();
-    let (mapped_code, recoverable) = if message == "operationCancelled" {
-        ("operationCancelled", true)
-    } else if message.starts_with("joinRequiresReview:") {
-        ("joinRequiresReview", true)
-    } else if message.starts_with("jpegDimensionLimit:") {
-        ("jpegDimensionLimit", true)
-    } else if message.contains("memory budget") || message.contains("memory estimate") {
-        ("memoryBudgetExceeded", true)
-    } else if message.starts_with("source ") && message.contains("decode") {
-        ("sourceDecodeFailed", true)
-    } else {
-        (code, false)
+fn render_bridge_error(code: &str, error: stitch_render::RenderError) -> BridgeError {
+    // Exhaustive typed mapping: every render failure category maps to a
+    // stable wire code here, never by substring matching.
+    let message = error.to_string();
+    let (mapped_code, recoverable) = match &error {
+        stitch_render::RenderError::Cancelled => ("operationCancelled", true),
+        stitch_render::RenderError::JoinRequiresReview { .. } => ("joinRequiresReview", true),
+        stitch_render::RenderError::JpegDimensionLimit { .. } => ("jpegDimensionLimit", true),
+        stitch_render::RenderError::MemoryBudgetExceeded(_) => ("memoryBudgetExceeded", true),
+        stitch_render::RenderError::SourceDecodeFailed { .. } => ("sourceDecodeFailed", true),
+        stitch_render::RenderError::Io { .. } => (code, false),
+        stitch_render::RenderError::Invalid(_) => (code, true),
+        stitch_render::RenderError::Overflow(_) => (code, false),
     };
     let error = if recoverable {
         BridgeError::recoverable(mapped_code, message.clone())
@@ -4107,7 +4106,10 @@ mod tests {
     fn render_failures_keep_stable_codes_and_details() {
         let error = render_bridge_error(
             "exportRenderFailed",
-            "jpegDimensionLimit: JPEG export is limited to 65535 pixels",
+            stitch_render::RenderError::JpegDimensionLimit {
+                width: 70_000,
+                height: 100,
+            },
         );
         assert_eq!(error.code, "jpegDimensionLimit");
         assert!(error.recoverable);
@@ -4115,9 +4117,48 @@ mod tests {
 
         let error = render_bridge_error(
             "previewRenderFailed",
-            "configured 1024-byte memory budget cannot hold one encoded row",
+            stitch_render::RenderError::MemoryBudgetExceeded(
+                "configured 1024-byte memory budget cannot hold one encoded row".into(),
+            ),
         );
         assert_eq!(error.code, "memoryBudgetExceeded");
         assert!(error.recoverable);
+
+        // Exhaustive coverage: every variant maps to a stable code.
+        for (error, expected) in [
+            (
+                stitch_render::RenderError::Cancelled,
+                "operationCancelled",
+            ),
+            (
+                stitch_render::RenderError::JoinRequiresReview {
+                    above_source: "a".into(),
+                    below_source: "b".into(),
+                },
+                "joinRequiresReview",
+            ),
+            (
+                stitch_render::RenderError::SourceDecodeFailed {
+                    path: "s.png".into(),
+                    detail: "bad".into(),
+                },
+                "sourceDecodeFailed",
+            ),
+            (
+                stitch_render::RenderError::io("/tmp/x", "denied"),
+                "exportRenderFailed",
+            ),
+            (
+                stitch_render::RenderError::invalid("bad input"),
+                "exportRenderFailed",
+            ),
+            (
+                stitch_render::RenderError::Overflow("overflow".into()),
+                "exportRenderFailed",
+            ),
+        ] {
+            let mapped = render_bridge_error("exportRenderFailed", error);
+            assert_eq!(mapped.code, expected);
+        }
     }
 }

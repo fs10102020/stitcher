@@ -111,7 +111,10 @@ fn smart_vertical_rejects_a_missing_enabled_join_instead_of_stacking() {
     )
     .expect_err("smart vertical without an enabled join must not composite");
 
-    assert!(error.contains("joinRequiresReview"));
+    assert!(matches!(
+        error,
+        stitch_render::RenderError::JoinRequiresReview { .. }
+    ));
 }
 
 #[test]
@@ -169,7 +172,10 @@ fn solid_redaction_is_opaque_regardless_of_style_opacity() {
 fn jpeg_export_rejects_an_axis_beyond_sixty_five_thousand_five_hundred() {
     let error = stitch_render::tiled_canvas::validate_jpeg_output_dimensions(65_536, 100)
         .expect_err("JPEG axes beyond 65535 must be rejected before rendering");
-    assert!(error.contains("jpegDimensionLimit"));
+    assert!(matches!(
+        error,
+        stitch_render::RenderError::JpegDimensionLimit { .. }
+    ));
     assert!(stitch_render::tiled_canvas::validate_jpeg_output_dimensions(65_535, 4).is_ok());
 }
 
@@ -568,7 +574,7 @@ fn enabled_rejected_stitch_is_gated_before_output_changes() {
     .expect_err("rejected stitch must stop rendering");
 
     assert!(
-        error.contains("rejected alignment")
+        error.to_string().contains("rejected alignment")
             && fs::read(destination).expect("sentinel should remain") == b"previous export"
     );
 }
@@ -1083,8 +1089,8 @@ fn low_memory_render_all_formats_is_success_or_structured_error_without_panics()
                 Ok(Ok(())) => assert!(destination.exists(), "successful output must exist"),
                 Ok(Err(error)) => {
                     assert!(
-                        !error.trim().is_empty(),
-                        "errors must be structured strings"
+                        !error.to_string().trim().is_empty(),
+                        "errors must be structured"
                     );
                     assert!(!destination.exists(), "failed output must not be committed");
                     assert_eq!(temporary_output_count(directory.path()), 0);
@@ -1167,7 +1173,7 @@ fn malformed_image_matrix_never_commits_partial_or_temporary_output() {
 
         match result {
             Ok(Err(error)) => assert!(
-                !error.trim().is_empty(),
+                !error.to_string().trim().is_empty(),
                 "{name} error should be structured"
             ),
             Ok(Ok(())) => panic!("malformed fixture unexpectedly rendered: {name}"),
@@ -1314,7 +1320,7 @@ fn rotated_blur_and_pixelate_are_rejected_as_an_explicit_limitation() {
     )
     .expect_err("rotated effects must be rejected before commit");
 
-    assert!(error.contains("axis-aligned"));
+    assert!(error.to_string().contains("axis-aligned"));
     assert!(!destination.exists());
 }
 

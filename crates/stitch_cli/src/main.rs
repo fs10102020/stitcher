@@ -908,7 +908,7 @@ fn cmd_benchmark(
                 Some(probe_start.elapsed().as_secs_f64() * 1000.0)
             });
         match result {
-            Err(error) if error == "operationCancelled" => {}
+            Err(stitch_render::RenderError::Cancelled) => {}
             Ok(_) => anyhow::bail!(
                 "cancellation probe finished instead of cancelling ({} category)",
                 category
