@@ -822,6 +822,34 @@ fn long_pdf_is_split_into_configured_pages() {
 }
 
 #[test]
+fn scaled_pdf_honors_configured_page_height() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let source = write_source(
+        directory.path(),
+        "scaled-pdf-source.png",
+        &RgbaImage::from_pixel(8, 30, Rgba([20, 40, 60, 255])),
+        "scaled-pdf-source",
+    );
+    let mut document = document(vec![source], Vec::new());
+    document.export_settings.format = ExportFormat::Pdf;
+    document.export_settings.max_dimension = Some(15);
+    document.export_settings.slice_height = Some(5);
+    let destination = directory.path().join("scaled-pages.pdf");
+
+    render_to_file(
+        directory.path(),
+        &document,
+        &destination,
+        &CompositeOptions::default(),
+    )
+    .expect("scaled multipage PDF should render");
+    let pdf_bytes = fs::read(destination).expect("PDF should be readable");
+    let pdf = String::from_utf8_lossy(&pdf_bytes);
+
+    assert!(pdf.contains("/Count 3"));
+}
+
+#[test]
 fn max_dimension_resamples_export_to_exact_aspect_ratio() {
     let directory = tempfile::tempdir().expect("temporary directory");
     let source = write_source(
@@ -1152,4 +1180,283 @@ fn malformed_image_matrix_never_commits_partial_or_temporary_output() {
             "{name} left a temporary output"
         );
     }
+}
+
+fn effect_annotation(annotation_type: AnnotationType, y: f64) -> Annotation {
+    Annotation {
+        id: Uuid::new_v4(),
+        annotation_type,
+        geometry: AnnotationGeometry {
+            x: 40.0,
+            y,
+            width: 80.0,
+            height: 20.0,
+            points: None,
+            rotation: 0.0,
+        },
+        style: AnnotationStyle {
+            color: "#ff0000".into(),
+            stroke_width: 1.0,
+            fill_color: None,
+            font_size: None,
+            opacity: 1.0,
+            blur_radius: 8.0,
+            pixelate_block_size: 8.0,
+        },
+        text: None,
+        z_order: 0,
+        visible: true,
+    }
+}
+
+#[test]
+fn rotated_and_point_based_annotations_are_invariant_to_forced_stripes() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let source = write_source(
+        directory.path(),
+        "geometry-source.png",
+        &RgbaImage::from_pixel(256, 1024, Rgba([255, 255, 255, 255])),
+        "geometry-source",
+    );
+    let mut document = document(vec![source], Vec::new());
+    document.annotations = vec![
+        Annotation {
+            id: Uuid::new_v4(),
+            annotation_type: AnnotationType::Rectangle,
+            geometry: AnnotationGeometry {
+                x: 40.0,
+                y: 190.0,
+                width: 80.0,
+                height: 20.0,
+                points: None,
+                rotation: 45.0,
+            },
+            style: AnnotationStyle {
+                color: "#ff0000".into(),
+                stroke_width: 1.0,
+                fill_color: Some("#ff0000".into()),
+                font_size: None,
+                opacity: 1.0,
+                blur_radius: 0.0,
+                pixelate_block_size: 1.0,
+            },
+            text: None,
+            z_order: 0,
+            visible: true,
+        },
+        Annotation {
+            id: Uuid::new_v4(),
+            annotation_type: AnnotationType::Arrow,
+            geometry: AnnotationGeometry {
+                x: 0.0,
+                y: 0.0,
+                width: 1.0,
+                height: 1.0,
+                points: Some(vec![(40.0, 350.0), (120.0, 350.0)]),
+                rotation: 0.0,
+            },
+            style: AnnotationStyle {
+                color: "#0000ff".into(),
+                stroke_width: 3.0,
+                fill_color: None,
+                font_size: None,
+                opacity: 1.0,
+                blur_radius: 0.0,
+                pixelate_block_size: 1.0,
+            },
+            text: None,
+            z_order: 1,
+            visible: true,
+        },
+    ];
+    let whole = render_png(
+        &directory,
+        &document,
+        &CompositeOptions {
+            memory_budget_mb: 64,
+            ..CompositeOptions::default()
+        },
+        "geometry-whole.png",
+    );
+    let striped = render_png(
+        &directory,
+        &document,
+        &CompositeOptions {
+            memory_budget_mb: 1,
+            ..CompositeOptions::default()
+        },
+        "geometry-striped.png",
+    );
+
+    assert_eq!(whole, striped);
+}
+
+#[test]
+fn rotated_blur_and_pixelate_are_rejected_as_an_explicit_limitation() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let source = write_source(
+        directory.path(),
+        "rotated-effect-source.png",
+        &RgbaImage::from_pixel(8, 8, Rgba([255, 255, 255, 255])),
+        "rotated-effect-source",
+    );
+    let mut document = document(vec![source], Vec::new());
+    let mut annotation = effect_annotation(AnnotationType::BlurRegion, 1.0);
+    annotation.geometry.rotation = 15.0;
+    document.annotations.push(annotation);
+    let destination = directory.path().join("rotated-effect.png");
+
+    let error = render_to_file(
+        directory.path(),
+        &document,
+        &destination,
+        &CompositeOptions::default(),
+    )
+    .expect_err("rotated effects must be rejected before commit");
+
+    assert!(error.contains("axis-aligned"));
+    assert!(!destination.exists());
+}
+
+fn striped_effect_document(directory: &Path, annotation_type: AnnotationType) -> ProjectDocument {
+    let image = RgbaImage::from_fn(256, 1024, |x, y| {
+        Rgba([
+            ((x * 17 + y * 3) % 251) as u8,
+            ((x * 5 + y * 11) % 239) as u8,
+            ((x * 13 + y * 7) % 233) as u8,
+            255,
+        ])
+    });
+    let source = write_source(directory, "effect-source.png", &image, "effect-source");
+    let mut document = document(vec![source], Vec::new());
+    document.crop = Some(CropRect {
+        x: 0,
+        y: 5,
+        width: 256,
+        height: 1019,
+    });
+    document
+        .annotations
+        .push(effect_annotation(annotation_type, 235.0));
+    document
+}
+
+#[test]
+fn blur_annotation_is_invariant_to_forced_render_stripes() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let document = striped_effect_document(directory.path(), AnnotationType::BlurRegion);
+    let whole = render_png(
+        &directory,
+        &document,
+        &CompositeOptions {
+            memory_budget_mb: 64,
+            ..CompositeOptions::default()
+        },
+        "blur-whole.png",
+    );
+    let striped = render_png(
+        &directory,
+        &document,
+        &CompositeOptions {
+            memory_budget_mb: 1,
+            ..CompositeOptions::default()
+        },
+        "blur-striped.png",
+    );
+
+    assert_eq!(whole, striped);
+}
+
+#[test]
+fn pixelate_annotation_is_document_anchored_across_forced_stripes() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let document = striped_effect_document(directory.path(), AnnotationType::PixelateRegion);
+    let whole = render_png(
+        &directory,
+        &document,
+        &CompositeOptions {
+            memory_budget_mb: 64,
+            ..CompositeOptions::default()
+        },
+        "pixelate-whole.png",
+    );
+    let striped = render_png(
+        &directory,
+        &document,
+        &CompositeOptions {
+            memory_budget_mb: 1,
+            ..CompositeOptions::default()
+        },
+        "pixelate-striped.png",
+    );
+
+    assert_eq!(whole, striped);
+}
+
+#[test]
+fn scaled_border_uses_global_output_rows_and_remains_visible_when_downscaled() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let source = write_source(
+        directory.path(),
+        "border-source.png",
+        &RgbaImage::from_pixel(400, 4096, Rgba([20, 40, 60, 255])),
+        "border-source",
+    );
+    let mut document = document(vec![source], Vec::new());
+    document.export_settings.max_dimension = Some(100);
+    let output = render_png(
+        &directory,
+        &document,
+        &CompositeOptions {
+            memory_budget_mb: 1,
+            border_width: 1,
+            ..CompositeOptions::default()
+        },
+        "scaled-border.png",
+    );
+
+    assert_eq!((output.width(), output.height()), (10, 100));
+    for y in 0..output.height() {
+        for x in 0..output.width() {
+            let is_border = y == 0 || y + 1 == output.height() || x == 0 || x + 1 == output.width();
+            assert_eq!(
+                output.get_pixel(x, y).0,
+                if is_border {
+                    [0, 0, 0, 255]
+                } else {
+                    [20, 40, 60, 255]
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn successful_render_replaces_an_existing_file_without_leaving_temporary_output() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let source = write_source(
+        directory.path(),
+        "overwrite-source.png",
+        &RgbaImage::from_pixel(3, 3, Rgba([12, 34, 56, 255])),
+        "overwrite-source",
+    );
+    let document = document(vec![source], Vec::new());
+    let destination = directory.path().join("overwrite.png");
+    fs::write(&destination, b"old output").expect("old output should be writable");
+
+    render_to_file(
+        directory.path(),
+        &document,
+        &destination,
+        &CompositeOptions::default(),
+    )
+    .expect("successful render should replace the old file");
+
+    assert_eq!(
+        image::open(&destination)
+            .expect("new output should decode")
+            .into_rgba8(),
+        RgbaImage::from_pixel(3, 3, Rgba([12, 34, 56, 255]))
+    );
+    assert_eq!(temporary_output_count(directory.path()), 0);
 }

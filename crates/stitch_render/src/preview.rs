@@ -11,7 +11,9 @@ use stitch_core::types::{
 };
 use uuid::Uuid;
 
-use crate::annotations::{render_annotations_with_assets, AnnotationAssetCache};
+use crate::annotations::{
+    render_annotations_with_assets_at, validate_annotations_for_render, AnnotationAssetCache,
+};
 use crate::compositing::CompositeOptions;
 use crate::tiled_canvas::{
     apply_border, apply_scaled_reconstruction_regions, atomic_save_png, blend_pixel, build_layout,
@@ -50,6 +52,9 @@ pub fn render_preview_with_options(
         options.enable_floating_removal = false;
     }
     validate_render_request(&doc, &options)?;
+    if include_annotations && options.enable_annotations {
+        validate_annotations_for_render(&doc.annotations)?;
+    }
     let layout = build_layout(&doc, &options)?;
     let view = document_view(&doc, &layout, &options)?;
 
@@ -100,16 +105,45 @@ pub fn render_preview_with_options(
     }
 
     let reconstruction = build_reconstruction_regions(&sources, &doc, &layout, &options, || false)?;
+    let reconstruction_bytes = reconstruction.iter().try_fold(0usize, |total, region| {
+        rgba_bytes(region.pixels.width(), region.pixels.height()).and_then(|bytes| {
+            total.checked_add(bytes).ok_or_else(|| {
+                "preview reconstruction memory estimate overflows this platform".to_string()
+            })
+        })
+    })?;
+    let reconstruction_peak = reconstruction_bytes
+        .checked_mul(2)
+        .and_then(|bytes| preview_bytes.checked_add(bytes))
+        .ok_or_else(|| {
+            "preview reconstruction memory estimate overflows this platform".to_string()
+        })?;
+    if reconstruction_peak > memory_budget_bytes {
+        return Err(format!(
+            "bounded preview reconstruction requires {reconstruction_peak} bytes, exceeding its memory budget"
+        ));
+    }
     apply_scaled_reconstruction_regions(&mut preview, &reconstruction, view, scale);
+    drop(reconstruction);
 
     if include_annotations && options.enable_annotations && !doc.annotations.is_empty() {
+        let annotation_peak = preview_bytes.checked_mul(3).ok_or_else(|| {
+            "preview annotation memory estimate overflows this platform".to_string()
+        })?;
+        if annotation_peak > memory_budget_bytes {
+            return Err(format!(
+                "bounded preview annotations require {annotation_peak} bytes, exceeding its memory budget"
+            ));
+        }
         let shifted = shifted_annotations(&doc.annotations, view.x, view.y);
-        render_annotations_with_assets(
+        let annotation_cache_budget = memory_budget_bytes.saturating_sub(annotation_peak);
+        render_annotations_with_assets_at(
             &mut preview,
             &shifted,
             scale,
             Some(project_dir),
-            &mut AnnotationAssetCache::default(),
+            &mut AnnotationAssetCache::with_limit(annotation_cache_budget),
+            (view.x as f64, view.y as f64),
         )?;
     }
     apply_border(
@@ -244,8 +278,9 @@ fn decode_png_preview_streaming(
     let file = File::open(path)
         .map_err(|error| format!("open PNG preview source {}: {error}", path.display()))?;
     let mut decoder = png::Decoder::new(BufReader::new(file));
-    let color_source =
-        stitch_formats::color_source_for_path(path).unwrap_or(stitch_formats::ColorSource::Srgb);
+    let color_source = stitch_formats::color_source_for_path(path)
+        .map_err(|error| error.to_string())?
+        .unwrap_or(stitch_formats::ColorSource::Srgb);
     let hdr = matches!(color_source, stitch_formats::ColorSource::Hdr(_));
     let mut transformations = png::Transformations::ALPHA | png::Transformations::EXPAND;
     if !hdr {
@@ -434,7 +469,7 @@ pub fn render_seam_preview_crop(
 
     // Decode only the viewport region to stay within the memory budget.
     let full_above =
-        stitch_core::decode::decode_image_region(&above_path, view.0, view.1, view.2, view.3)
+        stitch_formats::decode_image_region(&above_path, view.0, view.1, view.2, view.3)
             .map_err(|error| format!("region decode above source: {error}"))?;
     if view.0 > above_source.width || view.1 > above_source.height {
         return Err("above source viewport starts outside the image".into());
@@ -457,7 +492,7 @@ pub fn render_seam_preview_crop(
         full_below = RgbaImage::new(view.2, view.3);
         below = &full_below;
     } else {
-        full_below = stitch_core::decode::decode_image_region(
+        full_below = stitch_formats::decode_image_region(
             &below_path,
             below_left as u32,
             below_top as u32,
