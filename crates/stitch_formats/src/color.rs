@@ -441,6 +441,109 @@ mod tests {
         assert!((blue[2] - 1.1187).abs() < 1e-4);
     }
 
+    /// Reads a committed raw rgb48be reference produced by
+    /// `packaging/generate_color_reference.py` (FFmpeg zscale / libzimg).
+    fn read_rgb48_reference(name: &str) -> Vec<[u16; 3]> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/color-reference")
+            .join(name);
+        let bytes =
+            std::fs::read(&path).unwrap_or_else(|_| panic!("{name} fixture missing; run packaging/generate_color_reference.py"));
+        assert_eq!(bytes.len() % 6, 0, "{name} must be rgb48 rows");
+        bytes
+            .chunks_exact(6)
+            .map(|row| [
+                u16::from_be_bytes([row[0], row[1]]),
+                u16::from_be_bytes([row[2], row[3]]),
+                u16::from_be_bytes([row[4], row[5]]),
+            ])
+            .collect()
+    }
+
+    #[test]
+    fn pq_inverse_eotf_matches_ffmpeg_zscale_reference() {
+        // libzimg converts PQ to linear light with 100 cd/m^2 mapped to 1.0;
+        // the product EOTF is BT.2100 absolute (10000 cd/m^2 peak), so the
+        // reference is compared as EOTF / 100. Entries the reference clipped
+        // at 1.0 (above 100 nits) are skipped.
+        let ramp = read_rgb48_reference("pq-ramp.raw");
+        let linear = read_rgb48_reference("pq-linear.raw");
+        assert_eq!(ramp.len(), linear.len());
+        assert_eq!(ramp.len(), 256);
+        let mut compared = 0usize;
+        for (code16, reference16) in ramp.iter().zip(&linear) {
+            let reference = f64::from(reference16[0]) / 65535.0;
+            if reference >= 1.0 {
+                continue; // clipped in the reference; not comparable
+            }
+            let code = f64::from(code16[0]) / 65535.0;
+            let ours = pq_inverse_eotf(code) / 100.0;
+            let delta = (ours - reference).abs() * 65535.0;
+            assert!(
+                delta <= 8.0,
+                "PQ code {code:.5}: product EOTF {ours:.6} vs libzimg {reference:.6} ({} units)",
+                delta
+            );
+            compared += 1;
+        }
+        assert!(compared >= 128, "expected most of the ramp to be comparable, got {compared}");
+    }
+
+    #[test]
+    fn hlg_inverse_eotf_matches_ffmpeg_zscale_reference() {
+        // libzimg applies the BT.2100 display OOTF (system gamma 1.2) and a
+        // 100-nit normalization: reference = 10 * scene_eotf^1.2. The product
+        // deliberately stores scene luminance without the OOTF, so the
+        // reference is inverted to scene space before comparing.
+        let ramp = read_rgb48_reference("pq-ramp.raw");
+        let linear = read_rgb48_reference("hlg-linear.raw");
+        assert_eq!(ramp.len(), linear.len());
+        let mut compared = 0usize;
+        for (code16, reference16) in ramp.iter().zip(&linear) {
+            let reference = f64::from(reference16[0]) / 65535.0;
+            if reference >= 1.0 {
+                continue; // clipped in the reference
+            }
+            let scene = (reference / 10.0).powf(1.0 / 1.2);
+            let code = f64::from(code16[0]) / 65535.0;
+            let ours = hlg_inverse_eotf(code);
+            let delta = (ours - scene).abs();
+            assert!(
+                delta <= 0.002,
+                "HLG code {code:.5}: product EOTF {ours:.6} vs libzimg scene {scene:.6} (delta {delta:.6})"
+            );
+            compared += 1;
+        }
+        assert!(compared >= 128, "expected most of the ramp to be comparable, got {compared}");
+    }
+
+    #[test]
+    fn bt2020_to_srgb_matches_ffmpeg_primaries_reference() {
+        // Linear-light BT.2020 patches converted by libzimg to linear sRGB
+        // primaries; both implementations clamp out-of-gamut channels.
+        let input = read_rgb48_reference("primaries-grid.raw");
+        let reference = read_rgb48_reference("primaries-srgb-linear.raw");
+        assert_eq!(input.len(), reference.len());
+        for (index, (patch, reference16)) in input.iter().zip(&reference).enumerate() {
+            let linear = [
+                f64::from(patch[0]) / 65535.0,
+                f64::from(patch[1]) / 65535.0,
+                f64::from(patch[2]) / 65535.0,
+            ];
+            let ours = bt2020_to_srgb(linear).map(|channel| channel.clamp(0.0, 1.0));
+            for channel in 0..3 {
+                let expected = f64::from(reference16[channel]) / 65535.0;
+                let delta = (ours[channel] - expected).abs() * 65535.0;
+                assert!(
+                    delta <= 8.0,
+                    "patch {index} channel {channel}: product {:.6} vs libzimg {expected:.6} ({} units)",
+                    ours[channel],
+                    delta
+                );
+            }
+        }
+    }
+
     #[test]
     fn bt709_hdr_keeps_rgb_primaries_instead_of_using_bt2020_matrix() {
         let bt709 = ColorNormalizer::Hdr(HdrTransfer::PqBt709);
