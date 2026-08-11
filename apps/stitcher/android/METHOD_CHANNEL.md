@@ -1,7 +1,7 @@
 # Android media host contract
 
 The Android host exposes StandardMethodCodec channel
-`com.crossplatformstitch/media`. The current `contractVersion` is `1`.
+`com.crossplatformstitch/media`. The current `contractVersion` is `2`.
 Full-resolution image bytes never cross this channel. Imports return an
 app-cache `localPath`; `originalReference` remains an opaque Android-only
 reference for supported source-management actions.
@@ -66,7 +66,7 @@ Android invokes `hostEvent` with:
 {
   type: "mediaStoreChanged" | "sharedImagesAvailable",
   payload: Map<String, Object?>,
-  contractVersion: 1
+  contractVersion: 2
 }
 ```
 

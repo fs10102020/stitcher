@@ -1,0 +1,120 @@
+Execution Plan
+
+Execution status: in progress on branch `audit/remediation`.
+
+Checkboxes are updated as implementation and verification complete. Items that
+require hosted credentials, protected repository settings, external store
+ownership, or a Windows runner remain open until evidence exists.
+
+The repository-local Flutter SDK is available at `.tooling/flutter-sdk` and is
+Flutter `3.44.7` with Dart `3.12.2`. Flutter-dependent items are checked only
+after analysis/tests run with that SDK; hosted and platform-owner evidence
+remains open.
+
+Phase 0: Stabilize Evidence
+- [ ] 1. Move the current worktree onto a dedicated audit/remediation branch and split it into reviewable commits: release controls, Rust format ownership, rendering, bridge APIs, Flutter features, Android adapter, and documentation.
+- [x] 2. Regenerate FRB, localization, and Drift output only from their authoritative sources.
+- [x] 3. Correct PLAN’s overstated current-state language immediately so work-in-progress is not mistaken for evidence.
+- [x] 4. Add a release evidence ledger recording exact SHA, quality-run URL, dry-run URL, platform journeys, artifact hashes, signer identities, and unresolved exceptions.
+- [ ] 5. Fix Windows signtool resolution, Android certificate extraction, and Android emulator boot diagnostics so CI can produce useful evidence.
+Acceptance: one clean committed SHA, all generated-source checks clean, and one complete hosted Quality gates run.
+Phase 1: Seal Ownership
+- [x] 1. Move annotation asset import and deletion behind StitchEngineGateway.
+- [x] 2. Resolve every annotation operation through ProjectStorageService.projectDirectoryForId.
+- [x] 3. Let Rust validate extension, decode, normalized copy, destination containment, orphan cleanup, and project references.
+- [x] 4. Reconcile indexed projects by both managed ID and normalized managed path.
+- [x] 5. Add regression tests with a valid project ID paired with an attacker-controlled/stale path.
+- [x] 6. Stage project creation in a sibling temporary directory and atomically rename it only after all ingestion and document writes succeed.
+- [x] 7. Validate serialized placements before deriving canonical placements.
+- [x] 8. Add explicit document byte, source, stitch, annotation, point, mask, path-length, and canvas-dimension limits.
+Acceptance: no feature writes project files directly from an indexed path; failed creation leaves no final directory; stale placements and oversized documents are rejected without mutation.
+Phase 2: Fix Lifecycles
+- [x] 1. Introduce one reusable Dart operation-consumer helper that observes exactly one success terminal, completes on stream cancellation/disposal, cancels Rust when requested, and always resets global/index state.
+- [x] 2. Replace composer reorder/drop completer logic with that helper.
+- [x] 3. Model video import as explicit staging, selecting, and completed phases.
+- [x] 4. Clear the staging token before Rust selection and route cancellation by active phase.
+- [x] 5. Add request generations to seam previews and ignore stale completions.
+- [x] 6. Ensure every notice is visible and exposed through a semantic live region.
+- [x] 7. Force solid-redaction opacity to 1.0 at creation, deserialization, editing, Flutter painting, and Rust rendering.
+- [x] 8. Add bounded retention or terminal cleanup for abandoned Rust operations.
+Acceptance: route disposal cannot strand an operation; cancellation works during every phase; stale preview results cannot overwrite current state; redaction preview and export are opaque.
+Phase 3: Enforce Memory
+- [ ] 1. Instrument first: capture peak RSS, allocation high-water, per-stage time, and cancellation latency for representative fixtures.
+- [x] 2. Introduce one typed render-budget reservation object shared by source decode, codec buffers, reconstruction, annotation assets, resized overlays, and effect scratch buffers.
+- [x] 3. Probe dimensions and metadata before full decode.
+- [x] 4. Implement a true sRGB RGBA8 identity path that does not allocate RGBA16.
+- [ ] 5. Reserve memory before every allocation, not after object construction.
+- [x] 6. Render reconstruction and image overlays only for the visible stripe.
+- [x] 7. Replace square-kernel blur with a separable sliding-window or summed-area implementation.
+- [ ] 8. Reuse a sequential decoder or normalized row spool so tall PNGs are decoded once.
+- [ ] 9. Thread cancellation through decode, annotations, spool conversion, JPEG encoding, PDF compression, and the final pre-commit boundary.
+- [ ] 10. Carry the configured memory budget through analysis and preview, or explicitly narrow the setting to export only.
+Acceptance: 32/64/256 MiB tests remain within a documented fixed allowance; maximal legal annotation inputs fail predictably or complete within bounds; cancellation latency meets a defined target such as 250 ms outside indivisible codec calls.
+Phase 4: Restore Fidelity
+- [x] 1. Make scaled PDF honor slice_height.
+- [x] 2. Centralize linear-light alpha blending and use it for sources, vector annotations, overlays, JPEG flattening, and PDF flattening.
+- [x] 3. Unify full, region, tiled, and preview PNG transformation policy.
+- [ ] 4. Add reference ICC tests against lcms2 and PQ/HLG tests against trusted FFmpeg/reference output.
+- [x] 5. Add real image-overlay preview rendering rather than the current placeholder rectangle.
+- [ ] 6. Add viewer-limit preflight and explicit recommendations for slices, PDF, or reduced scale.
+- [ ] 7. Replace stringly render/project errors with typed enums mapped exhaustively to bridge error codes.
+- [ ] 8. Remove invalid approximate Eq; use exact canonicalized equality only if Eq is genuinely required.
+Acceptance: whole-buffer, tiled, preview, PNG, JPEG preflatten, and PDF source pixels agree within format-appropriate tolerances.
+Phase 5: Close Parity
+- [x] 1. Validate Android method-channel contractVersion before installing native services.
+- [x] 2. Update METHOD_CHANNEL.md to version 2 and document operation IDs, quota, cancellation, and progress.
+- [ ] 3. Add a destination-time legacy Android export permission flow.
+- [ ] 4. Surface Android normalization failures as structured partial-result errors.
+- [x] 5. Continuously drain and bound FFmpeg stderr.
+- [ ] 6. Decide Flatpak recording policy: bundle a supported runtime extension or explicitly exclude recording from the Flatpak capability/listing.
+- [ ] 7. Add Linux OpenExportService, correct portal interface probing, and cancel DBus subscriptions.
+- [ ] 8. Localize default project names, dates, dialog titles, startup-import errors, and remaining adapter-facing strings.
+- [ ] 9. Remove the nonfunctional draft composer review route unless a real bounded preview/reorder experience is implemented.
+- [ ] 10. Run desktop package tests natively on Windows.
+Acceptance: every advertised capability has an installed service, a platform-native test, and a localized actionable failure path.
+Phase 6: Build Evidence
+- [ ] 1. Extend desktop journeys to actually nudge or redraw a seam, persist it, annotate/redact, crop/reorder, export, close, and reopen.
+- [ ] 2. Split format acceptance into focused PNG, JPEG, PDF, and sliced-export journeys rather than one giant flaky test.
+- [ ] 3. Add an Android emulator journey covering permission, MediaStore/manual import, project creation, durable export, reopen, shared intent, and denial handling.
+- [ ] 4. Add SDR, PQ, and HLG recording fixtures with expected timestamps, selected frames, direction changes, cancellation, quota, and cleanup.
+- [ ] 5. Add Flutter-versus-Rust annotation goldens for text/CJK, shape alpha, blur, pixelate, redaction, watermark, crop offsets, and image overlays.
+- [ ] 6. Add seam-band and annotation-region fixture assertions instead of relying only on whole-image mean difference.
+- [ ] 7. Add targeted coverage gates for project validation, budget accounting, cancellation, release validators, and adapters; exclude generated bindings.
+- [ ] 8. Replace advisory debug timing with warmed release-mode samples reporting median, p90/p95, MAD, peak RSS, and cancellation latency.
+- [ ] 9. Record physical Android-device memory evidence for long outputs and recording imports.
+Acceptance: every capability in the release contract has at least one authoritative engine test, adapter contract test, and product journey or explicit package exclusion.
+Phase 7: Secure Release
+- [ ] 1. Enroll release signer fingerprints only.
+- [ ] 2. Put Android and Windows signing jobs behind protected GitHub Environments with required approval and tag-only rules.
+- [ ] 3. Protect main, require Quality gates, and require review for workflow and signing-policy changes.
+- [ ] 4. Enable private vulnerability reporting or publish a monitored security address.
+- [ ] 5. Verify APK and AAB signer certificates against the pinned digest.
+- [ ] 6. Replace the Android permission denylist with an exact expected permission set.
+- [ ] 7. Validate artifact commit SHA, Flutter/Rust versions, architecture, package identity, and source epoch.
+- [ ] 8. Reject undeclared executables, debug symbols, key material, caches, and bundled FFmpeg from final artifacts.
+- [ ] 9. Add SBOMs, dependency/license policy, GitHub artifact attestations, and signed checksum provenance.
+- [ ] 10. Make the nested Cargokit build reproducible and demonstrably network-disabled.
+- [ ] 11. Install and exercise final APK/AAB-derived APK set, Inno installer, MSIX, AppImage, Flatpak, and AUR package in clean environments.
+- [ ] 12. Complete one full dry run through downloaded-artifact reverification on the exact release candidate SHA.
+Acceptance: one immutable release dossier proves source SHA, quality run, dry run, signatures, attestations, native install tests, and exact assets.
+Phase 8: Store Launch
+- [ ] 1. Separate GitHub Release, Play, F-Droid, Microsoft Store, Flathub, and AUR acceptance checklists.
+- [ ] 2. Publish a stable privacy-policy URL.
+- [ ] 3. Complete screenshots, feature graphics, descriptions, changelogs, content ratings, and reviewed locale coverage.
+- [ ] 4. Run a genuine network-restricted F-Droid build.
+- [ ] 5. Validate AppStream metadata pedantically and prove Flatpak application-ID ownership.
+- [ ] 6. Define monotonic MSIX versioning and perform upgrade testing.
+- [ ] 7. Generate and validate .SRCINFO, then install the AUR package in a clean Arch environment.
+- [ ] 8. Keep initial store publication manual with two-person review.
+Acceptance: only after Phases 0–7 pass should v0.1.0 be signed. Store submissions remain blocked until the relevant Phase 8 checklist passes.
+Safe Simplification
+After correctness work:
+- [x] 1. Delete empty crates/stitch_core/src/color_dbg.rs.
+- [ ] 2. Remove unused ExportPresets.createdAtUtc and regenerate Drift.
+- [x] 3. Fold DiscoveryThumbnailGateway and ProjectLifecycleGateway into the primary gateway contract.
+- [ ] 4. Remove or wire every transport option; do not retain silently ignored fields.
+- [ ] 5. Keep rich grouping/video diagnostics in Rust/CLI but avoid sending unused diagnostics across FRB.
+- [ ] 6. Consolidate duplicate video progress reporters.
+- [ ] 7. Collapse duplicate light/dark theme construction.
+- [ ] 8. Remove the one-line stitch_cli library target if no external integration tests need it.
+Do not remove stitcher_domain, stitcher_widgets, or platform adapter packages merely to reduce line count. They enforce the modular boundaries that are currently one of the repository’s strongest qualities.
