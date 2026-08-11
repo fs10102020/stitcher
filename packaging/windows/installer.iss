@@ -1,6 +1,6 @@
 ; Inno Setup template. build_installer.ps1 signs and timestamps the compiled EXE.
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #error AppVersion must be supplied by build_installer.ps1
 #endif
 #ifndef SourceDir
   #define SourceDir "."
@@ -14,8 +14,8 @@ AppId={{B7CDA5B8-1C4E-4F89-9FD1-6DE1D2A15E75}
 AppName=Cross-Platform Stitch
 AppVersion={#AppVersion}
 AppPublisher=Cross-Platform Stitch contributors
-AppPublisherURL=https://github.com/stitcher/stitcher
-AppSupportURL=https://github.com/stitcher/stitcher/issues
+AppPublisherURL=https://github.com/fs10102020/stitcher
+AppSupportURL=https://github.com/fs10102020/stitcher/issues
 DefaultDirName={autopf}\Cross-Platform Stitch
 DefaultGroupName=Cross-Platform Stitch
 ArchitecturesAllowed=x64compatible

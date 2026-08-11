@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 import re
 import struct
 import sys
@@ -12,8 +13,7 @@ import tarfile
 import xml.etree.ElementTree as ET
 import zipfile
 from collections import Counter
-from pathlib import Path
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 VERSION_PATTERN = re.compile(
     r"(?:0|[1-9][0-9]*)\."
@@ -23,6 +23,8 @@ VERSION_PATTERN = re.compile(
     r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
 )
 SIDECAR_PATTERN = re.compile(r"([0-9a-f]{64})  ([A-Za-z0-9._+-]+)\n")
+ANDROID_PACKAGE_ID = "com.stitcher.stitcher"
+WINDOWS_PACKAGE_IDENTITY = "CrossPlatformStitch.Stitcher"
 
 
 def payload_names(version: str) -> tuple[str, ...]:
@@ -154,6 +156,38 @@ def inspect_zip(
     return selected
 
 
+def verify_build_metadata(
+    data: bytes,
+    version: str,
+    platform: str,
+    errors: list[str],
+    description: str,
+) -> None:
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        errors.append(f"{description} build metadata is not UTF-8")
+        return
+    fields: dict[str, str] = {}
+    for line in text.splitlines():
+        key, separator, value = line.partition(": ")
+        if separator:
+            if key in fields:
+                errors.append(f"{description} build metadata repeats {key}")
+            fields[key] = value
+    expected = {
+        "Product": "Cross-Platform Stitch",
+        "Version": version,
+        "Platform": platform,
+    }
+    for key, expected_value in expected.items():
+        if fields.get(key) != expected_value:
+            errors.append(
+                f"{description} build metadata has {key}={fields.get(key)!r}, "
+                f"expected {expected_value!r}"
+            )
+
+
 def verify_android_packages(directory: Path, version: str, errors: list[str]) -> None:
     apk = directory / f"stitcher-{version}-android-universal.apk"
     inspect_zip(
@@ -218,6 +252,20 @@ def verify_linux_archive(directory: Path, version: str, errors: list[str]) -> No
                 errors.append("Linux tar archive does not contain Flutter data")
             if not any(name.startswith("CrossPlatformStitch/lib/") for name in names):
                 errors.append("Linux tar archive does not contain Flutter libraries")
+            if "CrossPlatformStitch/BUILD-METADATA.txt" in names:
+                metadata_member = archive.getmember(
+                    "CrossPlatformStitch/BUILD-METADATA.txt"
+                )
+                if metadata_member.isfile():
+                    metadata = archive.extractfile(metadata_member)
+                    if metadata is not None:
+                        verify_build_metadata(
+                            metadata.read(16 * 1024),
+                            version,
+                            "linux-x86_64",
+                            errors,
+                            "Linux tar archive",
+                        )
     except (OSError, tarfile.TarError) as exc:
         errors.append(f"Linux tar archive is invalid: {exc}")
 
@@ -272,6 +320,15 @@ def verify_windows_bundle(directory: Path, version: str, errors: list[str]) -> N
         data = entries.get(name)
         if data is not None and not data.startswith(b"MZ"):
             errors.append(f"Windows portable ZIP contains a non-PE executable: {name}")
+    metadata = entries.get("CrossPlatformStitch/BUILD-METADATA.txt")
+    if metadata is not None:
+        verify_build_metadata(
+            metadata,
+            version,
+            "windows-x86_64",
+            errors,
+            "Windows portable ZIP",
+        )
 
 
 def verify_embedded_authenticode(path: Path, errors: list[str]) -> None:
@@ -384,13 +441,19 @@ def verify_windows_installer(directory: Path, version: str, errors: list[str]) -
     verify_embedded_authenticode(path, errors)
 
 
-def verify_msix(directory: Path, version: str, errors: list[str]) -> None:
+def verify_msix(
+    directory: Path,
+    version: str,
+    errors: list[str],
+    expected_identity: str,
+) -> None:
     path = directory / f"stitcher-{version}-windows-x86_64.msix"
     required = {
         "[Content_Types].xml",
         "AppxManifest.xml",
         "AppxBlockMap.xml",
         "AppxSignature.p7x",
+        "BUILD-METADATA.txt",
         "stitcher.exe",
         "stitch-cli.exe",
         "Assets/StoreLogo.png",
@@ -441,6 +504,11 @@ def verify_msix(directory: Path, version: str, errors: list[str]) -> None:
         package_version = identity.get("Version", "")
         if not re.fullmatch(r"[A-Za-z0-9.-]{3,50}", package_name):
             errors.append("MSIX manifest package identity name is invalid")
+        if package_name != expected_identity:
+            errors.append(
+                f"MSIX manifest package identity is {package_name!r}, "
+                f"expected {expected_identity!r}"
+            )
         if not publisher or "@@" in publisher:
             errors.append("MSIX manifest publisher is missing or unresolved")
         core = re.split(r"[-+]", version, maxsplit=1)[0]
@@ -466,6 +534,12 @@ def verify_msix(directory: Path, version: str, errors: list[str]) -> None:
     capability = root.find(f"{foundation}Capabilities/{rescap}Capability")
     if capability is None or capability.get("Name") != "runFullTrust":
         errors.append("MSIX manifest does not declare runFullTrust")
+    capabilities = {
+        node.get("Name")
+        for node in root.findall(f"{foundation}Capabilities/{rescap}Capability")
+    }
+    if capabilities != {"runFullTrust"}:
+        errors.append("MSIX manifest declares unexpected capabilities")
     file_types = {
         node.text
         for node in root.findall(f".//{uap}FileType")
@@ -481,10 +555,22 @@ def verify_msix(directory: Path, version: str, errors: list[str]) -> None:
                 ET.fromstring(data)
             except ET.ParseError as exc:
                 errors.append(f"MSIX {xml_name} is invalid XML: {exc}")
+    metadata = entries.get("BUILD-METADATA.txt")
+    if metadata is not None:
+        verify_build_metadata(
+            metadata,
+            version,
+            "windows-x86_64-msix",
+            errors,
+            "MSIX package",
+        )
 
 
 def verify_payload_structures(
-    directory: Path, version: str, errors: list[str]
+    directory: Path,
+    version: str,
+    errors: list[str],
+    expected_windows_identity: str,
 ) -> None:
     verify_android_packages(directory, version, errors)
     verify_linux_archive(directory, version, errors)
@@ -492,7 +578,7 @@ def verify_payload_structures(
     verify_flatpak(directory, version, errors)
     verify_windows_bundle(directory, version, errors)
     verify_windows_installer(directory, version, errors)
-    verify_msix(directory, version, errors)
+    verify_msix(directory, version, errors, expected_windows_identity)
 
 
 def render_manifest(directory: Path, version: str) -> str:
@@ -511,10 +597,17 @@ def main() -> int:
         action="store_true",
         help="atomically create or replace the combined SHA256SUMS manifest",
     )
+    parser.add_argument(
+        "--windows-package-identity",
+        default=os.environ.get("WINDOWS_PACKAGE_IDENTITY_NAME", WINDOWS_PACKAGE_IDENTITY),
+        help="expected MSIX package identity name",
+    )
     args = parser.parse_args()
 
     if VERSION_PATTERN.fullmatch(args.version) is None:
         parser.error("version must use semantic version syntax without a leading v")
+    if re.fullmatch(r"[A-Za-z0-9.-]{3,50}", args.windows_package_identity) is None:
+        parser.error("Windows package identity must be a valid 3-50 character MSIX name")
     if not args.directory.is_dir():
         parser.error(f"release asset directory does not exist: {args.directory}")
 
@@ -535,7 +628,12 @@ def main() -> int:
         if name.endswith(".sha256"):
             verify_sidecar(args.directory / name, errors)
 
-    verify_payload_structures(args.directory, args.version, errors)
+    verify_payload_structures(
+        args.directory,
+        args.version,
+        errors,
+        args.windows_package_identity,
+    )
 
     pkgbuild = args.directory / f"stitcher-{args.version}-linux-x86_64.PKGBUILD"
     pkgbuild_text = pkgbuild.read_text(encoding="utf-8")
