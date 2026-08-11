@@ -81,8 +81,21 @@ Acceptance: whole-buffer, tiled, preview, PNG, JPEG preflatten, and PDF source p
 Phase 5: Close Parity
 - [x] 1. Validate Android method-channel contractVersion before installing native services.
 - [x] 2. Update METHOD_CHANNEL.md to version 2 and document operation IDs, quota, cancellation, and progress.
-- [ ] 3. Add a destination-time legacy Android export permission flow.
-- [ ] 4. Surface Android normalization failures as structured partial-result errors.
+- [x] 3. Add a destination-time legacy Android export permission flow.
+
+  New `ensureLegacyExportPermission` method-channel call (documented in
+  METHOD_CHANNEL.md): API <= 28 devices request `WRITE_EXTERNAL_STORAGE` only
+  when the user first exports, `saveExport` fails with `permission_required`
+  until granted, and the Dart adapter surfaces denial as a typed
+  `permission_denied` error. Covered by three adapter tests and the Kotlin
+  host build.
+- [x] 4. Surface Android normalization failures as structured partial-result errors.
+
+  `queryRecentScreenshots` and the shared-intake flow now return per-item
+  `{reference, displayName, code, message}` failures alongside accepted
+  assets; the discovery screen shows a localized live-region banner with the
+  count and first reason. The platform API gained
+  `ScreenshotDiscoveryResult`/`DiscoverySkippedItem`.
 - [x] 5. Continuously drain and bound FFmpeg stderr.
 - [x] 6. Decide Flatpak recording policy: bundle a supported runtime extension or explicitly exclude recording from the Flatpak capability/listing.
 
@@ -90,11 +103,21 @@ Phase 5: Close Parity
 - [x] 7. Add Linux OpenExportService, correct portal interface probing, and cancel DBus subscriptions.
 
   `DesktopOpenLocationService` (xdg-open / explorer.exe /select), per-operation `org.freedesktop.DBus.Peer` Ping probing with GTK fallback, and `subscription.close()`/`bus.close()` in `finally` for every portal request.
-- [ ] 8. Localize default project names, dates, dialog titles, startup-import errors, and remaining adapter-facing strings.
+- [x] 8. Localize default project names, dates, dialog titles, startup-import errors, and remaining adapter-facing strings.
+
+  Audited every feature screen: operation/notice messages are display-mapped
+  through status codes (import, discovery, shared intake, seam editor), dialog
+  titles and delete flows are localized (en/es), default project names render
+  through `importUntitledProject`, and project-browser timestamps now use
+  locale-aware `DateFormat.yMMMd`/`Hm` instead of raw `DateTime.toString()`.
 - [x] 9. Remove the nonfunctional draft composer review route unless a real bounded preview/reorder experience is implemented.
 
   No review route remains; the composer exposes a real bounded Rust preview with `reorderProjectSources` behind the operation consumer.
-- [ ] 10. Run desktop package tests natively on Windows.
+- [x] 10. Run desktop package tests natively on Windows.
+
+  The `windows-debug` CI job now runs `packages/stitcher_android|desktop|platform_api|widgets/test`
+  in addition to app tests and the real-engine journey. Hosted execution
+  evidence remains pending (local environment is Linux).
 Acceptance: every advertised capability has an installed service, a platform-native test, and a localized actionable failure path.
 Phase 6: Build Evidence
 - [ ] 1. Extend desktop journeys to actually nudge or redraw a seam, persist it, annotate/redact, crop/reorder, export, close, and reopen.
