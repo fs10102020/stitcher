@@ -565,13 +565,13 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
 
     private fun extractVideoFrames(call: MethodCall, result: MethodChannel.Result) {
         val args = arguments(call)
+        val operationId = requiredString(args, "operationId")
         val reference = requiredString(args, "reference")
         val displayName = requiredString(args, "displayName")
         val requestedMaximum = (args["maximumFrames"] as? Number)?.toLong()
         val byteQuota =
             ((args["byteQuota"] as? Number)?.toLong()
                 ?: VideoFrameExtractor.DEFAULT_BYTE_QUOTA)
-                .coerceAtLeast(1L)
         if (requestedMaximum == null || requestedMaximum !in 2L..Int.MAX_VALUE.toLong()) {
             result.error(
                 AndroidMediaErrorCode.INVALID_ARGUMENTS,
@@ -584,19 +584,54 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
             )
             return
         }
-        runIo("extractVideoFrames", result) {
-            videoFrameExtractor.extract(
-                reference,
-                displayName,
-                requestedMaximum.toInt(),
-                byteQuota,
+        if (byteQuota <= 0L) {
+            result.error(
+                AndroidMediaErrorCode.INVALID_ARGUMENTS,
+                "byteQuota must be positive.",
+                errorDetails(
+                    "extractVideoFrames",
+                    recoverable = true,
+                    extra = mapOf("field" to "byteQuota"),
+                ),
             )
+            return
+        }
+        videoFrameExtractor.begin(operationId)
+        try {
+            runIo("extractVideoFrames", result) {
+                videoFrameExtractor.extract(
+                    operationId = operationId,
+                    reference = reference,
+                    requestedDisplayName = displayName,
+                    requestedMaximumFrames = requestedMaximum.toInt(),
+                    byteQuota = byteQuota,
+                ) { extractedFrames, totalFrames, stagedBytes ->
+                    mainHandler.post {
+                        emitHostEvent(
+                            "videoImportProgress",
+                            mapOf(
+                                "operationId" to operationId,
+                                "extractedFrames" to extractedFrames,
+                                "totalFrames" to totalFrames,
+                                "stagedBytes" to stagedBytes,
+                            ),
+                        )
+                    }
+                }
+            }
+        } catch (error: Throwable) {
+            videoFrameExtractor.finish(operationId)
+            throw error
         }
     }
 
     private fun cancelVideoFrameExtraction(call: MethodCall, result: MethodChannel.Result) {
-        videoFrameExtractor.requestCancellation()
-        result.success(null)
+        val operationId = requiredString(arguments(call), "operationId")
+        result.success(
+            mapOf(
+                "accepted" to videoFrameExtractor.requestCancellation(operationId),
+            ),
+        )
     }
 
     private fun saveExport(call: MethodCall, result: MethodChannel.Result) {
@@ -1033,14 +1068,17 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
         ).apply { putAll(extra) }
 
     private fun emitHostEvent(name: String, payload: Map<String, Any?>) {
-        channel?.invokeMethod(
-            "hostEvent",
-            mapOf(
-                "type" to name,
-                "payload" to payload,
-                "contractVersion" to CONTRACT_VERSION,
-            ),
-        )
+        val currentChannel = channel ?: return
+        runCatching {
+            currentChannel.invokeMethod(
+                "hostEvent",
+                mapOf(
+                    "type" to name,
+                    "payload" to payload,
+                    "contractVersion" to CONTRACT_VERSION,
+                ),
+            )
+        }
     }
 
     private fun arguments(call: MethodCall): Map<*, *> = call.arguments as? Map<*, *> ?: emptyMap<Any, Any>()
@@ -1073,7 +1111,7 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
 
     companion object {
         const val CHANNEL_NAME = "com.crossplatformstitch/media"
-        const val CONTRACT_VERSION = 1
+        const val CONTRACT_VERSION = 2
         private const val REQUEST_MEDIA_PERMISSION = 7_421
         private const val REQUEST_DELETE_MEDIA = 7_422
         private const val REQUEST_SLICED_EXPORT_TREE = 7_423
