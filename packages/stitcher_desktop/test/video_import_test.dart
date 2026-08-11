@@ -29,7 +29,7 @@ class _StagingProcess implements DesktopRunningProcess {
   Future<int> get exitCode => _exit.future;
 
   @override
-  Stream<String> get stderrLines => const Stream.empty();
+  Future<String> get stderrText async => '';
 
   @override
   void kill() {
@@ -40,11 +40,16 @@ class _StagingProcess implements DesktopRunningProcess {
   /// Simulates extraction: writes [frameCount] frame files one by one.
   Future<void> stage() async {
     for (var index = 1; index <= frameCount; index++) {
+      if (killed) break;
       if (frameDelay > Duration.zero) {
         await Future<void>.delayed(frameDelay);
       }
+      if (killed) break;
       await File(
-        p.join(_outputDirectory.path, 'frame-${index.toString().padLeft(6, '0')}.png'),
+        p.join(
+          _outputDirectory.path,
+          'frame-${index.toString().padLeft(6, '0')}.png',
+        ),
       ).writeAsBytes(List.filled(frameBytes, index));
     }
     if (autoExit && !_exit.isCompleted) _exit.complete(0);
@@ -52,6 +57,29 @@ class _StagingProcess implements DesktopRunningProcess {
 }
 
 void main() {
+  test(
+    'reports an explicit error when no desktop video backend is available',
+    () async {
+      final service = DesktopVideoImportService(
+        platform: StitchPlatform.linux,
+        ffmpegExecutable: null,
+        ffprobeExecutable: null,
+      );
+
+      expect(service.isAvailable, isFalse);
+      await expectLater(
+        service.pickVideo(),
+        throwsA(
+          isA<PlatformServiceException>().having(
+            (error) => error.code,
+            'code',
+            'desktop_video_backend_unavailable',
+          ),
+        ),
+      );
+    },
+  );
+
   test('desktop video import extracts ordered temporary frame paths', () async {
     final root = await Directory.systemTemp.createTemp('stitcher-video-test-');
     addTearDown(() async {
@@ -75,11 +103,7 @@ void main() {
       },
       processStarter: (executable, arguments) async {
         expect(executable, 'fake-ffmpeg');
-        staging = _StagingProcess(
-          Directory(p.dirname(arguments.last)),
-          3,
-          16,
-        );
+        staging = _StagingProcess(Directory(p.dirname(arguments.last)), 3, 16);
         unawaited(staging.stage());
         return staging;
       },
@@ -120,11 +144,7 @@ void main() {
         return ProcessResult(1, 0, '{"format":{"duration":"1.000"}}', '');
       },
       processStarter: (executable, arguments) async {
-        staging = _StagingProcess(
-          Directory(p.dirname(arguments.last)),
-          3,
-          64,
-        );
+        staging = _StagingProcess(Directory(p.dirname(arguments.last)), 3, 64);
         unawaited(staging.stage());
         return staging;
       },
@@ -141,6 +161,26 @@ void main() {
     expect(progress.last.totalFrames, 5);
     expect(progress.last.stagedBytes, 3 * 64);
     expect(progress.every((update) => update.totalFrames == 5), isTrue);
+    expect(
+      progress.every(
+        (update) =>
+            update.extractedFrames >= 0 &&
+            update.extractedFrames <= update.totalFrames &&
+            update.stagedBytes >= 0 &&
+            update.stagedBytes <= defaultVideoImportByteQuota,
+      ),
+      isTrue,
+    );
+    for (var index = 1; index < progress.length; index++) {
+      expect(
+        progress[index].extractedFrames,
+        greaterThanOrEqualTo(progress[index - 1].extractedFrames),
+      );
+      expect(
+        progress[index].stagedBytes,
+        greaterThanOrEqualTo(progress[index - 1].stagedBytes),
+      );
+    }
   });
 
   test('quota matcher sanity', () async {
@@ -187,6 +227,7 @@ void main() {
           3,
           64,
           autoExit: false,
+          frameDelay: Duration(milliseconds: 50),
         );
         unawaited(staging.stage());
         return staging;
@@ -203,7 +244,11 @@ void main() {
         ),
       ),
     );
-    expect(staging.killed, isTrue, reason: 'the extractor must be killed on quota');
+    expect(
+      staging.killed,
+      isTrue,
+      reason: 'the extractor must be killed on quota',
+    );
     final videoRoot = Directory(p.join(root.path, 'temporary', 'video-import'));
     expect(
       await videoRoot.exists() ? await videoRoot.list().isEmpty : true,
@@ -261,61 +306,69 @@ void main() {
         ),
       ),
     );
-    expect(staging.killed, isTrue, reason: 'the extractor must be killed on cancel');
-  });
-
-  test('desktop video import removes partial output after decoder failure',
-      () async {
-    final root = await Directory.systemTemp.createTemp('stitcher-video-test-');
-    addTearDown(() async {
-      if (await root.exists()) await root.delete(recursive: true);
-    });
-    final source = File(p.join(root.path, 'recording.mp4'));
-    await source.writeAsBytes([0]);
-    final temporary = Directory(p.join(root.path, 'temporary'));
-
-    final service = DesktopVideoImportService(
-      platform: StitchPlatform.windows,
-      ffmpegExecutable: 'fake-ffmpeg',
-      ffprobeExecutable: 'fake-ffprobe',
-      picker: () async => source.path,
-      temporaryRoot: () async => temporary,
-      processRunner: (executable, arguments) async {
-        if (executable == 'fake-ffprobe') {
-          return ProcessResult(1, 0, '{"format":{"duration":"2.0"}}', '');
-        }
-        fail('extraction must use the process starter');
-      },
-      processStarter: (executable, arguments) async {
-        final staging = _StagingProcess(
-          Directory(p.dirname(arguments.last)),
-          0,
-          0,
-        );
-        await File(
-          p.join(p.dirname(arguments.last), 'partial.png'),
-        ).writeAsBytes([1]);
-        staging.kill();
-        return staging;
-      },
-    );
-
-    await expectLater(
-      service.pickVideo(),
-      throwsA(
-        isA<PlatformServiceException>().having(
-          (error) => error.code,
-          'code',
-          'video_decode_failed',
-        ),
-      ),
-    );
-    final videoRoot = Directory(p.join(temporary.path, 'video-import'));
     expect(
-      await videoRoot.exists() ? await videoRoot.list().isEmpty : true,
+      staging.killed,
       isTrue,
+      reason: 'the extractor must be killed on cancel',
     );
   });
+
+  test(
+    'desktop video import removes partial output after decoder failure',
+    () async {
+      final root = await Directory.systemTemp.createTemp(
+        'stitcher-video-test-',
+      );
+      addTearDown(() async {
+        if (await root.exists()) await root.delete(recursive: true);
+      });
+      final source = File(p.join(root.path, 'recording.mp4'));
+      await source.writeAsBytes([0]);
+      final temporary = Directory(p.join(root.path, 'temporary'));
+
+      final service = DesktopVideoImportService(
+        platform: StitchPlatform.windows,
+        ffmpegExecutable: 'fake-ffmpeg',
+        ffprobeExecutable: 'fake-ffprobe',
+        picker: () async => source.path,
+        temporaryRoot: () async => temporary,
+        processRunner: (executable, arguments) async {
+          if (executable == 'fake-ffprobe') {
+            return ProcessResult(1, 0, '{"format":{"duration":"2.0"}}', '');
+          }
+          fail('extraction must use the process starter');
+        },
+        processStarter: (executable, arguments) async {
+          final staging = _StagingProcess(
+            Directory(p.dirname(arguments.last)),
+            0,
+            0,
+          );
+          await File(
+            p.join(p.dirname(arguments.last), 'partial.png'),
+          ).writeAsBytes([1]);
+          staging.kill();
+          return staging;
+        },
+      );
+
+      await expectLater(
+        service.pickVideo(),
+        throwsA(
+          isA<PlatformServiceException>().having(
+            (error) => error.code,
+            'code',
+            'video_decode_failed',
+          ),
+        ),
+      );
+      final videoRoot = Directory(p.join(temporary.path, 'video-import'));
+      expect(
+        await videoRoot.exists() ? await videoRoot.list().isEmpty : true,
+        isTrue,
+      );
+    },
+  );
 
   test('hdr recordings pass through 16-bit color metadata', () async {
     final root = await Directory.systemTemp.createTemp('stitcher-video-test-');

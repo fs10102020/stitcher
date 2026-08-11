@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -32,7 +33,10 @@ void main() {
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(channel, (call) async {
               expect(call.method, 'getCapabilities');
-              return <String, Object?>{'canImportVideo': supported};
+              return <String, Object?>{
+                'contractVersion': AndroidMediaChannel.contractVersion,
+                'canImportVideo': supported,
+              };
             });
         addTearDown(
           () => TestDefaultBinaryMessengerBinding
@@ -60,6 +64,29 @@ void main() {
       expect(unsupported.videoImportService, isNull);
     },
   );
+
+  test('does not install native services for an unknown host contract', () async {
+    final channel = const MethodChannel('test.invalid-capability-contract');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          return <String, Object?>{
+            'contractVersion': AndroidMediaChannel.contractVersion + 1,
+            'canImportVideo': true,
+          };
+        });
+    addTearDown(
+      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null),
+    );
+
+    final bundle = await createAndroidPlatformServices(
+      mediaChannel: AndroidMediaChannel(channel: channel),
+    );
+
+    expect(bundle.importService, isNull);
+    expect(bundle.videoImportService, isNull);
+    expect(bundle.platformEventService, isNull);
+  });
 
   test('picks a content video and maps bounded normalized frames', () async {
     const root = '/cache/normalized/video-import/batch-id';
@@ -91,16 +118,20 @@ void main() {
         identifier: 'content://provider/video/42',
       ),
     );
+    final progress = <VideoImportProgress>[];
 
-    final batch = await service.pickVideo(maximumFrames: 999);
+    final batch = await service.pickVideo(
+      maximumFrames: 999,
+      onProgress: progress.add,
+    );
 
     expect(received?.method, 'extractVideoFrames');
-    expect(received?.arguments, {
-      'reference': 'content://provider/video/42',
-      'displayName': 'scroll.mp4',
-      'maximumFrames': 120,
-      'byteQuota': defaultVideoImportByteQuota,
-    });
+    final arguments = received?.arguments as Map<Object?, Object?>;
+    expect(arguments['operationId'], isA<String>());
+    expect(arguments['reference'], 'content://provider/video/42');
+    expect(arguments['displayName'], 'scroll.mp4');
+    expect(arguments['maximumFrames'], 120);
+    expect(arguments['byteQuota'], defaultVideoImportByteQuota);
     expect(batch?.displayName, 'scroll.mp4');
     expect(batch?.originalReference, root);
     expect(batch?.frames.map((frame) => frame.timestampMs), [0, 999]);
@@ -109,6 +140,10 @@ void main() {
       batch?.frames.every((frame) => frame.asset.mimeType == 'image/png'),
       isTrue,
     );
+    expect(progress, hasLength(1));
+    expect(progress.single.extractedFrames, 2);
+    expect(progress.single.totalFrames, 2);
+    expect(progress.single.stagedBytes, 2048);
   });
 
   test('rejects native video results that leak a provider URI', () async {
@@ -184,6 +219,128 @@ void main() {
       '/picker/cache/local.mp4',
     );
   });
+
+  test(
+    'rejects an over-quota native batch and releases its staged frames',
+    () async {
+      const root = '/cache/normalized/video-import/over-quota';
+      final channel = const MethodChannel('test.video.quota');
+      final calls = <MethodCall>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            calls.add(call);
+            return switch (call.method) {
+              'extractVideoFrames' => <String, Object?>{
+                'displayName': 'scroll.mp4',
+                'originalReference': root,
+                'durationMs': 1000,
+                'frames': [
+                  _videoFrame(root, index: 0, timestampMs: 0, byteLength: 2),
+                  _videoFrame(root, index: 1, timestampMs: 999, byteLength: 2),
+                ],
+              },
+              'releaseTemporaryAssets' => <String, Object?>{'deletedCount': 2},
+              _ => throw StateError('Unexpected call ${call.method}'),
+            };
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null),
+      );
+      final service = AndroidVideoImportService(
+        AndroidMediaChannel(channel: channel),
+        pickVideoFile: () async => PlatformFile(
+          name: 'scroll.mp4',
+          size: 42,
+          path: '/picker/cache/scroll.mp4',
+        ),
+      );
+
+      await expectLater(
+        service.pickVideo(byteQuota: 3),
+        throwsA(
+          isA<PlatformServiceException>().having(
+            (error) => error.code,
+            'code',
+            AndroidMediaErrorCode.videoStagingQuotaExceeded.wireName,
+          ),
+        ),
+      );
+      expect(calls.map((call) => call.method), [
+        'extractVideoFrames',
+        'releaseTemporaryAssets',
+      ]);
+      expect((calls.last.arguments as Map<Object?, Object?>)['localPaths'], [
+        '$root/frame-0.png',
+        '$root/frame-1.png',
+      ]);
+    },
+  );
+
+  test(
+    'late cancellation releases a native batch instead of returning it',
+    () async {
+      const root = '/cache/normalized/video-import/late-cancel';
+      final channel = const MethodChannel('test.video.late-cancel');
+      final extraction = Completer<Object?>();
+      final calls = <MethodCall>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) {
+            calls.add(call);
+            if (call.method == 'extractVideoFrames') return extraction.future;
+            if (call.method == 'cancelVideoFrameExtraction') {
+              return Future.value(
+                _completeExtraction(extraction, _videoBatch(root)),
+              );
+            }
+            if (call.method == 'releaseTemporaryAssets') {
+              return Future.value(<String, Object?>{'deletedCount': 2});
+            }
+            return Future<Object?>.error(
+              StateError('Unexpected call ${call.method}'),
+            );
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null),
+      );
+      final service = AndroidVideoImportService(
+        AndroidMediaChannel(channel: channel),
+        pickVideoFile: () async => PlatformFile(
+          name: 'scroll.mp4',
+          size: 42,
+          path: '/picker/cache/scroll.mp4',
+        ),
+      );
+      final token = VideoImportCancellationToken();
+      final result = service.pickVideo(cancellationToken: token);
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      token.cancel();
+
+      await expectLater(
+        result,
+        throwsA(
+          isA<PlatformServiceException>().having(
+            (error) => error.code,
+            'code',
+            AndroidMediaErrorCode.videoImportCancelled.wireName,
+          ),
+        ),
+      );
+      expect(calls.map((call) => call.method), [
+        'extractVideoFrames',
+        'cancelVideoFrameExtraction',
+        'releaseTemporaryAssets',
+      ]);
+      final extractionArguments =
+          calls.first.arguments as Map<Object?, Object?>;
+      final cancellationArguments = calls[1].arguments as Map<Object?, Object?>;
+      expect(
+        cancellationArguments['operationId'],
+        extractionArguments['operationId'],
+      );
+    },
+  );
 
   test(
     'sliced export stages locally and preserves SAF receipt order',
@@ -290,6 +447,7 @@ Map<String, Object?> _videoFrame(
   String root, {
   required int index,
   required int timestampMs,
+  int byteLength = 1024,
 }) {
   final path = '$root/frame-$index.png';
   return {
@@ -301,10 +459,28 @@ Map<String, Object?> _videoFrame(
       'originalReference': path,
       'width': 1080,
       'height': 2400,
-      'byteLength': 1024,
+      'byteLength': byteLength,
       'mimeType': 'image/png',
       'sourcePlatform': 'android',
       'isTemporary': true,
     },
   };
+}
+
+Map<String, Object?> _videoBatch(String root) => {
+  'displayName': 'scroll.mp4',
+  'originalReference': root,
+  'durationMs': 1000,
+  'frames': [
+    _videoFrame(root, index: 0, timestampMs: 0),
+    _videoFrame(root, index: 1, timestampMs: 999),
+  ],
+};
+
+Map<String, Object?> _completeExtraction(
+  Completer<Object?> extraction,
+  Map<String, Object?> batch,
+) {
+  if (!extraction.isCompleted) extraction.complete(batch);
+  return {'accepted': false};
 }

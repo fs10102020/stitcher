@@ -78,7 +78,7 @@ enum AnnotationTool {
   watermark,
 }
 
-enum EngineAvailability { unavailable, connecting, ready }
+enum EngineAvailability { unavailable, ready }
 
 enum ImportErrorCode {
   importUnavailable,
@@ -97,6 +97,16 @@ enum ImportErrorCode {
   creationNoFilesChanged,
   analysisFailed,
   dropHint,
+  selectingVideo,
+  extractingVideoFrames,
+  videoCancelled,
+  videoFramesInsufficient,
+  videoSelectionFailed,
+  videoSelectionResultMissing,
+  videoSelectionInsufficient,
+  videoImportFailed,
+  videoRunsDetected,
+  videoKeyframesAdded,
   unknown,
 }
 
@@ -278,9 +288,11 @@ class ProjectDescriptor {
   final int sourceCount;
   final int stitchCount;
   final int annotationCount;
+
   /// The full uncropped document canvas dimensions.
   final int documentWidth;
   final int documentHeight;
+
   /// The visible viewport after applying `crop` (equal to the document
   /// dimensions when there is no crop).
   final int canvasWidth;
@@ -860,6 +872,8 @@ class StitchEngineException implements Exception {
   String toString() => 'StitchEngineException($code): $message';
 }
 
+const discoveryThumbnailMaxDimension = 256;
+
 /// Narrow application-facing boundary for the generated Rust bridge. No
 /// implementation may return full-resolution image bytes; previews and seam
 /// crops are returned as bounded file paths.
@@ -868,6 +882,28 @@ abstract interface class StitchEngineGateway {
   String get availabilityMessage;
 
   Future<ProjectSummary> createProject(ProjectCreationRequest request);
+
+  Future<void> deleteProject(String projectId) => Future<void>.error(
+    const EngineUnavailableException('Project deletion is unavailable.'),
+  );
+
+  Future<String> importAnnotationAsset(
+    String projectId,
+    String sourcePath,
+  ) => Future<String>.error(
+    const EngineUnavailableException(
+      'Annotation image import is unavailable.',
+    ),
+  );
+
+  Future<void> deleteAnnotationAsset(
+    String projectId,
+    String relativePath,
+  ) => Future<void>.error(
+    const EngineUnavailableException(
+      'Annotation image cleanup is unavailable.',
+    ),
+  );
 
   /// Append imported sources to an existing project while preserving its
   /// current joins, annotations, and export settings.
@@ -886,6 +922,13 @@ abstract interface class StitchEngineGateway {
     int maxDimension = 4096,
     bool includeAnnotations = true,
   });
+
+  Future<String> requestDiscoveryThumbnail(
+    String sourcePath, {
+    int maxDimension = discoveryThumbnailMaxDimension,
+  }) => Future<String>.error(
+    const EngineUnavailableException('Discovery thumbnails are unavailable.'),
+  );
 
   Stream<OperationStatus> analyzeProject(
     String projectId, {

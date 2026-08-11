@@ -19,52 +19,71 @@ Future<PlatformServiceBundle> createAndroidPlatformServices({
 }) async {
   final media = mediaChannel ?? AndroidMediaChannel();
   Map<String, Object?> nativeCapabilities = const {};
+  var nativeContractValid = false;
   try {
-    nativeCapabilities = _objectMap(
+    final capabilities = _objectMap(
       await media.invoke<Object?>('getCapabilities'),
     );
+    if (capabilities['contractVersion'] ==
+        AndroidMediaChannel.contractVersion) {
+      nativeCapabilities = capabilities;
+      nativeContractValid = true;
+    }
   } on PlatformServiceException {
-    // Keep manual picker/project storage available while advertising no media
-    // capability that the host failed to confirm.
+    // No native service is installed until the host contract is confirmed.
   }
   return PlatformServiceBundle(
     platform: StitchPlatform.android,
     platformLabel: 'Android',
     capabilities: {
       PlatformCapability.hasConstrainedMemory,
-      if (nativeCapabilities['canSaveToMediaStore'] == true)
+      if (nativeContractValid &&
+          nativeCapabilities['canSaveToMediaStore'] == true)
         PlatformCapability.requiresExportFinalization,
-      if (nativeCapabilities['canDiscoverScreenshots'] == true)
+      if (nativeContractValid &&
+          nativeCapabilities['canDiscoverScreenshots'] == true)
         PlatformCapability.canDiscoverScreenshots,
-      if (nativeCapabilities['canReceiveSharedImages'] == true)
+      if (nativeContractValid &&
+          nativeCapabilities['canReceiveSharedImages'] == true)
         PlatformCapability.canReceiveSharedImages,
-      if (nativeCapabilities['canShareFiles'] == true)
+      if (nativeContractValid && nativeCapabilities['canShareFiles'] == true)
         PlatformCapability.canShareFiles,
-      if (nativeCapabilities['canDeleteOriginalAssets'] == true)
+      if (nativeContractValid &&
+          nativeCapabilities['canDeleteOriginalAssets'] == true)
         PlatformCapability.canDeleteOriginalAssets,
-      if (nativeCapabilities['canExportSlicedImages'] == true)
+      if (nativeContractValid &&
+          nativeCapabilities['canExportSlicedImages'] == true)
         PlatformCapability.canExportSlicedImages,
-      if (nativeCapabilities['canImportVideo'] == true)
+      if (nativeContractValid && nativeCapabilities['canImportVideo'] == true)
         PlatformCapability.canImportVideo,
     },
-    importService: AndroidImportService(media),
+    importService: nativeContractValid ? AndroidImportService(media) : null,
     exportDestinationService:
-        nativeCapabilities['canSaveToMediaStore'] == true
-        ? AndroidExportDestinationService(media)
-        : null,
+        nativeContractValid && nativeCapabilities['canSaveToMediaStore'] == true
+            ? AndroidExportDestinationService(media)
+            : null,
     slicedExportDestinationService:
-        nativeCapabilities['canExportSlicedImages'] == true
-        ? AndroidSlicedExportDestinationService(media)
+        nativeContractValid && nativeCapabilities['canExportSlicedImages'] == true
+            ? AndroidSlicedExportDestinationService(media)
+            : null,
+    mediaDiscoveryService: nativeContractValid
+        ? AndroidMediaDiscoveryService(media)
         : null,
-    mediaDiscoveryService: AndroidMediaDiscoveryService(media),
-    shareService: AndroidShareService(media),
-    deleteOriginalAssetsService: AndroidDeleteOriginalAssetsService(media),
-    temporaryAssetService: AndroidTemporaryAssetService(media),
-    sharedImageQueueService: AndroidSharedImageQueueService(media),
-    videoImportService: nativeCapabilities['canImportVideo'] == true
-        ? AndroidVideoImportService(media)
+    shareService: nativeContractValid ? AndroidShareService(media) : null,
+    deleteOriginalAssetsService: nativeContractValid
+        ? AndroidDeleteOriginalAssetsService(media)
         : null,
-    platformEventService: media,
+    temporaryAssetService: nativeContractValid
+        ? AndroidTemporaryAssetService(media)
+        : null,
+    sharedImageQueueService: nativeContractValid
+        ? AndroidSharedImageQueueService(media)
+        : null,
+    videoImportService:
+        nativeContractValid && nativeCapabilities['canImportVideo'] == true
+            ? AndroidVideoImportService(media)
+            : null,
+    platformEventService: nativeContractValid ? media : null,
     applicationIndexStorageService:
         const AndroidApplicationIndexStorageService(),
     projectStorageService: const AndroidProjectStorageService(),
@@ -126,7 +145,7 @@ const androidMediaOperationFailed =
     AndroidMediaErrorCode.androidMediaOperationFailed;
 
 class AndroidMediaChannel implements PlatformEventService {
-  static const contractVersion = 1;
+  static const contractVersion = 2;
 
   final MethodChannel _channel;
   final StreamController<PlatformEvent> _events = StreamController.broadcast();
@@ -387,11 +406,40 @@ class AndroidVideoImportService implements VideoImportService {
       );
     }
 
+    final operationId = const Uuid().v4();
+    final progress = _VideoImportProgressReporter(
+      maximumFrames: effectiveMaximum,
+      byteQuota: byteQuota,
+      onProgress: onProgress,
+    );
+    final progressSubscription = onProgress == null
+        ? null
+        : _media.events.listen((event) {
+            if (event.type != 'videoImportProgress' ||
+                event.payload['operationId'] != operationId) {
+              return;
+            }
+            final extractedFrames = _asInt(event.payload['extractedFrames']);
+            final totalFrames = _asInt(event.payload['totalFrames']);
+            final stagedBytes = _asInt(event.payload['stagedBytes']);
+            if (extractedFrames == null ||
+                totalFrames == null ||
+                stagedBytes == null) {
+              return;
+            }
+            progress.report(
+              extractedFrames: extractedFrames,
+              totalFrames: totalFrames,
+              stagedBytes: stagedBytes,
+            );
+          }, onError: (_, __) {});
+
     final token = cancellationToken;
     var cancelRequested = false;
     Object? result;
     try {
       final extraction = _media.invoke<Object?>('extractVideoFrames', {
+        'operationId': operationId,
         'reference': reference,
         'displayName': selected.name,
         'maximumFrames': effectiveMaximum,
@@ -402,20 +450,57 @@ class AndroidVideoImportService implements VideoImportService {
       while (token != null && !token.isCancelled) {
         final finished = await Future.any<bool>([
           extraction.then((_) => true),
-          Future<void>.delayed(const Duration(milliseconds: 200)).then((_) => false),
+          Future<void>.delayed(
+            const Duration(milliseconds: 200),
+          ).then((_) => false),
         ]);
         if (finished) break;
       }
       if (token?.isCancelled ?? false) {
         cancelRequested = true;
-        await _media.invoke<Object?>(
-          'cancelVideoFrameExtraction',
-          const {},
-        );
+        try {
+          await _media.invoke<Object?>('cancelVideoFrameExtraction', {
+            'operationId': operationId,
+          });
+        } catch (_) {
+          // Still await the extraction result so native cleanup can finish.
+        }
       }
       result = await extraction;
-    } catch (error) {
       if (cancelRequested || (token?.isCancelled ?? false)) {
+        throw PlatformServiceException(
+          code: AndroidMediaErrorCode.videoImportCancelled.wireName,
+          message: 'Video frame extraction was cancelled.',
+        );
+      }
+      final batch = _videoImportBatchFromResult(
+        result,
+        effectiveMaximum,
+        byteQuota,
+      );
+      var stagedBytes = 0;
+      for (final frame in batch.frames) {
+        stagedBytes += frame.asset.byteLength ?? 0;
+      }
+      progress.report(
+        extractedFrames: batch.frames.length,
+        totalFrames: batch.frames.length,
+        stagedBytes: stagedBytes,
+      );
+      if (token?.isCancelled ?? false) {
+        throw PlatformServiceException(
+          code: AndroidMediaErrorCode.videoImportCancelled.wireName,
+          message: 'Video frame extraction was cancelled.',
+        );
+      }
+      return batch;
+    } catch (error) {
+      if (result != null) await _releaseVideoResult(result);
+      if (cancelRequested || (token?.isCancelled ?? false)) {
+        if (error is PlatformServiceException &&
+            error.code == AndroidMediaErrorCode.videoImportCancelled.wireName) {
+          rethrow;
+        }
         throw PlatformServiceException(
           code: AndroidMediaErrorCode.videoImportCancelled.wireName,
           message: 'Video frame extraction was cancelled.',
@@ -423,14 +508,32 @@ class AndroidVideoImportService implements VideoImportService {
         );
       }
       rethrow;
+    } finally {
+      try {
+        await progressSubscription?.cancel();
+      } catch (_) {
+        // A detached event channel must not mask the extraction result.
+      }
     }
-    if (cancelRequested || (token?.isCancelled ?? false)) {
-      throw PlatformServiceException(
-        code: AndroidMediaErrorCode.videoImportCancelled.wireName,
-        message: 'Video frame extraction was cancelled.',
-      );
+  }
+
+  Future<void> _releaseVideoResult(Object? result) async {
+    final raw = _objectMap(result);
+    final rawFrames = raw['frames'];
+    if (rawFrames is! List) return;
+    final paths = <String>[];
+    for (final rawFrame in rawFrames) {
+      final localPath = _objectMap(_objectMap(rawFrame)['asset'])['localPath'];
+      if (localPath is String && localPath.isNotEmpty) paths.add(localPath);
     }
-    return _videoImportBatchFromResult(result, effectiveMaximum);
+    if (paths.isEmpty) return;
+    try {
+      await _media.invoke<Object?>('releaseTemporaryAssets', {
+        'localPaths': paths,
+      });
+    } catch (_) {
+      // Native cache retention remains the fallback if the host detached.
+    }
   }
 
   static Future<PlatformFile?> _defaultPickVideoFile() async {
@@ -442,6 +545,56 @@ class AndroidVideoImportService implements VideoImportService {
     if (result == null || result.files.isEmpty) return null;
     return result.files.single;
   }
+}
+
+class _VideoImportProgressReporter {
+  final int maximumFrames;
+  final int byteQuota;
+  final void Function(VideoImportProgress progress)? onProgress;
+  int? _totalFrames;
+  var _extractedFrames = 0;
+  var _stagedBytes = 0;
+
+  _VideoImportProgressReporter({
+    required this.maximumFrames,
+    required this.byteQuota,
+    required this.onProgress,
+  });
+
+  void report({
+    required int extractedFrames,
+    required int totalFrames,
+    required int stagedBytes,
+  }) {
+    final callback = onProgress;
+    if (callback == null || totalFrames <= 0) return;
+    final boundedTotal = totalFrames.clamp(1, maximumFrames).toInt();
+    _totalFrames ??= boundedTotal;
+    final total = _totalFrames!;
+    final boundedFrames = extractedFrames.clamp(0, total).toInt();
+    final boundedBytes = stagedBytes.clamp(0, byteQuota).toInt();
+    _extractedFrames = boundedFrames < _extractedFrames
+        ? _extractedFrames
+        : boundedFrames;
+    _stagedBytes = boundedBytes < _stagedBytes ? _stagedBytes : boundedBytes;
+    try {
+      callback(
+        VideoImportProgress(
+          extractedFrames: _extractedFrames,
+          totalFrames: total,
+          stagedBytes: _stagedBytes,
+        ),
+      );
+    } catch (_) {
+      // Progress reporting must not interrupt native cleanup or extraction.
+    }
+  }
+}
+
+int? _asInt(Object? value) {
+  if (value is int) return value;
+  if (value is num && value.isFinite) return value.toInt();
+  return null;
 }
 
 class AndroidMediaDiscoveryService implements MediaDiscoveryService {
@@ -747,6 +900,7 @@ PlatformAsset _assetFromMap(Map<String, Object?> raw) {
 VideoImportBatch _videoImportBatchFromResult(
   Object? result,
   int maximumFrames,
+  int byteQuota,
 ) {
   final raw = _objectMap(result);
   final displayName = raw['displayName'];
@@ -777,6 +931,7 @@ VideoImportBatch _videoImportBatchFromResult(
   final durationMs = duration;
   final frames = <VideoFrameAsset>[];
   var previousTimestamp = -1;
+  var stagedBytes = 0;
   for (final rawFrame in rawFrames) {
     final frame = _objectMap(rawFrame);
     final timestamp = frame['timestampMs'];
@@ -810,6 +965,15 @@ VideoImportBatch _videoImportBatchFromResult(
         'Video frame metadata violates the Android adapter contract.',
       );
     }
+    final frameBytes = rawAsset['byteLength'] as int;
+    if (frameBytes > byteQuota - stagedBytes) {
+      throw PlatformServiceException(
+        code: AndroidMediaErrorCode.videoStagingQuotaExceeded.wireName,
+        message:
+            'Decoded frames exceed the video staging quota; choose a shorter recording.',
+      );
+    }
+    stagedBytes += frameBytes;
     frames.add(
       VideoFrameAsset(asset: _assetFromMap(rawAsset), timestampMs: timestampMs),
     );

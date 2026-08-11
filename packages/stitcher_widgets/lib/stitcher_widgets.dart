@@ -100,11 +100,9 @@ abstract final class EngineStatusLabel {
   static String localized(
     EngineAvailability availability,
     String Function() ready,
-    String Function() connecting,
     String Function() unavailable,
   ) => switch (availability) {
     EngineAvailability.ready => ready(),
-    EngineAvailability.connecting => connecting(),
     EngineAvailability.unavailable => unavailable(),
   };
 }
@@ -165,41 +163,46 @@ class PreviewMessage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (loading)
-              const SizedBox(
-                width: 28,
-                height: 28,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              )
-            else
-              const Icon(Icons.image_not_supported_outlined, size: 52),
-            if (title.isNotEmpty) ...[
-              const SizedBox(height: 12),
-              Text(title, style: Theme.of(context).textTheme.titleMedium),
+    return Semantics(
+      container: true,
+      liveRegion: true,
+      label: [title, message].where((value) => value.isNotEmpty).join('. '),
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (loading)
+                const SizedBox(
+                  width: 28,
+                  height: 28,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              else
+                const Icon(Icons.image_not_supported_outlined, size: 52),
+              if (title.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Text(title, style: Theme.of(context).textTheme.titleMedium),
+              ],
+              if (message.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text(message, textAlign: TextAlign.center),
+              ],
+              if (onRefresh != null && refreshLabel != null) ...[
+                const SizedBox(height: 12),
+                OutlinedButton.icon(
+                  onPressed: onRefresh,
+                  icon: const Icon(Icons.refresh),
+                  label: Text(refreshLabel!),
+                ),
+              ],
+              if (onRetry != null && retryLabel != null) ...[
+                const SizedBox(height: 8),
+                TextButton(onPressed: onRetry, child: Text(retryLabel!)),
+              ],
             ],
-            if (message.isNotEmpty) ...[
-              const SizedBox(height: 6),
-              Text(message, textAlign: TextAlign.center),
-            ],
-            if (onRefresh != null && refreshLabel != null) ...[
-              const SizedBox(height: 12),
-              OutlinedButton.icon(
-                onPressed: onRefresh,
-                icon: const Icon(Icons.refresh),
-                label: Text(refreshLabel!),
-              ),
-            ],
-            if (onRetry != null && retryLabel != null) ...[
-              const SizedBox(height: 8),
-              TextButton(onPressed: onRetry, child: Text(retryLabel!)),
-            ],
-          ],
+          ),
         ),
       ),
     );

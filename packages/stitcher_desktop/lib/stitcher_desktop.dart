@@ -24,7 +24,6 @@ import 'file_drop.dart';
 import 'media_discovery.dart';
 import 'portal_file_dialogs.dart';
 import 'windows_known_folders.dart';
-import 'windows_known_folders.dart';
 import 'video_import.dart';
 
 PlatformServiceBundle createDesktopPlatformServices(
@@ -60,13 +59,11 @@ PlatformServiceBundle createDesktopPlatformServices(
   final externalFileImportService = DesktopExternalFileImportService(platform);
   final ffmpeg = findDesktopMediaExecutable('ffmpeg');
   final ffprobe = findDesktopMediaExecutable('ffprobe');
-  final videoImportService = ffmpeg == null || ffprobe == null
-      ? null
-      : DesktopVideoImportService(
-          platform: platform,
-          ffmpegExecutable: ffmpeg,
-          ffprobeExecutable: ffprobe,
-        );
+  final videoImportService = DesktopVideoImportService(
+    platform: platform,
+    ffmpegExecutable: ffmpeg,
+    ffprobeExecutable: ffprobe,
+  );
   final supportsFileSharing = platform == StitchPlatform.windows;
   return PlatformServiceBundle(
     platform: platform,
@@ -78,7 +75,7 @@ PlatformServiceBundle createDesktopPlatformServices(
       PlatformCapability.canImportClipboardImage,
       PlatformCapability.canImportDroppedFiles,
       PlatformCapability.canExportSlicedImages,
-      if (videoImportService != null) PlatformCapability.canImportVideo,
+      if (videoImportService.isAvailable) PlatformCapability.canImportVideo,
       PlatformCapability.canReferenceExternalSources,
       if (supportsFileSharing) PlatformCapability.canShareFiles,
     },
@@ -231,13 +228,16 @@ class DesktopImportService implements ImportService {
             title: 'Choose images',
             multiple: allowMultiple,
             filters: const [
-              ('Images', [
-                (0, '*.png'),
-                (0, '*.jpg'),
-                (0, '*.jpeg'),
-                (1, 'image/png'),
-                (1, 'image/jpeg'),
-              ]),
+              (
+                'Images',
+                [
+                  (0, '*.png'),
+                  (0, '*.jpg'),
+                  (0, '*.jpeg'),
+                  (1, 'image/png'),
+                  (1, 'image/jpeg'),
+                ],
+              ),
             ],
           );
           if (paths != null) return paths;
@@ -353,9 +353,7 @@ class DesktopSlicedExportDestinationService
   DesktopSlicedExportDestinationService({
     DesktopDirectoryPicker? pickDirectory,
     PortalFileDialogService? portalDialogs,
-  }) : _pickDirectory =
-           pickDirectory ??
-           _portalDirectoryPicker(portalDialogs);
+  }) : _pickDirectory = pickDirectory ?? _portalDirectoryPicker(portalDialogs);
 
   static DesktopDirectoryPicker _portalDirectoryPicker(
     PortalFileDialogService? portalDialogs,

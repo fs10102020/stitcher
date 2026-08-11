@@ -98,6 +98,11 @@ Future<List<ManagedProjectDirectory>> listManagedProjectDirectories(
   return List.unmodifiable(projects);
 }
 
+/// Normalizes paths before comparing a platform-resolved project directory
+/// with the directory enumerated from managed storage.
+String normalizeManagedProjectPath(String path) =>
+    p.normalize(p.absolute(path));
+
 String? mimeTypeFor(String name) {
   final lower = name.toLowerCase();
   if (lower.endsWith('.png')) return 'image/png';
