@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:stitcher/l10n/app_localizations.dart';
 import 'package:stitcher_platform_api/stitcher_platform_api.dart';
 
 /// A native diagnostic associated with a shared-image intake attempt.
@@ -24,6 +25,23 @@ class SharedImageIntakeNotice {
   });
 
   bool get hasCounts => rejectedCount > 0 || overflowCount > 0;
+
+  String localizedMessage(AppLocalizations strings) {
+    if (rejectedCount > 0 && overflowCount > 0) {
+      return strings.sharedImagesPartial(rejectedCount, overflowCount);
+    }
+    if (rejectedCount > 0) {
+      return strings.sharedImagesRejectedOnly(rejectedCount);
+    }
+    if (overflowCount > 0) {
+      return strings.sharedImagesOverflowOnly(overflowCount);
+    }
+    return switch (code) {
+      'shared_images_receive_failed' => strings.sharedImagesReceiveFailed,
+      'shared_images_event_failed' => strings.sharedImagesEventFailed,
+      _ => strings.sharedImagesCouldNotImport,
+    };
+  }
 
   /// A concise, user-facing message suitable for a SnackBar.
   String get displayMessage {

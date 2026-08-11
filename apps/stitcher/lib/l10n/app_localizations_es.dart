@@ -12,6 +12,9 @@ class AppLocalizationsEs extends AppLocalizations {
   String get appTitle => 'Stitcher';
 
   @override
+  String get appLogoLabel => 'Stitcher';
+
+  @override
   String get projects => 'Proyectos';
 
   @override
@@ -141,6 +144,28 @@ class AppLocalizationsEs extends AppLocalizations {
   }
 
   @override
+  String get projectBrowserDeleteTitle => '¿Eliminar proyecto?';
+
+  @override
+  String projectBrowserDeleteMessage(String name) {
+    return '¿Eliminar \"$name\" y todos los archivos administrados del proyecto? Esta acción no se puede deshacer.';
+  }
+
+  @override
+  String get projectBrowserDeleteAction => 'Eliminar';
+
+  @override
+  String get projectBrowserDeleteTooltip => 'Eliminar proyecto';
+
+  @override
+  String get projectBrowserDeleteFailedTitle =>
+      'No se pudo eliminar el proyecto';
+
+  @override
+  String get projectBrowserDeleteFailedMessage =>
+      'No se pudo eliminar el proyecto.';
+
+  @override
   String get settingsSavedTitle => 'Guardado en este dispositivo';
 
   @override
@@ -264,6 +289,10 @@ class AppLocalizationsEs extends AppLocalizations {
       'No se pudo guardar un cambio de configuración.';
 
   @override
+  String get settingsOperationFailed =>
+      'No se pudo completar la operación de configuración.';
+
+  @override
   String get importChooseTitle =>
       'Elige las capturas en el orden del documento';
 
@@ -383,12 +412,57 @@ class AppLocalizationsEs extends AppLocalizations {
   String get importAnalysisFailed => 'El análisis del proyecto no se completó.';
 
   @override
+  String get importOperationFailed =>
+      'No se pudo completar la operación de importación.';
+
+  @override
   String get importDropHint =>
       'Suelta archivos de imagen PNG o JPEG para importarlos.';
 
   @override
   String get importDimensionsPending =>
       'Las dimensiones se leen durante el análisis';
+
+  @override
+  String get importSelectingVideo => 'Seleccionando una grabación de pantalla…';
+
+  @override
+  String get importExtractingVideoFrames =>
+      'Extrayendo fotogramas de la grabación…';
+
+  @override
+  String get importVideoCancelled =>
+      'Se canceló la extracción de fotogramas del vídeo.';
+
+  @override
+  String get importVideoFramesInsufficient =>
+      'La grabación no contiene suficientes fotogramas legibles.';
+
+  @override
+  String get importVideoSelectionFailed =>
+      'No se completó el análisis de la grabación.';
+
+  @override
+  String get importVideoSelectionResultMissing =>
+      'El análisis de la grabación no devolvió fotogramas seleccionados.';
+
+  @override
+  String get importVideoSelectionInsufficient =>
+      'No se encontró una secuencia desplazable que se pueda unir.';
+
+  @override
+  String get importVideoImportFailed =>
+      'No se pudo importar la grabación de pantalla.';
+
+  @override
+  String importVideoRunsDetected(int count, int frames) {
+    return 'Se detectaron $count recorridos. Se añadió el más largo ($frames fotogramas); los cambios de dirección permanecen separados para no unir imágenes no relacionadas.';
+  }
+
+  @override
+  String importVideoKeyframesAdded(int count) {
+    return 'Se añadieron $count fotogramas que se pueden unir de la grabación.';
+  }
 
   @override
   String importAssetMeta(String dimensions, String size) {
@@ -406,6 +480,31 @@ class AppLocalizationsEs extends AppLocalizations {
   @override
   String get discoveryLoadFailed =>
       'No se pudieron cargar las capturas recientes.';
+
+  @override
+  String get discoveryPermissionRequired =>
+      'Se necesita acceso a las fotos para detectar capturas recientes.';
+
+  @override
+  String get discoveryPlatformActionFailed =>
+      'No se pudo completar la detección de capturas recientes.';
+
+  @override
+  String get discoveryEngineUnavailable =>
+      'El motor de imágenes no está disponible para agrupar capturas.';
+
+  @override
+  String get discoveryGroupingCancelled =>
+      'Se canceló la agrupación de capturas.';
+
+  @override
+  String get discoveryGroupingIncomplete =>
+      'La agrupación de capturas recientes no devolvió ningún resultado.';
+
+  @override
+  String discoveryEngineErrorWithDetail(String detail) {
+    return 'El motor de imágenes informó: $detail';
+  }
 
   @override
   String get discoveryRetry => 'Reintentar';
@@ -433,6 +532,33 @@ class AppLocalizationsEs extends AppLocalizations {
       'No se pudo completar la acción de la plataforma.';
 
   @override
+  String sharedImagesPartial(int rejected, int overflow) {
+    return 'No se pudieron importar algunas imágenes compartidas ($rejected rechazadas, $overflow superaron el límite nativo).';
+  }
+
+  @override
+  String sharedImagesRejectedOnly(int count) {
+    return 'No se pudieron importar algunas imágenes compartidas ($count rechazadas).';
+  }
+
+  @override
+  String sharedImagesOverflowOnly(int count) {
+    return 'No se pudieron importar algunas imágenes compartidas ($count superaron el límite nativo).';
+  }
+
+  @override
+  String get sharedImagesReceiveFailed =>
+      'No se pudieron importar las imágenes compartidas.';
+
+  @override
+  String get sharedImagesEventFailed =>
+      'No se pudieron leer las notificaciones de imágenes compartidas.';
+
+  @override
+  String get sharedImagesCouldNotImport =>
+      'No se pudieron importar las imágenes compartidas.';
+
+  @override
   String get commonCancel => 'Cancelar';
 
   @override
@@ -446,6 +572,15 @@ class AppLocalizationsEs extends AppLocalizations {
   @override
   String commonPercentSemantics(int value) {
     return '$value por ciento';
+  }
+
+  @override
+  String commonPixelsSemantics(int value) {
+    final intl.NumberFormat valueNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String valueString = valueNumberFormat.format(value);
+
+    return '$valueString píxeles';
   }
 
   @override
@@ -704,9 +839,6 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get composerEngineReady => 'Motor de imágenes listo.';
-
-  @override
-  String get composerEngineConnecting => 'Conectando con el motor de imágenes…';
 
   @override
   String get composerEngineUnavailable =>
@@ -1385,6 +1517,24 @@ class AppLocalizationsEs extends AppLocalizations {
   }
 
   @override
+  String get annotationColorRed => 'Rojo';
+
+  @override
+  String get annotationColorBlue => 'Azul';
+
+  @override
+  String get annotationColorGreen => 'Verde';
+
+  @override
+  String get annotationColorOrange => 'Naranja';
+
+  @override
+  String get annotationColorBlack => 'Negro';
+
+  @override
+  String get annotationColorWhite => 'Blanco';
+
+  @override
   String get annotationPropertiesTitle => 'Propiedades';
 
   @override
@@ -1529,6 +1679,31 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get discoveryReviewManually => 'Revisar manualmente';
+
+  @override
+  String get discoveryAutomaticSuggestionTitle =>
+      'Secuencia automática sugerida';
+
+  @override
+  String get discoveryAutomaticSuggestionMessage =>
+      'Esta secuencia alcanza el umbral de confianza. Crea un proyecto para conservar el orden detectado o revísala primero.';
+
+  @override
+  String discoverySequenceSemantics(int number, int count, int confidence) {
+    return 'Secuencia $number, $count capturas, $confidence por ciento de confianza';
+  }
+
+  @override
+  String discoveryAssetDimensions(int width, int height) {
+    final intl.NumberFormat widthNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String widthString = widthNumberFormat.format(width);
+    final intl.NumberFormat heightNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String heightString = heightNumberFormat.format(height);
+
+    return '$widthString × $heightString px';
+  }
 
   @override
   String get projectBrowserIndexStatusFailedTitle =>

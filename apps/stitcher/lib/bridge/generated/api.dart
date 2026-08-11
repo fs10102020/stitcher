@@ -7,7 +7,7 @@ import 'frb_generated.dart';
 import 'operation.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `analyze_project_worker`, `apply_seam_update`, `core_error`, `descriptor`, `grouping_descriptor`, `load_document`, `parse_uuid`, `project_load_error`, `project_recovery_error`, `reanalyze_join_inner`, `resolve`, `resolve`
+// These functions are ignored because they are not marked as `pub`: `analyze_project_worker`, `apply_seam_update`, `core_error`, `descriptor`, `ensure_project_directory`, `grouping_descriptor`, `load_document`, `parse_uuid`, `project_delete_error`, `project_load_error`, `project_recovery_error`, `reanalyze_join_inner`, `render_bridge_error`, `resolve`, `resolve`, `validate_annotation_asset_path`, `validate_delete_project_path`, `validate_discovery_source_path`, `validate_managed_project_path`, `validate_managed_projects_root`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `BridgePairDecision`, `GroupingAlignmentDescriptor`, `GroupingPairEvidenceDescriptor`, `GroupingResultDescriptor`, `ScreenshotGroupDescriptor`, `SeamEdit`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
@@ -35,6 +35,45 @@ Future<ProjectDescriptor> loadProject({required String projectDir}) =>
 
 Future<ProjectDescriptor> recoverProject({required String projectDir}) =>
     RustLib.instance.api.crateApiRecoverProject(projectDir: projectDir);
+
+/// Deletes one managed project after validating the path-shaped bridge input.
+///
+/// The Flutter gateway resolves the directory from the platform-owned project
+/// storage service before calling this function. Rust still rejects relative,
+/// traversing, non-UUID, and symlink project paths so a direct bridge caller
+/// cannot turn deletion into an arbitrary filesystem operation.
+Future<void> deleteProject({required String projectDir, required String managedProjectsRoot}) =>
+    RustLib.instance.api.crateApiDeleteProject(
+      projectDir: projectDir,
+      managedProjectsRoot: managedProjectsRoot,
+    );
+
+/// Imports one annotation image into the managed project as a normalized PNG.
+///
+/// The source path is supplied by a platform picker, but the destination is
+/// always chosen and written by Rust beneath the authoritative project
+/// directory. The returned path is portable project metadata, not a filesystem
+/// path that callers may resolve independently.
+Future<String> importAnnotationAsset({
+  required String projectDir,
+  required String managedProjectsRoot,
+  required String sourcePath,
+}) => RustLib.instance.api.crateApiImportAnnotationAsset(
+  projectDir: projectDir,
+  managedProjectsRoot: managedProjectsRoot,
+  sourcePath: sourcePath,
+);
+
+/// Deletes an unreferenced managed annotation asset.
+Future<void> deleteAnnotationAsset({
+  required String projectDir,
+  required String managedProjectsRoot,
+  required String relativePath,
+}) => RustLib.instance.api.crateApiDeleteAnnotationAsset(
+  projectDir: projectDir,
+  managedProjectsRoot: managedProjectsRoot,
+  relativePath: relativePath,
+);
 
 Future<ProjectDescriptor> setCompositionMode({
   required String projectDir,
@@ -97,6 +136,17 @@ Future<PreviewDescriptor> requestPreview({
   includeAnnotations: includeAnnotations,
   memoryBudgetMb: memoryBudgetMb,
 );
+
+/// Creates one bounded discovery thumbnail from a local source path.
+///
+/// This endpoint is intentionally independent of project resolution: the
+/// source path is used only for discovery presentation, and the generated
+/// PNG is placed in the process cache rather than a project directory.
+Future<String> requestDiscoveryThumbnail({required String sourcePath, required int maxDimension}) =>
+    RustLib.instance.api.crateApiRequestDiscoveryThumbnail(
+      sourcePath: sourcePath,
+      maxDimension: maxDimension,
+    );
 
 Future<SeamPreviewDescriptor> requestSelectedSeamPreview({
   required String projectDir,

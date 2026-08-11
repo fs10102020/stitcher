@@ -776,7 +776,6 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
                         : EngineStatusLabel.localized(
                             engine.availability,
                             () => strings.composerEngineReady,
-                            () => strings.composerEngineConnecting,
                             () => strings.composerEngineUnavailable,
                           ),
                     icon: Icons.download_for_offline_outlined,

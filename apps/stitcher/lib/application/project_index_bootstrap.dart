@@ -1,5 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:stitcher_domain/stitcher_domain.dart';
+import 'package:stitcher_platform_api/platform_storage_helpers.dart'
+    show normalizeManagedProjectPath;
 import 'package:stitcher_platform_api/stitcher_platform_api.dart';
 
 import 'persistence/app_index_repository.dart';
@@ -142,8 +144,13 @@ class ProjectIndexBootstrapController
     for (final directory in managed) {
       final indexedProject = projectsById[directory.projectId];
       final indexedEntry = indexedById[directory.projectId];
+      final indexPathMatches =
+          indexedProject != null &&
+          normalizeManagedProjectPath(indexedProject.projectPath) ==
+              normalizeManagedProjectPath(directory.path);
       if (!validateEveryCandidate &&
           indexedProject != null &&
+          indexPathMatches &&
           indexedEntry?.processingState != ProjectProcessingState.failed &&
           indexedEntry?.processingState != ProjectProcessingState.analyzing) {
         continue;

@@ -5,6 +5,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
 import 'package:stitcher/l10n/app_localizations.dart';
 import 'package:stitcher_domain/stitcher_domain.dart';
 import 'package:stitcher_platform_api/stitcher_platform_api.dart';
@@ -54,6 +55,7 @@ class _AnnotationEditorScreenState
   _EditorAnnotation? _selectedAnnotation;
   final Set<String> _newAnnotationAssets = {};
   final Set<String> _retiredAnnotationAssets = {};
+  StitchEngineGateway? _engineForCleanup;
 
   bool _isEnabled(StitchEngineGateway engine) =>
       widget.project != null && engine.availability == EngineAvailability.ready;
@@ -69,23 +71,27 @@ class _AnnotationEditorScreenState
     try {
       await engine.updateAnnotations(project.id, canvas.annotationsJson());
       saved = true;
-      await _finishAssetChanges(canvas.imageAssetPaths());
+      await _finishAssetChanges(engine, canvas.imageAssetPaths());
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(AppLocalizations.of(context).annotationSaveSuccess),
         ),
       );
-    } on StitchEngineException catch (error) {
+    } on StitchEngineException catch (_) {
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(error.message)));
-    } on EngineUnavailableException catch (error) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(AppLocalizations.of(context).annotationSaveFailed),
+        ),
+      );
+    } on EngineUnavailableException catch (_) {
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(error.message)));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(AppLocalizations.of(context).composerEngineUnavailable),
+        ),
+      );
     } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -94,8 +100,12 @@ class _AnnotationEditorScreenState
         ),
       );
     } finally {
-      if (!saved && !mounted) {
-        await _discardNewAssets(project.projectPath);
+      if (!saved) {
+        try {
+          await _discardNewAssets(engine);
+        } catch (_) {
+          // Keep the editor usable; reconciliation can retry failed cleanup.
+        }
       }
       if (mounted) setState(() => _saving = false);
     }
@@ -131,9 +141,13 @@ class _AnnotationEditorScreenState
 
   Future<String?> _pickAndCopyAnnotationImage() async {
     final project = widget.project;
+    final engine = ref.read(stitchEngineProvider);
     final services = ref.read(platformServicesProvider);
     final importer = services.importService;
-    if (project == null || importer == null || _pickingImage) {
+    if (project == null ||
+        importer == null ||
+        !_isEnabled(engine) ||
+        _pickingImage) {
       if (importer == null && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -151,9 +165,9 @@ class _AnnotationEditorScreenState
       final picked = await importer.pickImages(allowMultiple: false);
       if (picked.isEmpty) return null;
       final pickedAsset = picked.first;
-      final relativePath = await _copyAnnotationAsset(
-        project.projectPath,
-        pickedAsset,
+      final relativePath = await engine.importAnnotationAsset(
+        project.id,
+        pickedAsset.localPath,
       );
       _newAnnotationAssets.add(relativePath);
       if (pickedAsset.isTemporary) {
@@ -168,26 +182,26 @@ class _AnnotationEditorScreenState
       }
       if (!mounted) {
         _newAnnotationAssets.remove(relativePath);
-        await _deleteManagedAnnotationAsset(project.projectPath, relativePath);
+        await engine.deleteAnnotationAsset(project.id, relativePath);
         return null;
       }
       return relativePath;
-    } on PlatformServiceException catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(error.message)));
-      }
-    } on FileSystemException catch (error) {
+    } on PlatformServiceException catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              error.message.isEmpty
-                  ? AppLocalizations.of(
-                      context,
-                    ).annotationImageOverlayCopyFailed
-                  : error.message,
+              AppLocalizations.of(context).annotationImageOverlayAddFailed,
+            ),
+          ),
+        );
+      }
+    } on FileSystemException catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              AppLocalizations.of(context).annotationImageOverlayCopyFailed,
             ),
           ),
         );
@@ -208,9 +222,12 @@ class _AnnotationEditorScreenState
     return null;
   }
 
-  Future<void> _finishAssetChanges(Set<String> referencedPaths) async {
-    final projectPath = widget.project?.projectPath;
-    if (projectPath == null) return;
+  Future<void> _finishAssetChanges(
+    StitchEngineGateway engine,
+    Set<String> referencedPaths,
+  ) async {
+    final projectId = widget.project?.id;
+    if (projectId == null) return;
     final stale = {
       ..._newAnnotationAssets.where((path) => !referencedPaths.contains(path)),
       ..._retiredAnnotationAssets.where(
@@ -218,27 +235,27 @@ class _AnnotationEditorScreenState
       ),
     };
     await Future.wait([
-      for (final path in stale)
-        _deleteManagedAnnotationAsset(projectPath, path),
+      for (final path in stale) engine.deleteAnnotationAsset(projectId, path),
     ]);
     _newAnnotationAssets.clear();
     _retiredAnnotationAssets.clear();
   }
 
-  Future<void> _discardNewAssets(String projectPath) async {
+  Future<void> _discardNewAssets(StitchEngineGateway engine) async {
+    final projectId = widget.project?.id;
+    if (projectId == null) return;
     final assets = _newAnnotationAssets.toList(growable: false);
-    _newAnnotationAssets.clear();
     await Future.wait([
-      for (final path in assets)
-        _deleteManagedAnnotationAsset(projectPath, path),
+      for (final path in assets) engine.deleteAnnotationAsset(projectId, path),
     ]);
+    _newAnnotationAssets.clear();
   }
 
   @override
   void dispose() {
-    final projectPath = widget.project?.projectPath;
-    if (projectPath != null && !_saving) {
-      unawaited(_discardNewAssets(projectPath));
+    final engine = _engineForCleanup;
+    if (widget.project != null && !_saving && engine != null) {
+      unawaited(_discardNewAssets(engine).catchError((Object _) {}));
     }
     super.dispose();
   }
@@ -251,6 +268,7 @@ class _AnnotationEditorScreenState
   @override
   Widget build(BuildContext context) {
     final engine = ref.watch(stitchEngineProvider);
+    _engineForCleanup = engine;
     final strings = AppLocalizations.of(context);
     final activeTool = ref.watch(annotationToolProvider);
     final activeColor = ref.watch(annotationColorProvider);
@@ -364,8 +382,7 @@ class _AnnotationEditorScreenState
             },
             onPixelateBlockSizeChanged: (value) {
               if (selected != null) {
-                _canvasKey.currentState
-                    ?.updateSelectedPixelateBlockSize(value);
+                _canvasKey.currentState?.updateSelectedPixelateBlockSize(value);
               } else {
                 setState(() => _pixelateBlockSize = value);
               }
@@ -452,11 +469,11 @@ class _AnnotationToolbar extends StatelessWidget {
   final ValueChanged<Color> onColorSelected;
 
   static const _annotationColors = [
-    (Colors.red, 'Red'),
-    (Colors.blue, 'Blue'),
-    (Colors.green, 'Green'),
-    (Colors.orange, 'Orange'),
-    (Colors.black, 'Black'),
+    (Colors.red, 'red'),
+    (Colors.blue, 'blue'),
+    (Colors.green, 'green'),
+    (Colors.orange, 'orange'),
+    (Colors.black, 'black'),
   ];
 
   const _AnnotationToolbar({
@@ -490,8 +507,10 @@ class _AnnotationToolbar extends StatelessWidget {
             for (final option in _annotationColors)
               _ColorButton(
                 color: option.$1,
-                label: option.$2,
-                semanticsLabel: strings.annotationColorButton(option.$2),
+                label: _annotationColorLabel(strings, option.$2),
+                semanticsLabel: strings.annotationColorButton(
+                  _annotationColorLabel(strings, option.$2),
+                ),
                 selected: activeColor == option.$1,
                 enabled: enabled,
                 onPressed: () => onColorSelected(option.$1),
@@ -671,6 +690,7 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
   List<_EditorAnnotation> _annotations = [];
   List<List<_EditorAnnotation>> _undoStack = [];
   List<List<_EditorAnnotation>> _redoStack = [];
+  int _loadGeneration = 0;
   _CanvasInteraction _interaction = _CanvasInteraction.none;
   _EditorAnnotation? _draft;
   String? _selectedId;
@@ -699,10 +719,11 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
   }
 
   Future<void> _loadProject() async {
+    final generation = ++_loadGeneration;
     final project = widget.project;
     if (project == null ||
         widget.engine.availability != EngineAvailability.ready) {
-      if (mounted) {
+      if (mounted && generation == _loadGeneration) {
         setState(() {
           _descriptor = null;
           _previewPath = null;
@@ -712,6 +733,7 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
       }
       return;
     }
+    if (!mounted || generation != _loadGeneration) return;
     setState(() {
       _descriptor = null;
       _previewPath = null;
@@ -724,12 +746,14 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
     });
     try {
       final descriptor = await widget.engine.loadProject(project.id);
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() => _descriptor = descriptor);
 
       if (descriptor.annotations != null) {
         final annotations = _decodeAnnotations(descriptor.annotations!);
-        if (mounted) setState(() => _annotations = annotations);
+        if (mounted && generation == _loadGeneration) {
+          setState(() => _annotations = annotations);
+        }
       }
       try {
         final preview = await widget.engine.requestPreviewPath(
@@ -737,13 +761,27 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
           maxDimension: 4096,
           includeAnnotations: false,
         );
-        if (mounted) setState(() => _previewPath = preview);
-      } on StitchEngineException catch (error) {
-        if (mounted) setState(() => _previewError = error.message);
-      } on EngineUnavailableException catch (error) {
-        if (mounted) setState(() => _previewError = error.message);
+        if (mounted && generation == _loadGeneration) {
+          setState(() => _previewPath = preview);
+        }
+      } on StitchEngineException catch (_) {
+        if (mounted && generation == _loadGeneration) {
+          setState(
+            () => _previewError = AppLocalizations.of(
+              context,
+            ).annotationPreviewLoadFailed,
+          );
+        }
+      } on EngineUnavailableException catch (_) {
+        if (mounted && generation == _loadGeneration) {
+          setState(
+            () => _previewError = AppLocalizations.of(
+              context,
+            ).composerEngineUnavailable,
+          );
+        }
       } catch (_) {
-        if (mounted) {
+        if (mounted && generation == _loadGeneration) {
           setState(
             () => _previewError = AppLocalizations.of(
               context,
@@ -751,12 +789,21 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
           );
         }
       }
-    } on StitchEngineException catch (error) {
-      if (mounted) setState(() => _error = error.message);
-    } on EngineUnavailableException catch (error) {
-      if (mounted) setState(() => _error = error.message);
+    } on StitchEngineException catch (_) {
+      if (mounted && generation == _loadGeneration) {
+        setState(
+          () =>
+              _error = AppLocalizations.of(context).annotationCanvasUnavailable,
+        );
+      }
+    } on EngineUnavailableException catch (_) {
+      if (mounted && generation == _loadGeneration) {
+        setState(
+          () => _error = AppLocalizations.of(context).composerEngineUnavailable,
+        );
+      }
     } catch (_) {
-      if (mounted) {
+      if (mounted && generation == _loadGeneration) {
         setState(
           () =>
               _error = AppLocalizations.of(context).annotationPreviewLoadError,
@@ -988,13 +1035,15 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
     final crop = descriptor.crop;
     final cropX = crop?.x.toDouble() ?? 0;
     final cropY = crop?.y.toDouble() ?? 0;
-    final x = (local.dx / displaySize.width * descriptor.canvasWidth)
-        .clamp(0, descriptor.canvasWidth.toDouble())
-        .toDouble() +
+    final x =
+        (local.dx / displaySize.width * descriptor.canvasWidth)
+            .clamp(0, descriptor.canvasWidth.toDouble())
+            .toDouble() +
         cropX;
-    final y = (local.dy / displaySize.height * descriptor.canvasHeight)
-        .clamp(0, descriptor.canvasHeight.toDouble())
-        .toDouble() +
+    final y =
+        (local.dy / displaySize.height * descriptor.canvasHeight)
+            .clamp(0, descriptor.canvasHeight.toDouble())
+            .toDouble() +
         cropY;
     return Offset(x, y);
   }
@@ -1045,7 +1094,11 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
                       : strings.annotationCanvasUnavailable,
                   message: widget.project == null
                       ? strings.annotationCanvasCreateFirstHint
-                      : widget.engine.availabilityMessage,
+                      : EngineStatusLabel.localized(
+                          widget.engine.availability,
+                          () => strings.composerEngineReady,
+                          () => strings.composerEngineUnavailable,
+                        ),
                   icon: Icons.edit_off_outlined,
                 )
               : StatusBanner(
@@ -1060,10 +1113,7 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
     final descriptor = _descriptor!;
     final cropOffset = descriptor.crop == null
         ? Offset.zero
-        : Offset(
-            descriptor.crop!.x.toDouble(),
-            descriptor.crop!.y.toDouble(),
-          );
+        : Offset(descriptor.crop!.x.toDouble(), descriptor.crop!.y.toDouble());
     return ColoredBox(
       color: Theme.of(context).colorScheme.surfaceContainerLowest,
       child: LayoutBuilder(
@@ -1126,6 +1176,17 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
                                 ),
                         ),
                       ),
+                    for (final annotation in [
+                      ..._annotations,
+                      if (_draft case final _EditorAnnotation draft) draft,
+                    ])
+                      if (annotation.tool == AnnotationTool.imageOverlay)
+                        _buildImageOverlay(
+                          annotation,
+                          scale,
+                          cropOffset,
+                          strings,
+                        ),
                     CustomPaint(
                       painter: _AnnotationPainter(
                         annotations: [
@@ -1147,6 +1208,54 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
             ),
           );
         },
+      ),
+    );
+  }
+
+  Widget _buildImageOverlay(
+    _EditorAnnotation annotation,
+    double scale,
+    Offset cropOffset,
+    AppLocalizations strings,
+  ) {
+    final project = widget.project;
+    final relativePath = _imagePathFromAnnotationText(annotation.text);
+    if (project == null ||
+        relativePath == null ||
+        !_isManagedAnnotationAssetPath(relativePath)) {
+      return const SizedBox.shrink();
+    }
+    final rect = annotation.geometry;
+    final width = math.max(1, (rect.width * scale).round()).toInt();
+    final height = math.max(1, (rect.height * scale).round()).toInt();
+    final image = Image.file(
+      File(p.join(project.projectPath, relativePath)),
+      fit: BoxFit.fill,
+      cacheWidth: width.clamp(1, 4096).toInt(),
+      cacheHeight: height.clamp(1, 4096).toInt(),
+      errorBuilder: (context, error, stackTrace) => ColoredBox(
+        color: Colors.black12,
+        child: Center(
+          child: Text(
+            strings.annotationPreviewUnavailable,
+            textAlign: TextAlign.center,
+          ),
+        ),
+      ),
+    );
+    return Positioned(
+      left: (rect.left - cropOffset.dx) * scale,
+      top: (rect.top - cropOffset.dy) * scale,
+      width: width.toDouble(),
+      height: height.toDouble(),
+      child: IgnorePointer(
+        child: Transform.rotate(
+          angle: annotation.rotation * math.pi / 180,
+          child: Opacity(
+            opacity: annotation.opacity.clamp(0, 1).toDouble(),
+            child: image,
+          ),
+        ),
       ),
     );
   }
@@ -1179,12 +1288,12 @@ class _AnnotationProperties extends StatelessWidget {
   final VoidCallback? onDelete;
 
   static const _fillColors = [
-    (Colors.red, 'Red'),
-    (Colors.blue, 'Blue'),
-    (Colors.green, 'Green'),
-    (Colors.orange, 'Orange'),
-    (Colors.black, 'Black'),
-    (Colors.white, 'White'),
+    (Colors.red, 'red'),
+    (Colors.blue, 'blue'),
+    (Colors.green, 'green'),
+    (Colors.orange, 'orange'),
+    (Colors.black, 'black'),
+    (Colors.white, 'white'),
   ];
 
   const _AnnotationProperties({
@@ -1271,7 +1380,7 @@ class _AnnotationProperties extends StatelessWidget {
             min: 8,
             max: 144,
             divisions: 136,
-            label: '${fontSize.round()} pixels',
+            label: strings.commonPixelsSemantics(fontSize.round()),
             onChanged: enabled ? onFontSizeChanged : null,
           ),
         ],
@@ -1284,7 +1393,7 @@ class _AnnotationProperties extends StatelessWidget {
             min: 1,
             max: 32,
             divisions: 31,
-            label: '${blurRadius.round()} pixels',
+            label: strings.commonPixelsSemantics(blurRadius.round()),
             onChanged: enabled ? onBlurRadiusChanged : null,
           ),
         ],
@@ -1297,7 +1406,7 @@ class _AnnotationProperties extends StatelessWidget {
             min: 2,
             max: 64,
             divisions: 62,
-            label: '${pixelateBlockSize.round()} pixels',
+            label: strings.commonPixelsSemantics(pixelateBlockSize.round()),
             onChanged: enabled ? onPixelateBlockSizeChanged : null,
           ),
         ],
@@ -1342,8 +1451,10 @@ class _AnnotationProperties extends StatelessWidget {
               for (final option in _fillColors)
                 _ColorButton(
                   color: option.$1,
-                  label: option.$2,
-                  semanticsLabel: strings.annotationFillColorLabel(option.$2),
+                  label: _annotationColorLabel(strings, option.$2),
+                  semanticsLabel: strings.annotationFillColorLabel(
+                    _annotationColorLabel(strings, option.$2),
+                  ),
                   selected: fillEnabled && fillColor == option.$1,
                   enabled: enabled,
                   onPressed: () => onFillColorChanged(option.$1),
@@ -1360,7 +1471,7 @@ class _AnnotationProperties extends StatelessWidget {
             min: 1,
             max: 64,
             divisions: 63,
-            label: '${strokeWidth.round()} pixels',
+            label: strings.commonPixelsSemantics(strokeWidth.round()),
             onChanged: enabled ? onStrokeWidthChanged : null,
           ),
         ],
@@ -1374,7 +1485,7 @@ class _AnnotationProperties extends StatelessWidget {
           min: 0.05,
           max: 1,
           divisions: 19,
-          label: '${(opacity * 100).round()} percent',
+          label: strings.commonPercentSemantics((opacity * 100).round()),
           onChanged: enabled && activeTool != AnnotationTool.solidRedaction
               ? onOpacityChanged
               : null,
@@ -1421,6 +1532,7 @@ class _AnnotationPainter extends CustomPainter {
   final String? selectedId;
   final double canvasWidth;
   final double canvasHeight;
+
   /// Document-space origin of the cropped viewport; annotations are stored
   /// in document coordinates and are translated by this offset before
   /// painting onto the crop-local canvas.
@@ -1506,9 +1618,7 @@ class _AnnotationPainter extends CustomPainter {
             ..style = PaintingStyle.fill,
         );
       case AnnotationTool.imageOverlay:
-        canvas.drawRect(rect, fill);
         canvas.drawRect(rect, stroke);
-        _paintText(canvas, annotation.copy(text: 'Image overlay'), color);
       case AnnotationTool.watermark:
         _paintWatermark(canvas, annotation, color);
       case AnnotationTool.none:
@@ -1556,8 +1666,9 @@ class _AnnotationPainter extends CustomPainter {
     final horizontalStep =
         (fontSize *
                 (math.max(annotation.text.characters.length, 1) * 0.7 + 2.0))
-            .clamp(1, double.infinity);
-    final verticalStep = (fontSize * 3.0).clamp(1, double.infinity);
+            .clamp(1, double.infinity)
+            .toDouble();
+    final verticalStep = (fontSize * 3.0).clamp(1, double.infinity).toDouble();
     final rect = annotation.geometry;
     var row = 0;
     var y = rect.top;
@@ -1681,7 +1792,7 @@ class _EditorAnnotation {
   Color? fillColor;
   double strokeWidth;
   double fontSize;
-  double opacity;
+  double _opacity;
   double blurRadius;
   double pixelateBlockSize;
   String text;
@@ -1702,10 +1813,18 @@ class _EditorAnnotation {
     required this.pixelateBlockSize,
     required this.text,
     required this.zOrder,
-    this.opacity = 1,
+    double opacity = 1,
     this.visible = true,
     this.rotation = 0,
-  });
+  }) : _opacity = opacity {
+    if (tool == AnnotationTool.solidRedaction) _opacity = 1;
+  }
+
+  double get opacity => _opacity;
+
+  set opacity(double value) {
+    _opacity = tool == AnnotationTool.solidRedaction ? 1 : value;
+  }
 
   double get regionParameter => switch (tool) {
     AnnotationTool.blur => blurRadius,
@@ -1803,8 +1922,9 @@ class _EditorAnnotation {
           ? fontSize
           : null,
       'blurRadius': tool == AnnotationTool.blur ? blurRadius : null,
-      'pixelateBlockSize':
-          tool == AnnotationTool.pixelate ? pixelateBlockSize : null,
+      'pixelateBlockSize': tool == AnnotationTool.pixelate
+          ? pixelateBlockSize
+          : null,
       'opacity': opacity,
     },
     'text': text.isEmpty ? null : text,
@@ -1842,120 +1962,20 @@ AnnotationTool _toolFromAnnotationType(String value) => switch (value) {
   _ => AnnotationTool.rectangle,
 };
 
-Future<String> _copyAnnotationAsset(
-  String projectPath,
-  PlatformAsset asset,
-) async {
-  final extension = _annotationImageExtension(asset);
-  if (extension == null) {
-    throw FileSystemException(
-      'Image overlays support PNG and JPEG project assets.',
-      asset.localPath,
-    );
-  }
-  final source = File(asset.localPath);
-  if (!await source.exists()) {
-    throw FileSystemException(
-      'The selected image is no longer available.',
-      asset.localPath,
-    );
-  }
-
-  final root = Directory(projectPath);
-  if (!await root.exists()) {
-    throw FileSystemException(
-      'The project directory is unavailable.',
-      projectPath,
-    );
-  }
-  final canonicalRoot = await root.resolveSymbolicLinks();
-  final assetsDirectory = Directory.fromUri(
-    Directory(canonicalRoot).uri.resolve('annotations/assets/'),
-  );
-  await assetsDirectory.create(recursive: true);
-  final canonicalAssets = await assetsDirectory.resolveSymbolicLinks();
-  if (!_pathIsWithin(canonicalRoot, canonicalAssets)) {
-    throw FileSystemException(
-      'The annotation asset directory escapes the project.',
-      canonicalAssets,
-    );
-  }
-
-  late File destination;
-  late String fileName;
-  do {
-    fileName = '${_newUuidV4()}.$extension';
-    destination = File.fromUri(
-      Directory(canonicalAssets).uri.resolve(fileName),
-    );
-  } while (await destination.exists());
-  final copied = await source.copy(destination.path);
-  final canonicalCopy = await copied.resolveSymbolicLinks();
-  if (!_pathIsWithin(canonicalRoot, canonicalCopy)) {
-    try {
-      await copied.delete();
-    } catch (_) {
-      // Best-effort cleanup after rejecting an unsafe destination.
-    }
-    throw FileSystemException(
-      'The copied annotation asset escapes the project.',
-      canonicalCopy,
-    );
-  }
-  return 'annotations/assets/$fileName';
-}
-
-Future<void> _deleteManagedAnnotationAsset(
-  String projectPath,
-  String relativePath,
-) async {
-  final segments = relativePath.replaceAll('\\', '/').split('/');
-  if (segments.length != 3 ||
-      segments[0] != 'annotations' ||
-      segments[1] != 'assets' ||
-      segments[2].isEmpty ||
-      segments.any((segment) => segment == '.' || segment == '..')) {
-    return;
-  }
-  try {
-    final canonicalRoot = await Directory(projectPath).resolveSymbolicLinks();
-    final candidate = File.fromUri(
-      Directory(canonicalRoot).uri.resolve(relativePath),
-    );
-    if (!await candidate.exists()) return;
-    final canonicalCandidate = await candidate.resolveSymbolicLinks();
-    if (!_pathIsWithin(canonicalRoot, canonicalCandidate)) return;
-    await candidate.delete();
-  } catch (_) {
-    // Orphan cleanup is best effort and must never turn a successful project
-    // save into an apparent annotation failure.
-  }
-}
-
-String? _annotationImageExtension(PlatformAsset asset) {
-  for (final candidate in [asset.displayName, asset.localPath]) {
-    final normalized = candidate.toLowerCase().replaceAll('\\', '/');
-    if (normalized.endsWith('.png')) return 'png';
-    if (normalized.endsWith('.jpeg')) return 'jpeg';
-    if (normalized.endsWith('.jpg')) return 'jpg';
-  }
-  return switch (asset.mimeType?.toLowerCase()) {
-    'image/png' => 'png',
-    'image/jpeg' || 'image/jpg' => 'jpg',
-    _ => null,
-  };
-}
-
-bool _pathIsWithin(String root, String candidate) {
-  final rootUri = Directory(root).uri.normalizePath().toString();
-  final candidateUri = File(candidate).uri.normalizePath().toString();
-  return candidateUri.startsWith(rootUri);
-}
-
 String? _imagePathFromAnnotationText(String value) {
   if (!value.startsWith('image:')) return null;
   final path = value.substring('image:'.length);
   return path.isEmpty ? null : path;
+}
+
+bool _isManagedAnnotationAssetPath(String path) {
+  if (p.isAbsolute(path) || path.contains('..')) return false;
+  final normalized = p.normalize(path);
+  if (normalized != path || !normalized.startsWith('annotations/assets/')) {
+    return false;
+  }
+  final extension = p.extension(normalized).toLowerCase();
+  return extension == '.png' || extension == '.jpg' || extension == '.jpeg';
 }
 
 bool _supportsText(AnnotationTool tool) =>
@@ -1972,6 +1992,17 @@ bool _supportsStroke(AnnotationTool tool) => switch (tool) {
   AnnotationTool.freehand => true,
   _ => false,
 };
+
+String _annotationColorLabel(AppLocalizations strings, String color) =>
+    switch (color) {
+      'red' => strings.annotationColorRed,
+      'blue' => strings.annotationColorBlue,
+      'green' => strings.annotationColorGreen,
+      'orange' => strings.annotationColorOrange,
+      'black' => strings.annotationColorBlack,
+      'white' => strings.annotationColorWhite,
+      _ => color,
+    };
 
 Rect _boundsForPoints(List<Offset> points) {
   var left = points.first.dx;

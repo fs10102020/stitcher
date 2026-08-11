@@ -23,6 +23,7 @@ class HomeShell extends ConsumerStatefulWidget {
 
 class _HomeShellState extends ConsumerState<HomeShell> {
   int _selectedIndex = 0;
+  bool _destinationSelectedByUser = false;
   bool _sharedImportInFlight = false;
 
   @override
@@ -81,9 +82,10 @@ class _HomeShellState extends ConsumerState<HomeShell> {
         unawaited(_consumePendingSharedImages());
       }
     });
+    AsyncValue<RecentScreenshotDiscovery>? discoveryResult;
     if (automaticDiscovery &&
         services.supports(PlatformCapability.canDiscoverScreenshots)) {
-      ref.watch(recentScreenshotsProvider);
+      discoveryResult = ref.watch(recentScreenshotsProvider);
     }
     final destinations = <_HomeDestination>[
       _HomeDestination(
@@ -106,9 +108,29 @@ class _HomeShellState extends ConsumerState<HomeShell> {
         body: const SettingsScreen(embedded: true),
       ),
     ];
-    final selectedIndex = _selectedIndex < destinations.length
-        ? _selectedIndex
-        : 0;
+    final discoveryIndex = destinations.indexWhere(
+      (destination) => destination.label == strings.recent,
+    );
+    final compact =
+        MediaQuery.sizeOf(context).width < StitcherBreakpoints.expanded;
+    final hasConfidentDiscovery =
+        discoveryResult?.maybeWhen(
+          data: (discovery) =>
+              discovery.grouping.groups.isNotEmpty &&
+              discovery.grouping.groups.first.confidence >= 0.5,
+          orElse: () => false,
+        ) ??
+        false;
+    final autoDiscoveryIndex =
+        compact &&
+            !_destinationSelectedByUser &&
+            hasConfidentDiscovery &&
+            discoveryIndex >= 0
+        ? discoveryIndex
+        : null;
+    final selectedIndex =
+        autoDiscoveryIndex ??
+        (_selectedIndex < destinations.length ? _selectedIndex : 0);
     final selected = destinations[selectedIndex];
 
     return Shortcuts(
@@ -128,7 +150,12 @@ class _HomeShellState extends ConsumerState<HomeShell> {
               final index = destinations.indexWhere(
                 (item) => item.label == strings.settings,
               );
-              if (index >= 0) setState(() => _selectedIndex = index);
+              if (index >= 0) {
+                setState(() {
+                  _destinationSelectedByUser = true;
+                  _selectedIndex = index;
+                });
+              }
               return null;
             },
           ),
@@ -171,7 +198,10 @@ class _HomeShellState extends ConsumerState<HomeShell> {
                     : NavigationBar(
                         selectedIndex: selectedIndex,
                         onDestinationSelected: (index) {
-                          setState(() => _selectedIndex = index);
+                          setState(() {
+                            _destinationSelectedByUser = true;
+                            _selectedIndex = index;
+                          });
                         },
                         destinations: [
                           for (final destination in destinations)
@@ -193,7 +223,10 @@ class _HomeShellState extends ConsumerState<HomeShell> {
                         extended: constraints.maxWidth >= 1280,
                         selectedIndex: selectedIndex,
                         onDestinationSelected: (index) {
-                          setState(() => _selectedIndex = index);
+                          setState(() {
+                            _destinationSelectedByUser = true;
+                            _selectedIndex = index;
+                          });
                         },
                         labelType: constraints.maxWidth >= 1280
                             ? NavigationRailLabelType.none
@@ -203,7 +236,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
                           child: Icon(
                             Icons.auto_fix_high,
                             color: Theme.of(context).colorScheme.primary,
-                            semanticLabel: 'Stitcher',
+                            semanticLabel: strings.appLogoLabel,
                           ),
                         ),
                         destinations: [
@@ -255,9 +288,10 @@ class _HomeShellState extends ConsumerState<HomeShell> {
 
   void _showSharedNotice(SharedImageIntakeNotice notice) {
     if (!mounted) return;
+    final strings = AppLocalizations.of(context);
     ScaffoldMessenger.of(
       context,
-    ).showSnackBar(SnackBar(content: Text(notice.displayMessage)));
+    ).showSnackBar(SnackBar(content: Text(notice.localizedMessage(strings))));
   }
 }
 

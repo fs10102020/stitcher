@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/intl.dart';
 import 'package:stitcher/l10n/app_localizations.dart';
 import 'package:stitcher_domain/stitcher_domain.dart';
 import 'package:stitcher_platform_api/stitcher_platform_api.dart';
@@ -9,6 +10,7 @@ import 'package:stitcher_widgets/stitcher_widgets.dart';
 
 import '../../application/providers.dart';
 import '../../application/persistence/app_index_repository.dart';
+import '../../application/operation_consumer.dart';
 import '../../design/widgets/app_scaffold.dart';
 import '../composer/composer_screen.dart';
 import '../shared/desktop_image_drop_region.dart';
@@ -37,14 +39,22 @@ final manualImportProvider =
       );
     });
 
+enum VideoImportPhase { idle, staging, selecting, completed }
+
 class ManualImportState {
   final List<PlatformAsset> selectedAssets;
   final String displayName;
   final OperationPhase phase;
   final double? progress;
   final String statusMessage;
+  final ImportErrorCode? statusCode;
   final String? errorMessage;
+  final String? errorCode;
   final String? infoMessage;
+  final String? infoCode;
+  final int? infoCount;
+  final int? infoFrameCount;
+  final VideoImportPhase videoPhase;
 
   const ManualImportState({
     this.selectedAssets = const [],
@@ -52,8 +62,14 @@ class ManualImportState {
     this.phase = OperationPhase.idle,
     this.progress,
     this.statusMessage = '',
+    this.statusCode,
     this.errorMessage,
+    this.errorCode,
     this.infoMessage,
+    this.infoCode,
+    this.infoCount,
+    this.infoFrameCount,
+    this.videoPhase = VideoImportPhase.idle,
   });
 
   bool get isBusy =>
@@ -65,10 +81,17 @@ class ManualImportState {
     OperationPhase? phase,
     double? progress,
     String? statusMessage,
+    ImportErrorCode? statusCode,
     String? errorMessage,
+    String? errorCode,
     String? infoMessage,
+    String? infoCode,
+    int? infoCount,
+    int? infoFrameCount,
+    VideoImportPhase? videoPhase,
     bool clearError = false,
     bool clearInfo = false,
+    bool clearStatusCode = false,
   }) {
     return ManualImportState(
       selectedAssets: selectedAssets ?? this.selectedAssets,
@@ -76,17 +99,24 @@ class ManualImportState {
       phase: phase ?? this.phase,
       progress: progress ?? this.progress,
       statusMessage: statusMessage ?? this.statusMessage,
+      statusCode: clearStatusCode ? null : statusCode ?? this.statusCode,
       errorMessage: clearError ? null : errorMessage ?? this.errorMessage,
+      errorCode: clearError ? null : errorCode ?? this.errorCode,
       infoMessage: clearInfo ? null : infoMessage ?? this.infoMessage,
+      infoCode: clearInfo ? null : infoCode ?? this.infoCode,
+      infoCount: clearInfo ? null : infoCount ?? this.infoCount,
+      infoFrameCount: clearInfo ? null : infoFrameCount ?? this.infoFrameCount,
+      videoPhase: videoPhase ?? this.videoPhase,
     );
   }
 }
 
 class ManualImportController extends StateNotifier<ManualImportState> {
   VideoImportCancellationToken? _videoImportToken;
+  OperationConsumer<VideoSelectionOperationUpdate>? _videoConsumer;
 
   /// Whether the controller is currently staging recording frames.
-  bool get isVideoStaging => _videoImportToken != null;
+  bool get isVideoStaging => state.videoPhase == VideoImportPhase.staging;
 
   void cancelVideoImport() => _videoImportToken?.cancel();
 
@@ -126,23 +156,32 @@ class ManualImportController extends StateNotifier<ManualImportState> {
 
   @override
   void dispose() {
+    _videoImportToken?.cancel();
+    unawaited(_videoConsumer?.cancel());
     final temporaryPaths = [
       for (final asset in state.selectedAssets)
         if (asset.isTemporary) asset.localPath,
     ];
     final temporaryAssetService = _temporaryAssetService;
     if (temporaryPaths.isNotEmpty && temporaryAssetService != null) {
-      unawaited(temporaryAssetService.releaseTemporaryAssets(temporaryPaths));
+      unawaited(_releaseTemporaryAssets(state.selectedAssets));
     }
     super.dispose();
   }
 
-  void _updateOperation(OperationStatus status) {
+  void _updateOperation(
+    OperationStatus status, {
+    ImportErrorCode? statusCode,
+    bool clearStatusCode = false,
+  }) {
+    if (!mounted) return;
     _operations.update(status);
     state = state.copyWith(
       phase: status.phase,
       progress: status.progress,
       statusMessage: status.message,
+      statusCode: statusCode,
+      clearStatusCode: clearStatusCode,
     );
   }
 
@@ -154,9 +193,11 @@ class ManualImportController extends StateNotifier<ManualImportState> {
           message: 'Image import is not available on this platform.',
           failureCode: 'import_unavailable',
         ),
+        statusCode: ImportErrorCode.importUnavailable,
       );
       state = state.copyWith(
         errorMessage: 'Image import is not available on this platform.',
+        errorCode: 'import_unavailable',
       );
       return;
     }
@@ -165,36 +206,50 @@ class ManualImportController extends StateNotifier<ManualImportState> {
         phase: OperationPhase.running,
         message: 'Selecting images…',
       ),
+      statusCode: ImportErrorCode.selecting,
     );
-    state = state.copyWith(clearError: true);
+    state = state.copyWith(clearError: true, clearStatusCode: false);
     try {
       final picked = await _importService.pickImages();
+      if (!mounted) {
+        await _releaseTemporaryAssets(picked);
+        return;
+      }
       _addAssets(picked);
       _operations.reset();
       state = state.copyWith(
         phase: OperationPhase.idle,
         progress: null,
         statusMessage: '',
+        clearStatusCode: true,
       );
     } on PlatformServiceException catch (error) {
+      if (!mounted) return;
       _updateOperation(
         OperationStatus(
           phase: OperationPhase.failed,
           message: 'Image selection failed',
           failureCode: error.code,
         ),
+        statusCode: ImportErrorCode.selectionFailed,
       );
-      state = state.copyWith(errorMessage: error.message);
+      state = state.copyWith(
+        errorMessage: error.message,
+        errorCode: error.code,
+      );
     } catch (_) {
+      if (!mounted) return;
       _updateOperation(
         const OperationStatus(
           phase: OperationPhase.failed,
           message: 'Images could not be selected. Try again.',
           failureCode: 'image_selection_failed',
         ),
+        statusCode: ImportErrorCode.selectionRetry,
       );
       state = state.copyWith(
         errorMessage: 'Images could not be selected. Try again.',
+        errorCode: 'image_selection_failed',
       );
     }
   }
@@ -207,10 +262,15 @@ class ManualImportController extends StateNotifier<ManualImportState> {
         phase: OperationPhase.running,
         message: 'Reading clipboard image…',
       ),
+      statusCode: ImportErrorCode.clipboardReading,
     );
     state = state.copyWith(clearError: true);
     try {
       final asset = await service.importImage();
+      if (!mounted) {
+        if (asset != null) await _releaseTemporaryAssets([asset]);
+        return;
+      }
       if (asset == null) {
         _updateOperation(
           const OperationStatus(
@@ -218,9 +278,11 @@ class ManualImportController extends StateNotifier<ManualImportState> {
             message: 'No image found on the clipboard',
             failureCode: 'clipboard_image_missing',
           ),
+          statusCode: ImportErrorCode.clipboardMissing,
         );
         state = state.copyWith(
           errorMessage: 'Copy a PNG or JPEG image, then try again.',
+          errorCode: 'clipboard_image_missing',
         );
         return;
       }
@@ -230,16 +292,22 @@ class ManualImportController extends StateNotifier<ManualImportState> {
         phase: OperationPhase.idle,
         progress: null,
         statusMessage: '',
+        clearStatusCode: true,
       );
     } on PlatformServiceException catch (error) {
+      if (!mounted) return;
       _updateOperation(
         OperationStatus(
           phase: OperationPhase.failed,
           message: 'Clipboard import failed',
           failureCode: error.code,
         ),
+        statusCode: ImportErrorCode.clipboardFailed,
       );
-      state = state.copyWith(errorMessage: error.message);
+      state = state.copyWith(
+        errorMessage: error.message,
+        errorCode: error.code,
+      );
     }
   }
 
@@ -248,15 +316,24 @@ class ManualImportController extends StateNotifier<ManualImportState> {
     if (service == null || paths.isEmpty) return;
     try {
       final assets = await service.importPaths(paths);
+      if (!mounted) {
+        await _releaseTemporaryAssets(assets);
+        return;
+      }
       if (assets.isEmpty) {
         state = state.copyWith(
           errorMessage: 'Drop PNG or JPEG image files to import them.',
+          errorCode: 'dropped_images_missing',
         );
         return;
       }
       _addAssets(assets);
     } on PlatformServiceException catch (error) {
-      state = state.copyWith(errorMessage: error.message);
+      if (!mounted) return;
+      state = state.copyWith(
+        errorMessage: error.message,
+        errorCode: error.code,
+      );
     }
   }
 
@@ -269,8 +346,13 @@ class ManualImportController extends StateNotifier<ManualImportState> {
         phase: OperationPhase.running,
         message: 'Selecting a screen recording…',
       ),
+      statusCode: ImportErrorCode.selectingVideo,
     );
-    state = state.copyWith(clearError: true, clearInfo: true);
+    state = state.copyWith(
+      clearError: true,
+      clearInfo: true,
+      videoPhase: VideoImportPhase.staging,
+    );
     VideoImportBatch? batch;
     final token = VideoImportCancellationToken();
     _videoImportToken = token;
@@ -283,12 +365,23 @@ class ManualImportController extends StateNotifier<ManualImportState> {
               phase: OperationPhase.running,
               progress: progress.totalFrames == 0
                   ? null
-                  : (progress.extractedFrames / progress.totalFrames).clamp(0.0, 1.0),
+                  : (progress.extractedFrames / progress.totalFrames)
+                        .clamp(0.0, 1.0)
+                        .toDouble(),
               message: 'Extracting recording frames…',
             ),
+            statusCode: ImportErrorCode.extractingVideoFrames,
           );
         },
       );
+      if (!mounted) {
+        if (batch != null) {
+          await _releaseTemporaryAssets([
+            for (final frame in batch.frames) frame.asset,
+          ]);
+        }
+        return;
+      }
       if (token.isCancelled) {
         throw const PlatformServiceException(
           code: 'video_import_cancelled',
@@ -301,6 +394,8 @@ class ManualImportController extends StateNotifier<ManualImportState> {
           phase: OperationPhase.idle,
           progress: null,
           statusMessage: '',
+          clearStatusCode: true,
+          videoPhase: VideoImportPhase.idle,
         );
         return;
       }
@@ -311,29 +406,36 @@ class ManualImportController extends StateNotifier<ManualImportState> {
         );
       }
 
+      _videoImportToken = null;
+      state = state.copyWith(videoPhase: VideoImportPhase.selecting);
       VideoKeyframeSelectionResult? selection;
-      await for (final update in engine.selectVideoKeyframes([
-        for (final frame in batch.frames)
-          VideoFrameDraft(
-            id: frame.asset.id,
-            localPath: frame.asset.localPath,
-            timestampMs: frame.timestampMs,
-          ),
-      ])) {
-        _updateOperation(update.status);
-        selection = update.result ?? selection;
-        if (update.status.phase == OperationPhase.failed ||
-            update.status.phase == OperationPhase.cancelled) {
-          throw StitchEngineException(
-            code: update.status.failureCode ?? 'video_selection_failed',
-            message: update.status.message.isEmpty
-                ? 'Recording analysis did not complete.'
-                : update.status.message,
-            recoverable: true,
-          );
-        }
+      final consumer = OperationConsumer<VideoSelectionOperationUpdate>(
+        stream: engine.selectVideoKeyframes([
+          for (final frame in batch.frames)
+            VideoFrameDraft(
+              id: frame.asset.id,
+              localPath: frame.asset.localPath,
+              timestampMs: frame.timestampMs,
+            ),
+        ]),
+        cancelOperation: engine.cancelOperation,
+        statusOf: (update) => update.status,
+        onValue: (update) {
+          selection = update.result ?? selection;
+        },
+        onStatus: _updateOperation,
+        incompleteCode: 'video_selection_result_missing',
+        incompleteMessage: 'Recording analysis returned no selected frames.',
+      );
+      _videoConsumer = consumer;
+      try {
+        await consumer.future;
+      } finally {
+        if (identical(_videoConsumer, consumer)) _videoConsumer = null;
       }
-      if (selection == null) {
+      if (!mounted) return;
+      final selectedResult = selection;
+      if (selectedResult == null) {
         throw const StitchEngineException(
           code: 'video_selection_result_missing',
           message: 'Recording analysis returned no selected frames.',
@@ -341,11 +443,11 @@ class ManualImportController extends StateNotifier<ManualImportState> {
         );
       }
 
-      final usableSegments = selection.segments
+      final usableSegments = selectedResult.segments
           .where((segment) => segment.frameIds.length >= 2)
           .toList(growable: false);
       final selectedIds = usableSegments.isEmpty
-          ? selection.selectedFrameIds.toSet()
+          ? selectedResult.selectedFrameIds.toSet()
           : (usableSegments.toList()..sort(
                   (left, right) =>
                       right.frameIds.length.compareTo(left.frameIds.length),
@@ -376,6 +478,7 @@ class ManualImportController extends StateNotifier<ManualImportState> {
           // can be reclaimed by normal cache retention later.
         }
       }
+      if (!mounted) return;
       _addAssets(selectedAssets);
       _operations.reset();
       final runCount = usableSegments.length;
@@ -391,6 +494,13 @@ class ManualImportController extends StateNotifier<ManualImportState> {
                   '(${selectedAssets.length} keyframes); direction changes '
                   'remain separate so unrelated frames are not stitched.'
             : 'Added ${selectedAssets.length} stitchable keyframes from the recording.',
+        infoCode: runCount > 1
+            ? 'video_runs_detected'
+            : 'video_keyframes_added',
+        infoCount: runCount > 1 ? runCount : selectedAssets.length,
+        infoFrameCount: selectedAssets.length,
+        clearStatusCode: true,
+        videoPhase: VideoImportPhase.completed,
       );
     } catch (error) {
       final framePaths = [
@@ -404,10 +514,16 @@ class ManualImportController extends StateNotifier<ManualImportState> {
           // Import has already failed; cleanup remains best effort.
         }
       }
+      if (!mounted) return;
       final message = switch (error) {
         PlatformServiceException(:final message) => message,
         StitchEngineException(:final message) => message,
         _ => 'The screen recording could not be imported.',
+      };
+      final code = switch (error) {
+        PlatformServiceException(:final code) => code,
+        StitchEngineException(:final code) => code,
+        _ => 'video_import_failed',
       };
       _updateOperation(
         const OperationStatus(
@@ -415,10 +531,17 @@ class ManualImportController extends StateNotifier<ManualImportState> {
           message: 'Recording import failed',
           failureCode: 'video_import_failed',
         ),
+        statusCode: _importErrorCodeForWire(code),
       );
-      state = state.copyWith(errorMessage: message, clearInfo: true);
+      state = state.copyWith(
+        errorMessage: message,
+        errorCode: code,
+        clearInfo: true,
+        videoPhase: VideoImportPhase.idle,
+      );
     } finally {
       _videoImportToken = null;
+      _operations.reset();
       releaseRetention?.call();
     }
   }
@@ -429,6 +552,21 @@ class ManualImportController extends StateNotifier<ManualImportState> {
       for (final asset in assets) asset.localPath: asset,
     }.values.toList(growable: false);
     state = state.copyWith(selectedAssets: combined, clearError: true);
+  }
+
+  Future<void> _releaseTemporaryAssets(Iterable<PlatformAsset> assets) async {
+    final service = _temporaryAssetService;
+    if (service == null) return;
+    final paths = [
+      for (final asset in assets)
+        if (asset.isTemporary) asset.localPath,
+    ];
+    if (paths.isEmpty) return;
+    try {
+      await service.releaseTemporaryAssets(paths);
+    } catch (_) {
+      // Temporary-cache cleanup is best effort after the controller closes.
+    }
   }
 
   void setDisplayName(String value) {
@@ -458,7 +596,7 @@ class ManualImportController extends StateNotifier<ManualImportState> {
     ];
     final temporaryAssetService = _temporaryAssetService;
     if (temporaryPaths.isNotEmpty && temporaryAssetService != null) {
-      unawaited(temporaryAssetService.releaseTemporaryAssets(temporaryPaths));
+      unawaited(_releaseTemporaryAssets(removed));
     }
   }
 
@@ -483,6 +621,7 @@ class ManualImportController extends StateNotifier<ManualImportState> {
         phase: OperationPhase.running,
         message: 'Creating project…',
       ),
+      statusCode: ImportErrorCode.creatingProject,
     );
     state = state.copyWith(clearError: true);
     ProjectSummary? createdProject;
@@ -537,6 +676,7 @@ class ManualImportController extends StateNotifier<ManualImportState> {
                   failureCode: status.failureCode,
                 )
               : status,
+          statusCode: ImportErrorCode.analyzingProject,
         );
         if (status.phase == OperationPhase.succeeded) {
           analysisSucceeded = true;
@@ -596,6 +736,8 @@ class ManualImportController extends StateNotifier<ManualImportState> {
           progress: 1,
           message: 'Analysis complete',
         ),
+        statusCode: ImportErrorCode.analysisComplete,
+        clearStatusCode: false,
       );
       state = state.copyWith(clearError: true);
       return project;
@@ -617,10 +759,14 @@ class ManualImportController extends StateNotifier<ManualImportState> {
           message: 'Project creation unavailable',
           failureCode: 'engine_unavailable',
         ),
+        statusCode: ImportErrorCode.projectUnavailable,
       );
-      state = state.copyWith(errorMessage: error.message);
+      state = state.copyWith(
+        errorMessage: error.message,
+        errorCode: 'engine_unavailable',
+      );
       return null;
-    } catch (_) {
+    } catch (error) {
       final project = createdProject;
       if (project != null) {
         try {
@@ -638,11 +784,24 @@ class ManualImportController extends StateNotifier<ManualImportState> {
           message: 'Project creation failed',
           failureCode: 'project_creation_failed',
         ),
+        statusCode: error is StitchEngineException
+            ? _importErrorCodeForWire(error.code) ?? ImportErrorCode.unknown
+            : project == null
+            ? ImportErrorCode.creationFailed
+            : ImportErrorCode.analysisFailed,
       );
+      final errorCode = error is StitchEngineException
+          ? error.code
+          : project == null
+          ? 'project_creation_failed'
+          : 'analysis_failed';
       state = state.copyWith(
-        errorMessage: project == null
+        errorMessage: error is StitchEngineException
+            ? error.message
+            : project == null
             ? 'The project could not be created. No source files were changed.'
             : 'The project was created, but analysis did not complete. It remains available for recovery.',
+        errorCode: errorCode,
       );
       return null;
     } finally {
@@ -717,7 +876,11 @@ class ManualImportScreen extends ConsumerWidget {
                     if (engine.availability != EngineAvailability.ready) ...[
                       StatusBanner(
                         title: strings.importProjectUnavailableTitle,
-                        message: engine.availabilityMessage,
+                        message: EngineStatusLabel.localized(
+                          engine.availability,
+                          () => strings.composerEngineReady,
+                          () => strings.composerEngineUnavailable,
+                        ),
                         icon: Icons.build_circle_outlined,
                       ),
                       const SizedBox(height: 16),
@@ -727,7 +890,9 @@ class ManualImportScreen extends ConsumerWidget {
                         title: strings.importProblemTitle,
                         message: _localizedImportMessage(
                           strings,
-                          _toImportErrorCode(message),
+                          _importErrorCodeForWire(state.errorCode) ??
+                              state.statusCode ??
+                              ImportErrorCode.unknown,
                           message,
                         ),
                         icon: Icons.error_outline,
@@ -738,13 +903,29 @@ class ManualImportScreen extends ConsumerWidget {
                     if (state.infoMessage case final String message) ...[
                       StatusBanner(
                         title: strings.importVideoReadyTitle,
-                        message: message,
+                        message: _localizedImportInfo(strings, state, message),
                         icon: Icons.video_file_outlined,
                       ),
                       const SizedBox(height: 16),
                     ],
                     if (operation.canCancel) ...[
-                      LinearProgressIndicator(value: operation.progress),
+                      Semantics(
+                        liveRegion: true,
+                        label: _localizedImportMessage(
+                          strings,
+                          state.statusCode ??
+                              _importErrorCodeForWire(operation.failureCode),
+                          operation.message,
+                        ),
+                        value: operation.progress == null
+                            ? null
+                            : strings.commonPercentSemantics(
+                                (operation.progress! * 100).round(),
+                              ),
+                        child: LinearProgressIndicator(
+                          value: operation.progress,
+                        ),
+                      ),
                       const SizedBox(height: 8),
                       Row(
                         children: [
@@ -752,13 +933,14 @@ class ManualImportScreen extends ConsumerWidget {
                             child: Semantics(
                               liveRegion: true,
                               child: Text(
-                                operation.message.isEmpty
-                                    ? strings.importWorking
-                                    : _localizedImportMessage(
-                                        strings,
-                                        _toImportErrorCode(operation.message),
-                                        operation.message,
+                                _localizedImportMessage(
+                                  strings,
+                                  state.statusCode ??
+                                      _importErrorCodeForWire(
+                                        operation.failureCode,
                                       ),
+                                  operation.message,
+                                ),
                               ),
                             ),
                           ),
@@ -1089,19 +1271,25 @@ class _ImportActions extends StatelessWidget {
 
 String _assetSummary(PlatformAsset asset, AppLocalizations strings) {
   final dimensions = asset.width != null && asset.height != null
-      ? '${asset.width} × ${asset.height}'
+      ? strings.composerSourceDimensions(asset.width!, asset.height!)
       : strings.importDimensionsPending;
   if (asset.byteLength == null) return dimensions;
   final mebibytes = asset.byteLength! / (1024 * 1024);
-  return strings.importAssetMeta(dimensions, mebibytes.toStringAsFixed(1));
+  final formattedSize =
+      (NumberFormat.decimalPattern(strings.localeName)
+            ..minimumFractionDigits = 1
+            ..maximumFractionDigits = 1)
+          .format(mebibytes);
+  return strings.importAssetMeta(dimensions, formattedSize);
 }
 
 String _localizedImportMessage(
   AppLocalizations strings,
-  ImportErrorCode code,
+  ImportErrorCode? code,
   String fallback,
 ) {
   return switch (code) {
+    null => strings.importWorking,
     ImportErrorCode.importUnavailable => strings.importUnavailableMessage,
     ImportErrorCode.selecting => strings.importSelecting,
     ImportErrorCode.selectionFailed => strings.importSelectionFailed,
@@ -1119,32 +1307,57 @@ String _localizedImportMessage(
       strings.importCreationNoFilesChanged,
     ImportErrorCode.analysisFailed => strings.importAnalysisFailed,
     ImportErrorCode.dropHint => strings.importDropHint,
-    ImportErrorCode.unknown => fallback,
+    ImportErrorCode.selectingVideo => strings.importSelectingVideo,
+    ImportErrorCode.extractingVideoFrames =>
+      strings.importExtractingVideoFrames,
+    ImportErrorCode.videoCancelled => strings.importVideoCancelled,
+    ImportErrorCode.videoFramesInsufficient =>
+      strings.importVideoFramesInsufficient,
+    ImportErrorCode.videoSelectionFailed => strings.importVideoSelectionFailed,
+    ImportErrorCode.videoSelectionResultMissing =>
+      strings.importVideoSelectionResultMissing,
+    ImportErrorCode.videoSelectionInsufficient =>
+      strings.importVideoSelectionInsufficient,
+    ImportErrorCode.videoImportFailed => strings.importVideoImportFailed,
+    ImportErrorCode.videoRunsDetected ||
+    ImportErrorCode.videoKeyframesAdded => fallback,
+    ImportErrorCode.unknown => strings.importOperationFailed,
   };
 }
 
-ImportErrorCode _toImportErrorCode(String message) {
-  return switch (message) {
-    'Image import is not available on this platform.' =>
-      ImportErrorCode.importUnavailable,
-    'Selecting images…' => ImportErrorCode.selecting,
-    'Image selection failed' => ImportErrorCode.selectionFailed,
-    'Images could not be selected. Try again.' =>
-      ImportErrorCode.selectionRetry,
-    'Reading clipboard image…' => ImportErrorCode.clipboardReading,
-    'No image found on the clipboard' => ImportErrorCode.clipboardMissing,
-    'Copy a PNG or JPEG image, then try again.' =>
-      ImportErrorCode.clipboardHint,
-    'Clipboard import failed' => ImportErrorCode.clipboardFailed,
-    'Creating project…' => ImportErrorCode.creatingProject,
-    'Analyzing project…' => ImportErrorCode.analyzingProject,
-    'Analysis complete' => ImportErrorCode.analysisComplete,
-    'Project creation unavailable' => ImportErrorCode.projectUnavailable,
-    'Project creation failed' => ImportErrorCode.creationFailed,
-    'The project could not be created. No source files were changed.' =>
-      ImportErrorCode.creationNoFilesChanged,
-    'Project analysis did not complete.' => ImportErrorCode.analysisFailed,
-    'Drop PNG or JPEG image files to import them.' => ImportErrorCode.dropHint,
-    _ => ImportErrorCode.unknown,
+ImportErrorCode? _importErrorCodeForWire(String? code) => switch (code) {
+  'import_unavailable' => ImportErrorCode.importUnavailable,
+  'image_selection_failed' => ImportErrorCode.selectionRetry,
+  'clipboard_image_missing' => ImportErrorCode.clipboardMissing,
+  'dropped_images_missing' => ImportErrorCode.dropHint,
+  'video_import_cancelled' => ImportErrorCode.videoCancelled,
+  'operationCancelled' => ImportErrorCode.videoCancelled,
+  'video_frames_insufficient' => ImportErrorCode.videoFramesInsufficient,
+  'video_selection_failed' => ImportErrorCode.videoSelectionFailed,
+  'video_selection_result_missing' =>
+    ImportErrorCode.videoSelectionResultMissing,
+  'video_selection_insufficient' => ImportErrorCode.videoSelectionInsufficient,
+  'video_import_failed' => ImportErrorCode.videoImportFailed,
+  'invalid_video_frames' => ImportErrorCode.videoSelectionFailed,
+  'engine_unavailable' => ImportErrorCode.projectUnavailable,
+  'project_creation_failed' => ImportErrorCode.creationFailed,
+  'analysis_failed' || 'analysis_incomplete' => ImportErrorCode.analysisFailed,
+  _ => null,
+};
+
+String _localizedImportInfo(
+  AppLocalizations strings,
+  ManualImportState state,
+  String fallback,
+) {
+  return switch (state.infoCode) {
+    'video_runs_detected' => strings.importVideoRunsDetected(
+      state.infoCount ?? 0,
+      state.infoFrameCount ?? 0,
+    ),
+    'video_keyframes_added' => strings.importVideoKeyframesAdded(
+      state.infoCount ?? 0,
+    ),
+    _ => fallback,
   };
 }

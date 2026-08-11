@@ -45,12 +45,11 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
   bool _manualOverride = false;
   FloatingControlMode _floatingMode = FloatingControlMode.removeRepeated;
   MaskType _paintMaskType = MaskType.keep;
-  bool _showAcceptanceAnimation = false;
-  Timer? _acceptanceTimer;
+  int _previewGeneration = 0;
 
   @override
   void dispose() {
-    _acceptanceTimer?.cancel();
+    _previewGeneration += 1;
     super.dispose();
   }
 
@@ -87,10 +86,10 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
       _adoptDescriptor(descriptor);
     } on StitchEngineException catch (error) {
       if (!mounted) return;
-      setState(() => _error = error.message);
+      setState(() => _error = _localizedSeamError(error, context));
     } on EngineUnavailableException catch (error) {
       if (!mounted) return;
-      setState(() => _error = error.message);
+      setState(() => _error = _localizedSeamError(error, context));
     }
   }
 
@@ -151,6 +150,8 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
     final join = _selectedJoin;
     if (project == null || join == null) return;
     final requestedJoinId = join.joinId;
+    final requestedGeneration = ++_previewGeneration;
+    if (!mounted) return;
     setState(() {
       _busy = true;
       _error = null;
@@ -160,7 +161,11 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
         project.id,
         join.joinId,
       );
-      if (!mounted || _selectedJoinId != requestedJoinId) return;
+      if (!mounted ||
+          requestedGeneration != _previewGeneration ||
+          _selectedJoinId != requestedJoinId) {
+        return;
+      }
       setState(() {
         _preview = preview;
         _seamPath = List<(double, double)>.unmodifiable(preview.seamPath);
@@ -169,16 +174,16 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
         _notice = AppLocalizations.of(context).seamEditorNoticePreviewUpdated;
       });
     } on StitchEngineException catch (error) {
-      if (!mounted) return;
+      if (!mounted || requestedGeneration != _previewGeneration) return;
       setState(() {
         _busy = false;
-        _error = error.message;
+        _error = _localizedSeamError(error, context);
       });
     } on EngineUnavailableException catch (error) {
       if (!mounted) return;
       setState(() {
         _busy = false;
-        _error = error.message;
+        _error = _localizedSeamError(error, context);
       });
     }
   }
@@ -223,6 +228,7 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
           _adoptDescriptor(authoritative, preferredJoinId: current.joinId);
         }
       }
+      if (!mounted) return;
       setState(() {
         _manualOffsetX = result.offsetX;
         _manualOffsetY = result.offsetY;
@@ -238,26 +244,19 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
         _notice = result.enabled
             ? AppLocalizations.of(context).seamEditorNoticeJoinAccepted
             : AppLocalizations.of(context).seamEditorNoticeJoinRejected;
-        if (result.enabled) {
-          _acceptanceTimer?.cancel();
-          _showAcceptanceAnimation = true;
-          _acceptanceTimer = Timer(const Duration(milliseconds: 800), () {
-            if (mounted) setState(() => _showAcceptanceAnimation = false);
-          });
-        }
       });
       await _requestPreview();
     } on StitchEngineException catch (error) {
       if (!mounted) return;
       setState(() {
         _busy = false;
-        _error = error.message;
+        _error = _localizedSeamError(error, context);
       });
     } on EngineUnavailableException catch (error) {
       if (!mounted) return;
       setState(() {
         _busy = false;
-        _error = error.message;
+        _error = _localizedSeamError(error, context);
       });
     }
   }
@@ -296,14 +295,14 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
       setState(() {
         _floatingMode = previousMode;
         _busy = false;
-        _error = error.message;
+        _error = _localizedSeamError(error, context);
       });
     } on EngineUnavailableException catch (error) {
       if (!mounted) return;
       setState(() {
         _floatingMode = previousMode;
         _busy = false;
-        _error = error.message;
+        _error = _localizedSeamError(error, context);
       });
     }
   }
@@ -328,13 +327,13 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
       if (!mounted) return;
       setState(() {
         _busy = false;
-        _error = error.message;
+        _error = _localizedSeamError(error, context);
       });
     } on EngineUnavailableException catch (error) {
       if (!mounted) return;
       setState(() {
         _busy = false;
-        _error = error.message;
+        _error = _localizedSeamError(error, context);
       });
     }
   }
@@ -380,13 +379,13 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
       if (!mounted) return;
       setState(() {
         _busy = false;
-        _error = error.message;
+        _error = _localizedSeamError(error, context);
       });
     } on EngineUnavailableException catch (error) {
       if (!mounted) return;
       setState(() {
         _busy = false;
-        _error = error.message;
+        _error = _localizedSeamError(error, context);
       });
     }
   }
@@ -416,13 +415,13 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
       if (!mounted) return;
       setState(() {
         _busy = false;
-        _error = error.message;
+        _error = _localizedSeamError(error, context);
       });
     } on EngineUnavailableException catch (error) {
       if (!mounted) return;
       setState(() {
         _busy = false;
-        _error = error.message;
+        _error = _localizedSeamError(error, context);
       });
     }
   }
@@ -450,13 +449,13 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
       if (!mounted) return;
       setState(() {
         _busy = false;
-        _error = error.message;
+        _error = _localizedSeamError(error, context);
       });
     } on EngineUnavailableException catch (error) {
       if (!mounted) return;
       setState(() {
         _busy = false;
-        _error = error.message;
+        _error = _localizedSeamError(error, context);
       });
     }
   }
@@ -668,7 +667,13 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
                   title: unavailable
                       ? strings.seamEditorUnavailable
                       : strings.seamEditorNoJoins,
-                  message: _error ?? _engine.availabilityMessage,
+                  message:
+                      _error ??
+                      EngineStatusLabel.localized(
+                        _engine.availability,
+                        () => strings.composerEngineReady,
+                        () => strings.composerEngineUnavailable,
+                      ),
                   icon: Icons.content_cut_outlined,
                   isError: unavailable,
                 ),
@@ -796,35 +801,29 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
                       else if (_notice != null)
                         Align(
                           alignment: Alignment.topCenter,
-                          child: AnimatedOpacity(
-                            opacity: _showAcceptanceAnimation ? 1 : 0,
-                            duration: const Duration(milliseconds: 200),
-                            child: Transform.scale(
-                              scale: _showAcceptanceAnimation ? 1.1 : 0.8,
-                              child: Material(
-                                color: colors.surfaceContainerHigh,
-                                borderRadius: BorderRadius.circular(8),
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 12,
-                                    vertical: 8,
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(
-                                        _showAcceptanceAnimation
-                                            ? Icons.check_circle_outline
-                                            : Icons.close_outlined,
-                                        color: _showAcceptanceAnimation
-                                            ? Colors.green
-                                            : colors.error,
-                                        size: 18,
-                                      ),
-                                      const SizedBox(width: 6),
-                                      Text(_notice!),
-                                    ],
-                                  ),
+                          child: Semantics(
+                            container: true,
+                            liveRegion: true,
+                            label: _notice!,
+                            child: Material(
+                              color: colors.surfaceContainerHigh,
+                              borderRadius: BorderRadius.circular(8),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 8,
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.info_outline,
+                                      color: colors.primary,
+                                      size: 18,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Text(_notice!),
+                                  ],
                                 ),
                               ),
                             ),
@@ -878,7 +877,11 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
         else
           Text(
             unavailable
-                ? _engine.availabilityMessage
+                ? EngineStatusLabel.localized(
+                    _engine.availability,
+                    () => strings.composerEngineReady,
+                    () => strings.composerEngineUnavailable,
+                  )
                 : strings.seamEditorAnalyzeToCreateJoins,
           ),
         const SizedBox(height: 12),
@@ -1094,7 +1097,9 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
             ],
           ),
           SizedBox(
-            height: (_floatingMasks.length * 44.0).clamp(44.0, 176.0),
+            height: (_floatingMasks.length * 44.0)
+                .clamp(44.0, 176.0)
+                .toDouble(),
             child: ListView.builder(
               itemCount: _floatingMasks.length,
               itemBuilder: (context, index) {
@@ -1437,3 +1442,12 @@ String _joinStatusLabel(
   JoinStatus.rejectedUnsupportedGeometry =>
     strings.seamEditorJoinStatusRejectedGeometry,
 };
+
+String _localizedSeamError(Object error, BuildContext context) {
+  final strings = AppLocalizations.of(context);
+  return switch (error) {
+    StitchEngineException(code: 'seamNotFound') => strings.seamEditorNoJoins,
+    EngineUnavailableException() => strings.composerEngineUnavailable,
+    _ => strings.seamEditorOperationFailed,
+  };
+}
