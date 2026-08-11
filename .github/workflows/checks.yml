@@ -342,6 +342,14 @@ jobs:
         working-directory: apps/stitcher
         run: flutter test
 
+      - name: Run package tests on Windows
+        working-directory: apps/stitcher
+        run: |
+          flutter test ../../packages/stitcher_android/test
+          flutter test ../../packages/stitcher_desktop/test
+          flutter test ../../packages/stitcher_platform_api/test
+          flutter test ../../packages/stitcher_widgets/test
+
       - name: Build the Windows app with the Rust native asset
         working-directory: apps/stitcher
         run: flutter build windows --debug
