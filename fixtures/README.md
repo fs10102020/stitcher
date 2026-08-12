@@ -15,6 +15,7 @@ images are generated test data, not screenshots supplied by users.
 | `liquid-glass` | Translucent/refractive controls and partial overlap |
 | `repeated-content` | Repeated rows; expected `reviewRecommended` joins |
 | `patterned-backgrounds` | Custom background, out-of-order sources, mixed resolution |
+| `color-reference` | Deterministic color-management references: lcms2 `transicc` ICC grid output, FFmpeg/zimg PQ/HLG EOTF and BT.2087 primaries data (see `color-reference/README.md` and `packaging/generate_color_reference.py`) |
 
 Each category contains:
 

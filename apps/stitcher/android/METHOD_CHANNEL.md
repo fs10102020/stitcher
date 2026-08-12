@@ -16,7 +16,7 @@ reference for supported source-management actions.
 | `persistUriPermissions` | `{uris: List<String>}`; content URIs returned by the Android picker | `{requestedCount, persistedCount, rejectedCount, warningCode?}` |
 | `getPendingSharedImages` | `{consume?: bool}`; default `false` (peek) | List of normalized asset maps |
 | `acknowledgeSharedImages` | `{localPaths: List<String>}` after durable Rust project creation | `{acknowledgedCount, remainingCount}` |
-| `queryRecentScreenshots` | `{limit?: int, sinceEpochMillis?: int}`; native limit is 1–100 and the default window is 30 days | List of normalized asset maps |
+| `queryRecentScreenshots` | `{limit?: int, sinceEpochMillis?: int}`; native limit is 1–100 and the default window is 30 days | `{assets: List<normalized asset maps>, skippedCount, skipped: List<{reference, displayName, code, message}>}`; per-item normalization failures are structured, never a silent drop |
 | `extractVideoFrames` | `{reference, displayName, maximumFrames}`; reference is a picker-granted `content://` URI or local path and the native maximum is 120 | `{displayName, originalReference, durationMs, frames: List<{timestampMs, asset}>}`; references returned to Dart are managed local paths |
 | `saveExport` | `{sourcePath, displayName, mimeType?, relativePath?}` | `{uri, displayName, mimeType, relativePath, byteLength}`; API <= 28 fails with `permission_required` until `ensureLegacyExportPermission` reports `granted` |
 | `selectSlicedExportTree` | none | `{treeUri}` after writable SAF folder selection, or `null` when cancelled |
