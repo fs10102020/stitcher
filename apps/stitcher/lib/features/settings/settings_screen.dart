@@ -45,27 +45,25 @@ class SettingsScreen extends ConsumerWidget {
                 : strings.settingsSessionOnlyMessage,
             icon: Icons.save_outlined,
           ),
-          if (appSettings.persistenceError case final String message) ...[
+          if (appSettings.persistenceError != null) ...[
             const SizedBox(height: 12),
             StatusBanner(
               title: strings.settingsPersistenceProblemTitle,
               message: _settingsError(
                 strings,
-                _toWatchedFolderErrorCode(message),
-                message,
+                _toWatchedFolderErrorCode(appSettings.persistenceErrorCode),
               ),
               icon: Icons.error_outline,
               isError: true,
             ),
           ],
-          if (watchedFolders.errorMessage case final String message) ...[
+          if (watchedFolders.errorMessage != null) ...[
             const SizedBox(height: 12),
             StatusBanner(
               title: strings.settingsProblemTitle,
               message: _settingsError(
                 strings,
-                _toWatchedFolderErrorCode(message),
-                message,
+                _toWatchedFolderErrorCode(watchedFolders.errorCode),
               ),
               icon: Icons.error_outline,
               isError: true,
@@ -225,37 +223,37 @@ class _SectionHeader extends StatelessWidget {
   }
 }
 
-WatchedFolderErrorCode _toWatchedFolderErrorCode(String message) {
-  return switch (message) {
-    'Saved watched folders could not be restored.' =>
-      WatchedFolderErrorCode.restoreFailed,
-    'The selected folder could not be watched.' =>
-      WatchedFolderErrorCode.folderSelectionFailed,
-    'The watched-folder list could not be updated.' =>
-      WatchedFolderErrorCode.listUpdateFailed,
-    'The watched-folder list could not be saved and the watcher '
-        'could not be restored.' =>
-      WatchedFolderErrorCode.listRollbackFailed,
-    'A settings change could not be saved.' =>
-      WatchedFolderErrorCode.saveFailed,
-    'A watched folder became unavailable.' =>
-      WatchedFolderErrorCode.watchUnavailable,
-    _ => WatchedFolderErrorCode.unknown,
-  };
-}
+WatchedFolderErrorCode _toWatchedFolderErrorCode(String? code) =>
+    switch (code) {
+      'watched_folders_restore_failed' ||
+      'settings_restore_failed' => WatchedFolderErrorCode.restoreFailed,
+      'permission_denied' ||
+      'permission_required' => WatchedFolderErrorCode.folderSelectionFailed,
+      'watched_folder_save_failed' || 'watched_folder_operation_failed' =>
+        WatchedFolderErrorCode.listUpdateFailed,
+      'watched_folder_rollback_failed' ||
+      'folder_watch_replace_failed' ||
+      'folder_watch_stop_failed' => WatchedFolderErrorCode.listRollbackFailed,
+      'settings_save_failed' => WatchedFolderErrorCode.saveFailed,
+      'folder_watch_failed' ||
+      'folder_watch_engine_unavailable' ||
+      'folder_watch_cleanup_failed' ||
+      'watchInotifyLimit' => WatchedFolderErrorCode.watchUnavailable,
+      'folder_watch_start_failed' =>
+        WatchedFolderErrorCode.folderSelectionFailed,
+      _ => WatchedFolderErrorCode.unknown,
+    };
 
-String _settingsError(
-  AppLocalizations strings,
-  WatchedFolderErrorCode code,
-  String fallback,
-) => switch (code) {
-  WatchedFolderErrorCode.restoreFailed => strings.settingsRestoreFailed,
-  WatchedFolderErrorCode.folderSelectionFailed =>
-    strings.settingsFolderSelectionFailed,
-  WatchedFolderErrorCode.listUpdateFailed ||
-  WatchedFolderErrorCode.listRollbackFailed =>
-    strings.settingsFolderListUpdateFailed,
-  WatchedFolderErrorCode.saveFailed => strings.settingsSaveFailed,
-  WatchedFolderErrorCode.watchUnavailable => fallback,
-  WatchedFolderErrorCode.unknown => fallback,
-};
+String _settingsError(AppLocalizations strings, WatchedFolderErrorCode code) =>
+    switch (code) {
+      WatchedFolderErrorCode.restoreFailed => strings.settingsRestoreFailed,
+      WatchedFolderErrorCode.folderSelectionFailed =>
+        strings.settingsFolderSelectionFailed,
+      WatchedFolderErrorCode.listUpdateFailed ||
+      WatchedFolderErrorCode.listRollbackFailed =>
+        strings.settingsFolderListUpdateFailed,
+      WatchedFolderErrorCode.saveFailed => strings.settingsSaveFailed,
+      WatchedFolderErrorCode.watchUnavailable =>
+        strings.settingsWatchingUnavailableMessage,
+      WatchedFolderErrorCode.unknown => strings.settingsOperationFailed,
+    };

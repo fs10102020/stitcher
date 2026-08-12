@@ -5,13 +5,13 @@ pkgver=0.1.0
 pkgrel=1
 pkgdesc='Align and stitch screenshots into one document'
 arch=('x86_64')
-url='https://github.com/stitcher/stitcher'
+url='https://github.com/fs10102020/stitcher'
 license=('MIT')
-depends=('gtk3' 'libglvnd')
-source=("stitcher-${pkgver}-linux-x86_64.tar.xz::https://github.com/stitcher/stitcher/releases/download/v${pkgver}/stitcher-${pkgver}-linux-x86_64.tar.xz"
-        "com.crossplatformstitch.Stitcher.desktop::https://raw.githubusercontent.com/stitcher/stitcher/v${pkgver}/packaging/linux/com.crossplatformstitch.Stitcher.desktop"
-        "com.crossplatformstitch.Stitcher.metainfo.xml::https://raw.githubusercontent.com/stitcher/stitcher/v${pkgver}/packaging/linux/com.crossplatformstitch.Stitcher.metainfo.xml"
-        "com.crossplatformstitch.Stitcher.svg::https://raw.githubusercontent.com/stitcher/stitcher/v${pkgver}/packaging/linux/com.crossplatformstitch.Stitcher.svg")
+depends=('gtk3' 'libglvnd' 'ffmpeg')
+source=("stitcher-${pkgver}-linux-x86_64.tar.xz::https://github.com/fs10102020/stitcher/releases/download/v${pkgver}/stitcher-${pkgver}-linux-x86_64.tar.xz"
+        "com.crossplatformstitch.Stitcher.desktop::https://raw.githubusercontent.com/fs10102020/stitcher/v${pkgver}/packaging/linux/com.crossplatformstitch.Stitcher.desktop"
+        "com.crossplatformstitch.Stitcher.metainfo.xml::https://raw.githubusercontent.com/fs10102020/stitcher/v${pkgver}/packaging/linux/com.crossplatformstitch.Stitcher.metainfo.xml"
+        "com.crossplatformstitch.Stitcher.svg::https://raw.githubusercontent.com/fs10102020/stitcher/v${pkgver}/packaging/linux/com.crossplatformstitch.Stitcher.svg")
 sha256sums=('ARCHIVE_SHA256_PLACEHOLDER'
             'DESKTOP_SHA256_PLACEHOLDER'
             'METAINFO_SHA256_PLACEHOLDER'

@@ -1,3 +1,4 @@
-# GitHub logins whose verified PGP signatures may sign release tags.
-# Committers add their own login here when they become release managers.
-frontstreet
+# Exact identities whose GitHub-verified PGP signatures may sign release tags.
+# The REST Git-tag API does not expose a signer login. Enroll a verified
+# signing email or a full issuer fingerprint, never an unverified display name.
+email:frontstreet@users.noreply.github.com

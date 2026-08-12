@@ -6,6 +6,33 @@ import org.junit.Test
 
 class VideoFrameSamplingTest {
     @Test
+    fun rejectsDuplicateOperationIdsWithoutReplacingTheActiveOperation() {
+        val registry = VideoFrameCancellationRegistry()
+
+        assertTrue(registry.begin("same"))
+        assertTrue(!registry.begin("same"))
+        assertTrue(registry.isActive("same"))
+        registry.end("same")
+        assertTrue(registry.begin("same"))
+        registry.end("same")
+    }
+
+    @Test
+    fun cancellationDoesNotCarryAcrossOperationIds() {
+        val registry = VideoFrameCancellationRegistry()
+
+        assertTrue(registry.begin("first"))
+        assertTrue(registry.cancel("first"))
+        assertTrue(registry.isCancelled("first"))
+        registry.end("first")
+
+        assertTrue(registry.begin("second"))
+        assertTrue(!registry.isCancelled("second"))
+        assertTrue(!registry.cancel("first"))
+        assertTrue(!registry.isCancelled("second"))
+    }
+
+    @Test
     fun adaptivelySamplesShortRecordingsAcrossTheWholeDuration() {
         assertEquals(
             listOf(0L, 499L, 999L),

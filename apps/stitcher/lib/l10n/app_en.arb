@@ -1,6 +1,7 @@
 {
   "@@locale": "en",
   "appTitle": "Stitcher",
+  "appLogoLabel": "Stitcher",
   "projects": "Projects",
   "recent": "Recent",
   "settings": "Settings",
@@ -10,6 +11,22 @@
   "refreshRecentScreenshots": "Refresh recent screenshots",
   "scanningRecentScreenshots": "Scanning recent screenshots",
   "noRecentScreenshots": "No recent screenshots found",
+  "discoverySkippedTitle": "{count} screenshot could not be read",
+  "@discoverySkippedTitle": {
+    "placeholders": {"count": {"type": "int"}},
+    "plural": {"other": "{count} screenshots could not be read"}
+  },
+  "discoverySkippedDetail": "\u201c{name}\u201d was skipped: {reason}",
+  "@discoverySkippedDetail": {
+    "placeholders": {"name": {"type": "String"}, "reason": {"type": "String"}}
+  },
+  "discoverySkippedSemantics": "{count} screenshots could not be read",
+  "@discoverySkippedSemantics": {
+    "placeholders": {"count": {"type": "int"}}
+  },
+  "discoverySkippedUnsupportedFormat": "unsupported image format",
+  "discoverySkippedTooLarge": "the image is too large",
+  "discoverySkippedUnreadable": "the image could not be decoded",
   "recentScreenshotCount": "{count, plural, =0{No recent screenshots} =1{1 recent screenshot} other{{count} recent screenshots}}",
   "@recentScreenshotCount": {
     "placeholders": {
@@ -51,6 +68,15 @@
       "opened": {"type": "String"}
     }
   },
+  "projectBrowserDeleteTitle": "Delete project?",
+  "projectBrowserDeleteMessage": "Delete \"{name}\" and all managed project files? This cannot be undone.",
+  "@projectBrowserDeleteMessage": {
+    "placeholders": {"name": {"type": "String"}}
+  },
+  "projectBrowserDeleteAction": "Delete",
+  "projectBrowserDeleteTooltip": "Delete project",
+  "projectBrowserDeleteFailedTitle": "Project deletion failed",
+  "projectBrowserDeleteFailedMessage": "The project could not be deleted.",
   "settingsSavedTitle": "Saved on this device",
   "settingsSessionOnlyTitle": "Settings are session-only",
   "settingsSavedMessage": "Drift stores app preferences, recent projects, and watched folders. Editable project data remains in project.json.",
@@ -96,6 +122,7 @@
   "settingsFolderSelectionFailed": "The selected folder could not be watched.",
   "settingsFolderListUpdateFailed": "The watched-folder list could not be updated.",
   "settingsSaveFailed": "A settings change could not be saved.",
+  "settingsOperationFailed": "The settings operation could not be completed.",
   "importChooseTitle": "Choose screenshots in document order",
   "importChooseDescription": "You can reorder the selection before asking the image engine to create a project.",
   "importUntitledProject": "Untitled stitch",
@@ -132,8 +159,28 @@
   "importCreationFailed": "Project creation failed",
   "importCreationNoFilesChanged": "The project could not be created. No source files were changed.",
   "importAnalysisFailed": "Project analysis did not complete.",
+  "importOperationFailed": "The import operation could not be completed.",
   "importDropHint": "Drop PNG or JPEG image files to import them.",
   "importDimensionsPending": "Dimensions read during analysis",
+  "importSelectingVideo": "Selecting a screen recording…",
+  "importExtractingVideoFrames": "Extracting recording frames…",
+  "importVideoCancelled": "Video frame extraction was cancelled.",
+  "importVideoFramesInsufficient": "The recording did not contain enough readable frames.",
+  "importVideoSelectionFailed": "Recording analysis did not complete.",
+  "importVideoSelectionResultMissing": "Recording analysis returned no selected frames.",
+  "importVideoSelectionInsufficient": "No stitchable scrolling sequence was found.",
+  "importVideoImportFailed": "The screen recording could not be imported.",
+  "importVideoRunsDetected": "Detected {count} scroll runs. Added the longest run ({frames} keyframes); direction changes remain separate so unrelated frames are not stitched.",
+  "@importVideoRunsDetected": {
+    "placeholders": {
+      "count": {"type": "int"},
+      "frames": {"type": "int"}
+    }
+  },
+  "importVideoKeyframesAdded": "Added {count} stitchable keyframes from the recording.",
+  "@importVideoKeyframesAdded": {
+    "placeholders": {"count": {"type": "int"}}
+  },
   "importAssetMeta": "{dimensions} · {size} MB",
   "@importAssetMeta": {
     "placeholders": {
@@ -147,6 +194,15 @@
   },
   "discoveryUnavailableTitle": "Discovery unavailable",
   "discoveryLoadFailed": "Recent screenshots could not be loaded.",
+  "discoveryPermissionRequired": "Photo access is required to discover recent screenshots.",
+  "discoveryPlatformActionFailed": "Recent screenshot discovery could not be completed.",
+  "discoveryEngineUnavailable": "The image engine is unavailable for screenshot grouping.",
+  "discoveryGroupingCancelled": "Screenshot grouping was cancelled.",
+  "discoveryGroupingIncomplete": "Recent screenshot grouping did not return a result.",
+  "discoveryEngineErrorWithDetail": "The image engine reported: {detail}",
+  "@discoveryEngineErrorWithDetail": {
+    "placeholders": {"detail": {"type": "String"}}
+  },
   "discoveryRetry": "Retry",
   "discoveryRefresh": "Refresh",
   "discoveryPullToRefresh": "Pull to refresh or use New project to choose images manually.",
@@ -160,6 +216,24 @@
     }
   },
   "homePlatformActionFailed": "The platform action could not be completed.",
+  "sharedImagesPartial": "Some shared images could not be imported ({rejected} rejected, {overflow} over the native limit).",
+  "@sharedImagesPartial": {
+    "placeholders": {
+      "rejected": {"type": "int"},
+      "overflow": {"type": "int"}
+    }
+  },
+  "sharedImagesRejectedOnly": "Some shared images could not be imported ({count} rejected).",
+  "@sharedImagesRejectedOnly": {
+    "placeholders": {"count": {"type": "int"}}
+  },
+  "sharedImagesOverflowOnly": "Some shared images could not be imported ({count} over the native limit).",
+  "@sharedImagesOverflowOnly": {
+    "placeholders": {"count": {"type": "int"}}
+  },
+  "sharedImagesReceiveFailed": "Shared images could not be imported.",
+  "sharedImagesEventFailed": "Shared-image notifications could not be read.",
+  "sharedImagesCouldNotImport": "Shared images could not be imported.",
   "commonCancel": "Cancel",
   "commonRetry": "Retry",
   "commonPercent": "{value}%",
@@ -169,6 +243,10 @@
   "commonPercentSemantics": "{value} percent",
   "@commonPercentSemantics": {
     "placeholders": {"value": {"type": "int"}}
+  },
+  "commonPixelsSemantics": "{value} pixels",
+  "@commonPixelsSemantics": {
+    "placeholders": {"value": {"type": "int", "format": "decimalPattern"}}
   },
   "commonPixelValue": "{value} px",
   "@commonPixelValue": {
@@ -265,7 +343,6 @@
   "composerEditCrop": "Edit crop",
   "composerEngineStatusTitle": "Engine status",
   "composerEngineReady": "Image engine ready.",
-  "composerEngineConnecting": "Connecting to the image engine…",
   "composerEngineUnavailable": "The image engine is unavailable.",
   "composerJoinAnalysisTitle": "Join analysis",
   "composerAcceptedJoins": "{count, plural, =0{0 accepted} =1{1 accepted} other{{count} accepted}}",
@@ -349,6 +426,18 @@
   "exportJpegQuality": "JPEG quality: {quality}%",
   "@exportJpegQuality": {
     "placeholders": {"quality": {"type": "int"}}
+  },
+  "exportJpegDimensionLimitTitle": "Too wide for JPEG",
+  "exportJpegDimensionLimitMessage": "JPEG supports at most 65,535 pixels per side, and this project is {width} × {height} px. Choose a different format or scale the export down.",
+  "@exportJpegDimensionLimitMessage": {
+    "placeholders": {"width": {"type": "int"}, "height": {"type": "int"}}
+  },
+  "exportJpegRecommendSlices": "Export as sliced PNGs",
+  "exportJpegRecommendPdf": "Export as PDF pages",
+  "exportJpegRecommendScale": "Scale to a smaller size",
+  "exportJpegScaledTo": "Export dimension set to {dimension} px so the JPEG limit is satisfied.",
+  "@exportJpegScaledTo": {
+    "placeholders": {"dimension": {"type": "int"}}
   },
   "exportPdfDescription": "Long results are exported as a multi-page PDF.",
   "exportSlicedPngDescription": "Long results will be split into viewer-friendly PNG slices.",
@@ -533,6 +622,12 @@
   "@annotationFillColorLabel": {
     "placeholders": {"color": {"type": "String"}}
   },
+  "annotationColorRed": "Red",
+  "annotationColorBlue": "Blue",
+  "annotationColorGreen": "Green",
+  "annotationColorOrange": "Orange",
+  "annotationColorBlack": "Black",
+  "annotationColorWhite": "White",
   "annotationPropertiesTitle": "Properties",
   "annotationPropertiesSelected": "Selected: {tool}",
   "@annotationPropertiesSelected": {
@@ -611,6 +706,23 @@
   },
   "discoveryUngroupedDescription": "These images were ambiguous or unrelated. They are excluded from every automatic project.",
   "discoveryReviewManually": "Review manually",
+  "discoveryAutomaticSuggestionTitle": "Automatic sequence suggested",
+  "discoveryAutomaticSuggestionMessage": "This sequence meets the confidence threshold. Create a project to keep the detected order, or review it first.",
+  "discoverySequenceSemantics": "Sequence {number}, {count} screenshots, {confidence} percent confidence",
+  "@discoverySequenceSemantics": {
+    "placeholders": {
+      "number": {"type": "int"},
+      "count": {"type": "int"},
+      "confidence": {"type": "int"}
+    }
+  },
+  "discoveryAssetDimensions": "{width} × {height} px",
+  "@discoveryAssetDimensions": {
+    "placeholders": {
+      "width": {"type": "int", "format": "decimalPattern"},
+      "height": {"type": "int", "format": "decimalPattern"}
+    }
+  },
   "projectBrowserIndexStatusFailedTitle": "Recent projects need attention",
   "projectBrowserIndexStatusFailedMessage": "The recent-project index could not be restored.",
   "projectBrowserIndexStatusRebuildingTitle": "Rebuilding recent projects",

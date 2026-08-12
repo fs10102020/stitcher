@@ -8,7 +8,6 @@ import 'package:stitcher_platform_api/stitcher_platform_api.dart';
 
 import 'application/app.dart';
 import 'application/providers.dart';
-import 'bridge/generated/frb_generated.dart';
 import 'bridge/stitch_engine_gateway.dart';
 
 Future<void> main(List<String> arguments) async {
@@ -117,7 +116,7 @@ Future<StitchEngineGateway> _initializeStitchEngine(
     );
   }
   try {
-    await RustLib.init();
+    await initializeRustBridge();
     return FrbStitchEngineGateway(projectStorage);
   } catch (error, stackTrace) {
     debugPrint('Rust image engine initialization failed: $error\n$stackTrace');

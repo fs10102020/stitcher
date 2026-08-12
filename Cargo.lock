@@ -1456,18 +1456,16 @@ name = "stitch_core"
 version = "0.1.0"
 dependencies = [
  "chrono",
- "flate2",
  "image",
- "png 0.18.1",
  "proptest",
  "rayon",
  "rustfft",
  "serde",
  "serde_json",
  "sha2",
+ "stitch_formats",
  "tempfile",
  "thiserror",
- "tintbox",
  "tracing",
  "uuid",
 ]
@@ -1476,10 +1474,14 @@ dependencies = [
 name = "stitch_formats"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "flate2",
  "image",
- "stitch_core",
+ "png 0.18.1",
+ "sha2",
  "tempfile",
+ "thiserror",
+ "tintbox",
 ]
 
 [[package]]

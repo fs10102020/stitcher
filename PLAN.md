@@ -1,6 +1,56 @@
+# Cross-Platform Stitch Product and Architecture Plan
+
+## 0. Status and Binding Decisions
+
+This document contains both the target architecture and the delivery status of
+the current worktree. Words such as "required" describe the target contract;
+they do not mean that every platform journey or release artifact has already
+been demonstrated.
+
+Current evidence is deliberately narrower:
+
+| Area | Current status and evidence |
+| --- | --- |
+| Rust engine and CLI | Implemented across the workspace; deterministic fixture contracts are exercised by `stitch-cli benchmark fixtures/`. |
+| Ownership and bounded rendering hardening | Rust-owned annotation assets, staged project creation, strict placement/resource validation, shared render-budget reservations, separable blur, and scaled-PDF page slicing have focused Rust evidence plus passing Flutter analysis, app/package tests, and Linux real-engine journeys. |
+| Linux application | Real-engine three-source editing/reopen journey plus independent PNG, JPEG, PDF, and sliced-PNG artifact journeys in `apps/stitcher/integration_test/`. |
+| Android application | Two host-driven API 34 journeys prove real permission denial, MediaStore discovery/import, managed Rust project creation/analysis, durable MediaStore export, reopen, and `ACTION_SEND`/`ACTION_SEND_MULTIPLE`; `android_smoke_test.dart` remains an independent initialization diagnostic. |
+| Windows application | Adapter, debug build, package/signature smoke coverage, and a scheduled real-engine journey exist; hosted journey evidence is still pending. |
+| Shared widgets and adapters | Package tests exist for Android, desktop, platform API, and `stitcher_widgets`; CI runs them from `apps/stitcher/` so the app lockfile is authoritative. |
+| Recording import | Android uses the system decoder. Linux and Windows require user-installed `ffmpeg` and `ffprobe`; neither is bundled. No recording or HDR fixture is checked in. |
+| Distribution | Version, recipe, release-asset, signer, and workflow contracts are statically validated. A signed release tag is not present in the current history; store publication is not claimed. |
+
+### No-Migration Policy
+
+`project.json` is the portable document and accepts exactly the current
+`PROJECT_SCHEMA_VERSION`. A schema change bumps that version, requires all
+persisted fields, rejects old, future, unknown, and malformed documents without
+mutating them, and adds rejection tests. Migrations are not part of this
+project. `project.json.recovery` is the previous valid save, not a migration
+source.
+
+The Drift database is a disposable recent-project/settings/watched-folder/
+export-preset index. An incompatible index may be quarantined and rebuilt; it
+must never become an alternate project format or route Rust outside managed
+storage. New document fields therefore require a schema decision and fixture
+evidence, not a compatibility fallback.
+
+### Recording Backend Requirement
+
+Recording import is complete on a platform only when its media backend is
+available and the adapter can produce a bounded, ordered set of normalized
+frames with quota, cancellation, and cleanup behavior. Android uses the
+platform media decoder. Desktop builds discover `ffmpeg` and `ffprobe` beside
+the application, on `PATH`, or through `STITCHER_FFMPEG` and
+`STITCHER_FFPROBE`; the app hides the control when they are unavailable. The
+desktop binaries are an installation prerequisite, not a bundled dependency.
+
+Live screen capture is a separate deferred feature and must not be implied by
+recording import.
+
 The refined plan should center on a strict boundary: **Flutter owns the product experience; Rust owns every operation involving full-resolution image data; small platform adapters handle galleries, folders and sharing.**  
 That gives Android, Windows and Linux the same stitcher and editor instead of three implementations that gradually drift apart.  
-## 1. Product parity contract  
+## 1. Product parity contract (target)
 “Cross-platform” should mean the core workflow is equally capable everywhere:  
 
 | Capability | Android | Windows | Linux |
@@ -16,6 +66,11 @@ That gives Android, Windows and Linux the same stitcher and editor instead of th
 | Existing screen-recording import | Required | Required | Required |
 | Live screen capture | Later | Later | Later |
 | Native share integration | Native intent | OS-dependent | OS-dependent |
+
+The table is a target parity contract, not a claim that the current evidence
+already covers every cell. Recording import counts as available only when the
+platform backend requirement above is met. Live capture, iOS, and other
+features explicitly marked later remain outside the current release contract.
   
 Automatic discovery will differ internally:  
 * Android queries MediaStore.  
@@ -94,9 +149,8 @@ stitcher/
 │
 └── .github/workflows/
     ├── checks.yml
-    ├── android.yml
-    ├── linux.yml
-    └── windows.yml
+    ├── benchmark.yml
+    └── release.yml
 
 ```
 The CLI is a first-class application, not a disposable debugging script:  
@@ -155,6 +209,12 @@ Copying large sources consumes storage, so the settings should allow either:
 * managed project copies, safest and default;  
 * referenced desktop files, lower storage use but vulnerable to moving/deletion.  
 ## 5. Project document and persistence  
+The project document has a no-migration policy. Loaders accept only the exact
+current schema version and reject incompatible or malformed documents without
+writing a replacement. Recovery restores the previous valid document; it does
+not translate an old schema. The application index is disposable and may be
+rebuilt independently.
+
 Use two layers:  
 **Portable project document**  
 project.json is the authoritative editable document:  
@@ -189,7 +249,7 @@ Representative operations:
 createProject(sourcePaths, metadata) → ProjectSummary
 analyzeProject(projectId, options) → analysis progress stream
 requestPreview(projectId, maxSize) → preview path
-requestSeamPreview(projectId, seamId, viewport) → preview path
+requestSelectedSeamPreview(projectId, seamId) → bounded seam preview
 updateSeam(projectId, seamId, adjustment) → SeamResult
 updateAnnotations(projectId, annotations) → revision
 exportProject(projectId, destination, options) → progress stream
@@ -396,7 +456,7 @@ The renderer should:
 * apply seams, masks and annotations per stripe;  
 * stream output to a temporary file;  
 * atomically move it to the destination after successful completion.  
-PNG should be the default because screenshot text benefits from lossless encoding. JPEG and WebP are optional. HEIF should wait because support and encoding differ significantly across Android, Windows and Linux.  
+PNG should be the default because screenshot text benefits from lossless encoding. JPEG is the lossy option in the current release contract. WebP and HEIF remain deferred because codec and encoder support differs across Android, Windows, and Linux.
 For outputs exceeding practical image-viewer limits, recommend:  
 * image slices;  
 * multipage PDF;  
@@ -489,7 +549,6 @@ canWatchFolders
 canReceiveSharedImages
 canShareFiles
 canOpenContainingFolder
-canOpenContainingFolder
 canDeleteOriginalAssets
 
 ```
@@ -539,151 +598,121 @@ For Flatpak:
 * explain when a watched folder needs explicit access.  
 For your CachyOS development build, run unsandboxed first. Add Flatpak restrictions after the workflow is stable.  
 ## 19. Screen-recording strategy  
-For parity, implement **video import before live capture**.  
-The Rust video pipeline should:  
-* decode frames through a portable media layer;  
-* estimate scrolling motion;  
-* remove duplicates;  
-* select keyframes with healthy overlap;  
-* detect direction changes and pauses;  
-* feed selected frames into the ordinary screenshot engine.  
-Possible media backend:  
-* FFmpeg as a desktop and Android native dependency;  
-* or platform decoders behind adapters with normalized frames.  
-FFmpeg is powerful but adds licensing and packaging considerations, so treat video support as a separate milestone.  
+Video import is the current recording target; live capture remains deferred.
+The backend requirement is explicit rather than interchangeable packaging
+speculation:
+
+* Android uses the system media decoder and stages bounded normalized frames.
+* Linux and Windows require user-installed `ffmpeg` and `ffprobe`, discovered
+  beside the application, on `PATH`, or through `STITCHER_FFMPEG` and
+  `STITCHER_FFPROBE`.
+* FFmpeg is not bundled by this repository or its release packages.
+* A platform must report the capability only when the backend is available and
+  its adapter enforces frame-count and byte quotas, cooperative cancellation,
+  ordered timestamps, and failure cleanup.
+
+The shared workflow after staging should:
+
+* estimate scrolling motion;
+* remove duplicates;
+* select keyframes with healthy overlap;
+* detect direction changes and pauses; and
+* feed selected frames into the ordinary screenshot engine.
+
+The current evidence does not include a recording or HDR fixture. That gap is
+tracked explicitly instead of being represented by a non-runnable placeholder.
+
 Later live capture adapters:  
 * Android: MediaProjection;  
 * Windows: Windows Graphics Capture;  
 * Linux: PipeWire through the ScreenCast portal.  
 Each produces a normal video or frame stream consumed by the shared Rust pipeline.  
-## 20. Testing strategy  
-**Rust tests**  
-* unit tests for every image primitive;  
-* property tests for coordinate transformations;  
-* golden joins;  
-* malformed-image tests;  
-* cancellation tests;  
-* low-memory tests;  
-* deterministic fixture results;  
-* benchmarks on representative device classes.  
-**Fixture categories**  
-* light and dark interfaces;  
-* X floating post button;  
-* PiP indicator tab;  
-* translucent and refractive controls;  
-* AssistiveTouch;  
-* fixed headers and footers;  
-* custom chat backgrounds;  
-* repeated table rows;  
-* paragraphs separated by blank space;  
-* status-bar time changes;  
-* scrollbars;  
-* partial overlap;  
-* screenshots taken out of order;  
-* mixed resolutions;  
-* Android, iOS, Windows and Linux screenshots.  
-**Flutter tests**  
-* phone, tablet and desktop golden tests;  
-* touch and mouse seam editing;  
-* keyboard navigation;  
-* progress and cancellation;  
-* project recovery;  
-* accessibility semantics;  
-* responsive layout breakpoints.  
+## 20. Testing strategy
+**Rust and CLI evidence**
+* unit, property, malformed-document, cancellation, and rendering tests live with the Rust crates;
+* `fixtures/test_manifests.py` checks the checked-in fixture contract without building the engine;
+* `stitch-cli benchmark fixtures/ --json` is the deterministic grouping, alignment, seam, and output gate;
+* timing baselines are advisory only because the current CLI has no repeated-sample statistical comparison.
+
+**Current fixture evidence**
+The checked-in set covers light and dark interfaces, fixed and floating UI,
+translucent controls, repeated content, custom backgrounds, partial overlap,
+status-bar changes, scrollbars, out-of-order sources, mixed resolutions, and a
+deterministic 5,000-row export source used to validate PNG/JPEG/PDF/sliced
+artifact boundaries. There are no recording, HDR video, iOS, or real-platform
+image fixtures yet.
+
+**Flutter and package evidence**
+* app tests cover responsive layouts, golden captures, project recovery, import/export state, seam editing, and accessibility semantics;
+* `packages/stitcher_widgets/test/stitcher_widgets_test.dart` covers breakpoint, width constraint, and live-region behavior;
+* adapter tests cover Android, desktop, platform API, folder, dialog, storage, clipboard, and video contracts.
+
+**Integration evidence**
+* Linux runs `app_journey_test.dart` through three-source editing/reopen and `export_formats_journey_test.dart` as four independent real-engine PNG, JPEG, PDF, and sliced-PNG artifact journeys;
+* Android runs two API 34 host-driven journeys: deterministic denial of the real system photo-access prompt with actionable UI evidence, then MediaStore seeding, contract-v2 negotiation, real managed project analysis, durable MediaStore export, reopen, and genuine `ACTION_SEND`/`ACTION_SEND_MULTIPLE` intake with duplicate suppression and post-analysis acknowledgement. The native evidence seam is read-only and disabled for non-debuggable packages;
+* Windows CI now schedules the same real-engine journey on a Windows runner;
+  local evidence is unavailable on Linux and the first hosted run remains a
+  release-readiness checkpoint.
+
 **CI**  
-Linux runner:  
-* Rust formatting, linting and tests;  
-* fixture suite;  
-* Flutter analysis and tests;  
-* Linux build;  
-* Android APK/AAB build.  
-Windows runner:  
-* Rust tests;  
-* Flutter tests where supported;  
-* Windows release build;  
-* installer/package generation.  
-Release builds should only occur from signed tags.  
-## 21. Delivery sequence  
-**Milestone 1: Linux-first engine laboratory**  
-* repository and CI;  
-* portable project format;  
-* Rust CLI;  
-* decode, resize and simple vertical matching;  
-* fixture viewer;  
-* baseline OpenCV research scripts.  
-**Milestone 2: Manual desktop stitcher**  
-* Flutter Linux shell;  
-* file picker and drag-and-drop;  
-* plain vertical/horizontal composition;  
-* automatic two-image alignment;  
-* seam editor;  
-* PNG export.  
-This proves the Flutter–Rust boundary before Android complexity arrives.  
-**Milestone 3: Robust multi-image engine**  
-* graph-based ordering;  
-* multiscale matching;  
-* confidence gating;  
-* global position optimization;  
-* floating-overlay classification;  
-* tiled rendering;  
-* crash-safe projects.  
-**Milestone 4: Android parity**  
-* MediaStore import;  
-* recent screenshot discovery;  
-* share-intent input;  
-* save and share;  
-* mobile editor layout;  
-* physical-device memory profiling.  
-**Milestone 5: Windows parity**  
-* Windows build pipeline;  
-* watched folders;  
-* file associations;  
-* desktop integration;  
-* performance comparison against Linux.  
-**Milestone 6: Product tools**  
-* annotations;  
-* blur/pixelation/redaction;  
-* borders and watermarks;  
-* PDF;  
-* sliced exports;  
-* presets;  
-* source cleanup.  
-**Milestone 7: Recording import**  
-* video decoding;  
-* keyframe extraction;  
-* forward and reverse scrolls;  
-* duplicate removal;  
-* HDR/SDR normalization where supported.  
-**Milestone 8: Distribution hardening**  
-* Flatpak, AppImage and AUR;  
-* Windows installer/MSIX;  
-* Play Store and F-Droid;  
-* accessibility;  
-* localization;  
-* privacy documentation;  
-* recovery and migration testing.  
-## 22. Initial release scope  
-The first public release should include:  
-* Android, Windows and Linux;  
-* manual import;  
-* automatic recent-screenshot discovery;  
-* smart vertical stitching;  
-* manual seam correction;  
-* plain vertical and horizontal layouts;  
-* floating-control-resistant matching;  
-* reorder/crop;  
-* PNG and JPEG;  
-* PDF and sliced export if stable;  
-* drag-and-drop on desktop;  
-* Android share-intent input;  
-* editable saved projects;  
-* completely offline processing;  
-* no account, ads, telemetry or watermark.  
-* live capture;  
-* web-page capture;  
-* device mockup library;  
-* OCR-driven content tools;  
-* cloud synchronization;  
-* plugin marketplace;  
-* generative removal/inpainting.  
-The primary engineering principle is that every future platform should only need to answer three questions: **how assets enter the project, how exports leave it, and which native conveniences are available.** Everything between those points remains the same Flutter product and Rust engine.  
+Pull requests run bounded Rust gates, static package/release validation,
+fixture correctness, Flutter analysis/tests, all local adapter and widget
+package tests, Linux build/integration, Android host/lint and debug package
+checks, Android API 34 permission/product journeys, and Windows build/package/
+integration smoke. Release artifact builds and publication are separate from
+pull-request validation and
+require the release workflow's dry-run or signed-tag path.
+
+## 21. Delivery Sequence and Status
+
+| Milestone | Status in the current worktree |
+| --- | --- |
+| 1. Linux-first engine laboratory | Substantially complete for the current product: workspace, CLI, decoding, matching, portable projects, fixtures, and CI exist. A separate OpenCV research harness and fixture viewer are not current deliverables. |
+| 2. Manual desktop stitcher | Implemented in the Linux application and covered by the real-engine journey; further release evidence remains separate from feature implementation. |
+| 3. Robust multi-image engine | Implemented in the Rust engine with ordering, multiscale matching, confidence gating, floating-overlay handling, tiled rendering, and recovery tests. Performance claims still require controlled evidence. |
+| 4. Android parity | Adapters cover MediaStore discovery/import, share input, save/share, mobile UI, and system-decoded recording import. API 34 emulator journeys now prove denial UX and the full MediaStore/project/export/reopen/share-intent workflow; physical-device memory profiling remains open. |
+| 5. Windows parity | Adapters, watched folders, file associations, desktop integration, build, package smoke, and a scheduled real-engine journey exist. Hosted journey evidence and a statistically sound Linux comparison remain open. |
+| 6. Product tools | Annotations, redaction/blur/pixelation, borders/watermarks, PDF, sliced export, presets, and source cleanup are implemented in code and tests; release acceptance still depends on the bounded gates. |
+| 7. Recording import | Adapter paths exist. Android requires no external media binary; Linux and Windows require user-installed `ffmpeg` and `ffprobe`. Recording/HDR fixture evidence and a full recording journey are still open. |
+| 8. Distribution hardening | Recipe/version/signature validators, release assets, dry-run workflow, privacy documentation, and package smoke checks exist. No signed release tag or store publication is claimed; migration testing is replaced by schema rejection and recovery testing under the no-migration policy. |
+
+## 22. Current Release Contract
+
+The first public release target is Android, Windows, and Linux with manual
+import, recent-screenshot discovery where the platform capability exists,
+smart vertical and plain composition, manual seam correction, crop/reorder,
+annotations and redaction, PNG/JPEG export, PDF and sliced export when their
+release gates pass, desktop drag-and-drop, Android share-intent input, editable
+saved projects, and offline processing without an account, ads, telemetry, or
+watermark.
+
+Recording import is part of the target only on platforms whose backend
+requirement is satisfied. It is not a claim that FFmpeg is bundled. A release
+candidate is not complete merely because a feature exists in source; the
+corresponding test, fixture, adapter, packaging, and privacy evidence must
+also pass.
+
+## 23. Deferred Features and Explicit Gaps
+
+The following are deferred and must not be presented as current capability:
+
+* live capture through MediaProjection, Windows Graphics Capture, or PipeWire;
+* web-page capture;
+* device mockup library;
+* OCR-driven content tools;
+* cloud synchronization;
+* plugin marketplace;
+* generative removal or inpainting;
+* iOS Photos integration;
+* an optional OpenCV research harness; and
+* a statistical or one-sided CLI benchmark comparison mode.
+
+Named evidence still needed before making stronger claims includes hosted
+Windows end-to-end results, recording and HDR fixtures, and physical-device
+memory measurements. These are tracked as evidence gaps rather than empty
+fixture or test placeholders.
+
+The primary engineering principle is that every future platform should only
+need to answer three questions: **how assets enter the project, how exports
+leave it, and which native conveniences are available.** Everything between
+those points remains the same Flutter product and Rust engine.

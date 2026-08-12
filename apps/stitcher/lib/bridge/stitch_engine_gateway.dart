@@ -6,13 +6,23 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
     show Uint64List;
 import 'package:stitcher_domain/stitcher_domain.dart';
+import 'package:stitcher_platform_api/platform_storage_helpers.dart'
+    show normalizeManagedProjectPath;
 import 'package:stitcher_platform_api/stitcher_platform_api.dart';
 
 import 'generated/api.dart' as api;
+import 'generated/frb_generated.dart' show RustLib;
 import 'generated/operation.dart' as operation;
 import 'generated/watch.dart' as watch;
 
-/// Path-only adapter around the generated flutter_rust_bridge API.
+/// Initializes the generated Rust runtime without exposing generated bindings
+/// to application bootstrap or feature code.
+Future<void> initializeRustBridge() async {
+  if (!RustLib.instance.initialized) {
+    await RustLib.init();
+  }
+}
+
 class FrbStitchEngineGateway implements StitchEngineGateway {
   static const _pollInterval = Duration(milliseconds: 100);
 
@@ -387,6 +397,53 @@ class FrbStitchEngineGateway implements StitchEngineGateway {
   }
 
   @override
+  Future<void> deleteProject(String projectId) async {
+    try {
+      final paths = await _resolveManagedProjectPaths(projectId);
+      await api.deleteProject(
+        projectDir: paths.projectDirectory,
+        managedProjectsRoot: paths.managedProjectsRoot,
+      );
+    } on operation.BridgeError catch (error) {
+      throw _engineFailure(error);
+    }
+  }
+
+  @override
+  Future<String> importAnnotationAsset(
+    String projectId,
+    String sourcePath,
+  ) async {
+    try {
+      final paths = await _resolveManagedProjectPaths(projectId);
+      return await api.importAnnotationAsset(
+        projectDir: paths.projectDirectory,
+        managedProjectsRoot: paths.managedProjectsRoot,
+        sourcePath: sourcePath,
+      );
+    } on operation.BridgeError catch (error) {
+      throw _engineFailure(error);
+    }
+  }
+
+  @override
+  Future<void> deleteAnnotationAsset(
+    String projectId,
+    String relativePath,
+  ) async {
+    try {
+      final paths = await _resolveManagedProjectPaths(projectId);
+      await api.deleteAnnotationAsset(
+        projectDir: paths.projectDirectory,
+        managedProjectsRoot: paths.managedProjectsRoot,
+        relativePath: relativePath,
+      );
+    } on operation.BridgeError catch (error) {
+      throw _engineFailure(error);
+    }
+  }
+
+  @override
   Future<String> requestPreviewPath(
     String projectId, {
     int maxDimension = 4096,
@@ -404,11 +461,35 @@ class FrbStitchEngineGateway implements StitchEngineGateway {
       final projectDirectory = await _resolveProjectPath(projectId);
       final preview = await api.requestPreview(
         projectDir: projectDirectory,
-        maxDimension: maxDimension.clamp(1, 4096),
+        maxDimension: maxDimension.clamp(1, 4096).toInt(),
         includeAnnotations: includeAnnotations,
-        memoryBudgetMb: memoryBudgetMiB == null ? null : BigInt.from(memoryBudgetMiB),
+        memoryBudgetMb: memoryBudgetMiB == null
+            ? null
+            : BigInt.from(memoryBudgetMiB),
       );
       return preview.path;
+    } on operation.BridgeError catch (error) {
+      throw _engineFailure(error);
+    }
+  }
+
+  @override
+  Future<String> requestDiscoveryThumbnail(
+    String sourcePath, {
+    int maxDimension = discoveryThumbnailMaxDimension,
+  }) async {
+    if (maxDimension <= 0) {
+      throw const StitchEngineException(
+        code: 'discovery_thumbnail_invalid_dimension',
+        message: 'Thumbnail dimensions must be greater than zero.',
+        recoverable: true,
+      );
+    }
+    try {
+      return await api.requestDiscoveryThumbnail(
+        sourcePath: sourcePath,
+        maxDimension: maxDimension,
+      );
     } on operation.BridgeError catch (error) {
       throw _engineFailure(error);
     }
@@ -826,6 +907,56 @@ class FrbStitchEngineGateway implements StitchEngineGateway {
   Future<String> resolveProjectPathForTesting(String projectId) =>
       _resolveProjectPath(projectId);
 
+  @visibleForTesting
+  Future<String> resolveManagedProjectPathForTesting(String projectId) =>
+      _resolveManagedProjectPaths(
+        projectId,
+      ).then((paths) => paths.projectDirectory);
+
+  Future<({String projectDirectory, String managedProjectsRoot})>
+  _resolveManagedProjectPaths(String projectId) async {
+    final projectDirectory = await _resolveProjectPath(projectId);
+    final List<ManagedProjectDirectory> managedDirectories;
+    try {
+      managedDirectories = await _projectStorage
+          .listManagedProjectDirectories();
+    } on PlatformServiceException catch (error) {
+      throw StitchEngineException(
+        code: error.code,
+        message: error.message,
+        recoverable: true,
+      );
+    }
+    ManagedProjectDirectory? managed;
+    for (final directory in managedDirectories) {
+      if (directory.projectId == projectId) {
+        managed = directory;
+        break;
+      }
+    }
+    if (managed == null) {
+      throw const StitchEngineException(
+        code: 'project_not_found',
+        message: 'Managed project directory was not found.',
+        recoverable: true,
+      );
+    }
+    if (normalizeManagedProjectPath(projectDirectory) !=
+        normalizeManagedProjectPath(managed.path)) {
+      throw const StitchEngineException(
+        code: 'project_path_escape',
+        message: 'The project path is outside authoritative managed storage.',
+        recoverable: true,
+      );
+    }
+    return (
+      projectDirectory: projectDirectory,
+      managedProjectsRoot: Directory(
+        normalizeManagedProjectPath(managed.path),
+      ).parent.path,
+    );
+  }
+
   Future<String?> _firstGeneratedThumbnail(String projectPath) async {
     final directory = Directory('$projectPath/thumbnails');
     try {
@@ -926,7 +1057,7 @@ OperationStatus _mapProgress(operation.BridgeProgressEvent event) {
       operation.BridgeOperationState.failed => OperationPhase.failed,
       operation.BridgeOperationState.cancelled => OperationPhase.cancelled,
     },
-    progress: event.progress.clamp(0, 1),
+    progress: event.progress.clamp(0, 1).toDouble(),
     message: event.message,
     failureCode: event.error?.code,
   );

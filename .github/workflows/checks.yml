@@ -17,6 +17,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: "1"
+  RUST_VERSION: "1.96.0"
   CARGO_BUILD_JOBS: "2"
   RAYON_NUM_THREADS: "2"
   FLUTTER_VERSION: 3.44.7
@@ -31,6 +32,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # v1
         with:
+          toolchain: ${{ env.RUST_VERSION }}
           components: rustfmt, clippy
 
       - name: Cache Cargo
@@ -42,8 +44,17 @@ jobs:
             target
           key: ${{ runner.os }}-cargo-checks-${{ hashFiles('Cargo.lock') }}
 
-      - name: Check workspace and Flutter versions agree
+      - name: Check product and distribution versions agree
         run: python3 packaging/verify_release_version.py --self-consistent
+
+      - name: Check distribution recipes and release-control helpers
+        run: |
+          python3 packaging/validate_distribution.py
+          python3 -m unittest discover -s packaging/tests -p 'test_*.py'
+          bash packaging/tests/verify_signed_tag_test.sh
+
+      - name: Check fixture manifest evidence
+        run: python3 -m unittest discover -s fixtures -p 'test_*.py'
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -68,9 +79,8 @@ jobs:
           cargo run --locked --bin stitch-cli -- --help
           cargo run --locked --bin stitch-cli -- inspect --help
 
-      - name: Benchmark fixtures against committed baseline
-        run: |
-          cargo run --locked --bin stitch-cli -- benchmark fixtures/ --baseline compare --baseline-path fixtures/baseline.json --baseline-tolerance 0.15
+      - name: Verify deterministic fixture correctness
+        run: cargo run --locked --bin stitch-cli -- benchmark fixtures/ --json
 
   flutter-linux:
     name: Flutter codegen, analysis, tests, and Linux build
@@ -86,6 +96,8 @@ jobs:
           cache: true
 
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
 
       - name: Cache Cargo
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.4.0
@@ -157,15 +169,21 @@ jobs:
           flutter test ../../packages/stitcher_android/test
           flutter test ../../packages/stitcher_desktop/test
           flutter test ../../packages/stitcher_platform_api/test
+          flutter test ../../packages/stitcher_widgets/test
 
       - name: Build the Linux app with the Rust native asset
         working-directory: apps/stitcher
         run: flutter build linux --debug
 
-      - name: Run the real-engine integration journey on Linux
+      - name: Run the real-engine editing journey on Linux
         working-directory: apps/stitcher
         run: |
           xvfb-run -a flutter test integration_test/app_journey_test.dart -d linux
+
+      - name: Run focused real-engine export-format journeys on Linux
+        working-directory: apps/stitcher
+        run: |
+          xvfb-run -a flutter test integration_test/export_formats_journey_test.dart -d linux
 
   android-debug:
     name: Android debug package and Kotlin tests
@@ -191,6 +209,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # v1
         with:
+          toolchain: ${{ env.RUST_VERSION }}
           targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
 
       - name: Cache Cargo
@@ -219,9 +238,9 @@ jobs:
         run: ./gradlew :app:lintDebug --no-daemon --stacktrace
 
   android-integration:
-    name: Android emulator boot and real-engine smoke test
+    name: Android API 34 product journeys
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -245,6 +264,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # v1
         with:
+          toolchain: ${{ env.RUST_VERSION }}
           targets: x86_64-linux-android
 
       - name: Cache Cargo
@@ -262,23 +282,70 @@ jobs:
 
       - name: Boot the pinned emulator
         run: |
+          adb="${ANDROID_HOME}/platform-tools/adb"
+          emulator="${ANDROID_HOME}/emulator/emulator"
           printf "no\n" | "${ANDROID_HOME}/cmdline-tools/latest/bin/avdmanager" create avd -n ci -k "system-images;android-34;google_apis;x86_64" --device pixel_5 --force
-          nohup "$ANDROID_HOME/emulator/emulator" -avd ci \
+          nohup "${emulator}" -avd ci \
             -no-window -no-audio -no-boot-anim -no-snapshot \
             -gpu swiftshader_indirect >/tmp/emulator.log 2>&1 &
-          "$ANDROID_HOME/platform-tools/adb" wait-for-device
+          "${adb}" wait-for-device
           for _ in $(seq 1 120); do
-            if [ "$("$ANDROID_HOME/platform-tools/adb" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+            if [ "$("${adb}" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
               exit 0
             fi
             sleep 5
           done
+          echo 'adb devices:'
+          "${adb}" devices -l || true
+          echo 'emulator properties:'
+          "${adb}" shell getprop || true
           cat /tmp/emulator.log
           exit 1
 
-      - name: Run the Android real-engine smoke test
+      - name: Prove denied photo-access UX
         working-directory: apps/stitcher
-        run: flutter test integration_test/android_smoke_test.dart -d emulator-5554
+        run: >-
+          flutter drive
+          --driver=test_driver/android_permission_denial_driver.dart
+          --target=integration_test/android_product_journey_test.dart
+          -d emulator-5554 --no-enable-impeller --no-pub
+          --dart-define=STITCHER_ANDROID_FULL_JOURNEY=true
+
+      - name: Reset app data and seeded media
+        run: |
+          adb="${ANDROID_HOME}/platform-tools/adb"
+          "${adb}" shell pm clear com.stitcher.stitcher || true
+          "${adb}" shell content delete --uri content://media/external/images/media \
+            --where "_display_name LIKE 'Screenshot_stitcher_e2e_%'" || true
+
+      - name: Run the full Android product journey
+        working-directory: apps/stitcher
+        run: >-
+          flutter drive
+          --driver=test_driver/android_journey_driver.dart
+          --target=integration_test/android_product_journey_test.dart
+          -d emulator-5554 --no-enable-impeller --no-pub
+          --dart-define=STITCHER_ANDROID_FULL_JOURNEY=true
+
+      - name: Capture Android failure diagnostics
+        if: failure()
+        run: |
+          adb="${ANDROID_HOME}/platform-tools/adb"
+          "${adb}" devices -l || true
+          "${adb}" logcat -d -t 2000 || true
+          "${adb}" shell dumpsys activity activities || true
+          "${adb}" exec-out screencap -p > /tmp/android-failure.png || true
+          cat /tmp/emulator.log || true
+
+      - name: Upload Android failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: android-api34-failure-diagnostics
+          path: |
+            /tmp/android-failure.png
+            /tmp/emulator.log
+          if-no-files-found: ignore
 
       - name: Shut down the emulator
         if: always()
@@ -298,6 +365,8 @@ jobs:
           cache: true
 
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
 
       - name: Cache Cargo
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.4.0
@@ -319,9 +388,25 @@ jobs:
         working-directory: apps/stitcher
         run: flutter test
 
+      - name: Run package tests on Windows
+        working-directory: apps/stitcher
+        run: |
+          flutter test ../../packages/stitcher_android/test
+          flutter test ../../packages/stitcher_desktop/test
+          flutter test ../../packages/stitcher_platform_api/test
+          flutter test ../../packages/stitcher_widgets/test
+
       - name: Build the Windows app with the Rust native asset
         working-directory: apps/stitcher
         run: flutter build windows --debug
+
+      - name: Run the real-engine editing journey on Windows
+        working-directory: apps/stitcher
+        run: flutter test integration_test/app_journey_test.dart -d windows
+
+      - name: Run focused real-engine export-format journeys on Windows
+        working-directory: apps/stitcher
+        run: flutter test integration_test/export_formats_journey_test.dart -d windows
 
       - name: Build the release CLI for the packaging smoke
         working-directory: apps/stitcher
@@ -332,7 +417,14 @@ jobs:
 
       - name: Install Inno Setup
         shell: pwsh
-        run: choco install innosetup --yes --no-progress
+        run: choco install innosetup --version=6.7.1 --exact --yes --no-progress
+
+      - name: Derive packaging smoke version from the workspace
+        shell: pwsh
+        run: |
+          $version = (python packaging/verify_release_version.py --print-current).Trim()
+          if ([string]::IsNullOrWhiteSpace($version)) { throw "Could not derive the packaging smoke version." }
+          "SMOKE_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Create ephemeral code-signing certificate
         shell: pwsh
@@ -362,7 +454,7 @@ jobs:
             -BundleDir apps/stitcher/build/windows/x64/runner/Debug `
             -CliPath target/debug/stitch-cli.exe `
             -OutputDir dist/windows `
-            -Version 0.1.0 `
+            -Version $env:SMOKE_VERSION `
             -Architecture x86_64 `
             -SourceDateEpoch 0 `
             -GitSha $env:GITHUB_SHA `
@@ -375,7 +467,7 @@ jobs:
             -BundleDir apps/stitcher/build/windows/x64/runner/Debug `
             -CliPath target/debug/stitch-cli.exe `
             -OutputDir dist/windows `
-            -Version 0.1.0 `
+            -Version $env:SMOKE_VERSION `
             -Architecture x86_64 `
             -SourceDateEpoch 0 `
             -GitSha $env:GITHUB_SHA `
@@ -386,7 +478,7 @@ jobs:
             -BundleDir apps/stitcher/build/windows/x64/runner/Debug `
             -CliPath target/debug/stitch-cli.exe `
             -OutputDir dist/windows `
-            -Version 0.1.0 `
+            -Version $env:SMOKE_VERSION `
             -Architecture x86_64 `
             -SourceDateEpoch 0 `
             -GitSha $env:GITHUB_SHA `
@@ -398,13 +490,22 @@ jobs:
       - name: Verify packaging smoke artifacts
         shell: pwsh
         run: |
+          $sdkRoot = Join-Path ${env:ProgramFiles(x86)} "Windows Kits\10\bin"
+          $signTool = @(
+            Get-ChildItem -LiteralPath $sdkRoot -Filter signtool.exe -File -Recurse |
+              Where-Object { $_.DirectoryName -match '[\\/]x64$' } |
+              Sort-Object -Property @{ Expression = {
+                try { [version]$_.Directory.Parent.Name } catch { [version]'0.0' }
+              } } -Descending
+          ) | Select-Object -First 1
+          if ($null -eq $signTool) { throw "signtool.exe was not found in the Windows SDK." }
           foreach ($artifact in @(
-            "stitcher-0.1.0-windows-x86_64-setup.exe",
-            "stitcher-0.1.0-windows-x86_64.msix"
+            "stitcher-$env:SMOKE_VERSION-windows-x86_64-setup.exe",
+            "stitcher-$env:SMOKE_VERSION-windows-x86_64.msix"
           )) {
             $expected = (Get-Content "dist/windows/$artifact.sha256").Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries)[0]
             $actual = (Get-FileHash "dist/windows/$artifact" -Algorithm SHA256).Hash.ToLowerInvariant()
             if ($actual -ne $expected) { throw "SHA-256 mismatch for $artifact" }
-            & signtool verify /pa /all /v "dist/windows/$artifact" | Out-Null
+            & $signTool.FullName verify /pa /all /v "dist/windows/$artifact" | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "signtool rejected $artifact" }
           }

@@ -1,7 +1,9 @@
 use std::collections::{HashMap, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -75,12 +77,53 @@ struct OperationControl {
     result_json: Arc<Mutex<Option<String>>>,
     finished: bool,
     forget_requested: bool,
+    finished_at: Option<Instant>,
 }
 
 static OPERATIONS: OnceLock<Mutex<HashMap<Uuid, OperationControl>>> = OnceLock::new();
 
+type WorkerJob = Box<dyn FnOnce() + Send + 'static>;
+
+const WORKER_COUNT: usize = 2;
+const WORKER_QUEUE_CAPACITY: usize = 8;
+const FINISHED_OPERATION_TTL: Duration = Duration::from_secs(5 * 60);
+const MAX_FINISHED_OPERATIONS: usize = 128;
+
+static WORKERS: OnceLock<Result<SyncSender<WorkerJob>, String>> = OnceLock::new();
+
 fn operations() -> &'static Mutex<HashMap<Uuid, OperationControl>> {
     OPERATIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn worker_sender() -> Result<&'static SyncSender<WorkerJob>, BridgeError> {
+    let result = WORKERS.get_or_init(|| {
+        let (sender, receiver) = sync_channel::<WorkerJob>(WORKER_QUEUE_CAPACITY);
+        let receiver = Arc::new(Mutex::new(receiver));
+        for index in 0..WORKER_COUNT {
+            let receiver = Arc::clone(&receiver);
+            std::thread::Builder::new()
+                .name(format!("stitch-worker-{index}"))
+                .spawn(move || worker_loop(receiver))
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(sender)
+    });
+    result
+        .as_ref()
+        .map_err(|error| BridgeError::new("operationWorkerStartFailed", error.clone()))
+}
+
+fn worker_loop(receiver: Arc<Mutex<Receiver<WorkerJob>>>) {
+    loop {
+        let job = match receiver.lock() {
+            Ok(receiver) => receiver.recv(),
+            Err(_) => return,
+        };
+        match job {
+            Ok(job) => job(),
+            Err(_) => return,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -149,6 +192,7 @@ pub(crate) fn spawn_operation(
     work: impl FnOnce(OperationReporter) -> Result<(), BridgeError> + Send + 'static,
 ) -> Result<OperationHandle, BridgeError> {
     let operation_name = name.to_owned();
+    let sender = worker_sender()?;
     let id = Uuid::new_v4();
     let cancelled = Arc::new(AtomicBool::new(false));
     let events = Arc::new(Mutex::new(VecDeque::new()));
@@ -166,68 +210,76 @@ pub(crate) fn spawn_operation(
         None,
     );
 
-    operations()
+    let mut registry = operations()
         .lock()
-        .map_err(|_| BridgeError::new("operationRegistryPoisoned", "operation registry failed"))?
-        .insert(
-            id,
-            OperationControl {
-                cancelled,
-                events,
-                result_json,
-                finished: false,
-                forget_requested: false,
-            },
-        );
+        .map_err(|_| BridgeError::new("operationRegistryPoisoned", "operation registry failed"))?;
+    prune_finished_operations(&mut registry);
+    registry.insert(
+        id,
+        OperationControl {
+            cancelled,
+            events,
+            result_json,
+            finished: false,
+            forget_requested: false,
+            finished_at: None,
+        },
+    );
 
     let thread_reporter = reporter.clone();
-    std::thread::Builder::new()
-        .name(format!("stitch-{operation_name}-{id}"))
-        .spawn(move || {
-            thread_reporter.emit(
-                BridgeOperationState::InProgress,
-                0.0,
-                format!("{operation_name} started"),
+    let job: WorkerJob = Box::new(move || {
+        thread_reporter.emit(
+            BridgeOperationState::InProgress,
+            0.0,
+            format!("{operation_name} started"),
+            None,
+        );
+        let outcome = catch_unwind(AssertUnwindSafe(|| work(thread_reporter.clone())));
+        match outcome {
+            Ok(Ok(())) => thread_reporter.emit(
+                BridgeOperationState::Completed,
+                1.0,
+                format!("{operation_name} completed"),
                 None,
-            );
-            let outcome = catch_unwind(AssertUnwindSafe(|| work(thread_reporter.clone())));
-            match outcome {
-                Ok(Ok(())) => thread_reporter.emit(
-                    BridgeOperationState::Completed,
-                    1.0,
-                    format!("{operation_name} completed"),
-                    None,
-                ),
-                Ok(Err(error)) if error.code == "operationCancelled" => thread_reporter.emit(
-                    BridgeOperationState::Cancelled,
-                    1.0,
-                    error.message.clone(),
-                    Some(error),
-                ),
-                Ok(Err(error)) => thread_reporter.emit(
-                    BridgeOperationState::Failed,
-                    1.0,
-                    format!("{operation_name} failed"),
-                    Some(error),
-                ),
-                Err(_) => thread_reporter.emit(
-                    BridgeOperationState::Failed,
-                    1.0,
-                    format!("{operation_name} failed"),
-                    Some(BridgeError::new(
-                        "enginePanic",
-                        "the image engine stopped unexpectedly",
-                    )),
-                ),
+            ),
+            Ok(Err(error)) if error.code == "operationCancelled" => thread_reporter.emit(
+                BridgeOperationState::Cancelled,
+                1.0,
+                error.message.clone(),
+                Some(error),
+            ),
+            Ok(Err(error)) => thread_reporter.emit(
+                BridgeOperationState::Failed,
+                1.0,
+                format!("{operation_name} failed"),
+                Some(error),
+            ),
+            Err(_) => thread_reporter.emit(
+                BridgeOperationState::Failed,
+                1.0,
+                format!("{operation_name} failed"),
+                Some(BridgeError::new(
+                    "enginePanic",
+                    "the image engine stopped unexpectedly",
+                )),
+            ),
+        }
+        finish_operation(id);
+    });
+    if let Err(error) = sender.try_send(job) {
+        if let Ok(mut registry) = operations().lock() {
+            registry.remove(&id);
+        }
+        return Err(match error {
+            TrySendError::Full(_) => BridgeError::recoverable(
+                "operationQueueFull",
+                "the image engine is busy; try again shortly",
+            ),
+            TrySendError::Disconnected(_) => {
+                BridgeError::new("operationWorkerUnavailable", "operation workers stopped")
             }
-            finish_operation(id);
-        })
-        .map_err(|error| {
-            if let Ok(mut registry) = operations().lock() {
-                registry.remove(&id);
-            }
-            BridgeError::new("operationSpawnFailed", error.to_string())
-        })?;
+        });
+    }
 
     Ok(OperationHandle {
         operation_id: id.to_string(),
@@ -236,9 +288,10 @@ pub(crate) fn spawn_operation(
 
 pub fn poll_operation(operation_id: String) -> Result<Vec<BridgeProgressEvent>, BridgeError> {
     let id = parse_operation_id(&operation_id)?;
-    let registry = operations()
+    let mut registry = operations()
         .lock()
         .map_err(|_| BridgeError::new("operationRegistryPoisoned", "operation registry failed"))?;
+    prune_finished_operations(&mut registry);
     let control = registry
         .get(&id)
         .ok_or_else(|| BridgeError::recoverable("operationNotFound", "operation not found"))?;
@@ -251,9 +304,10 @@ pub fn poll_operation(operation_id: String) -> Result<Vec<BridgeProgressEvent>, 
 
 pub fn cancel_operation(operation_id: String) -> Result<(), BridgeError> {
     let id = parse_operation_id(&operation_id)?;
-    let registry = operations()
+    let mut registry = operations()
         .lock()
         .map_err(|_| BridgeError::new("operationRegistryPoisoned", "operation registry failed"))?;
+    prune_finished_operations(&mut registry);
     let control = registry
         .get(&id)
         .ok_or_else(|| BridgeError::recoverable("operationNotFound", "operation not found"))?;
@@ -266,9 +320,10 @@ pub fn cancel_operation(operation_id: String) -> Result<(), BridgeError> {
 /// called.
 pub fn take_operation_result(operation_id: String) -> Result<Option<String>, BridgeError> {
     let id = parse_operation_id(&operation_id)?;
-    let registry = operations()
+    let mut registry = operations()
         .lock()
         .map_err(|_| BridgeError::new("operationRegistryPoisoned", "operation registry failed"))?;
+    prune_finished_operations(&mut registry);
     let control = registry
         .get(&id)
         .ok_or_else(|| BridgeError::recoverable("operationNotFound", "operation not found"))?;
@@ -285,6 +340,7 @@ pub fn forget_operation(operation_id: String) -> Result<(), BridgeError> {
     let mut registry = operations()
         .lock()
         .map_err(|_| BridgeError::new("operationRegistryPoisoned", "operation registry failed"))?;
+    prune_finished_operations(&mut registry);
     let control = registry
         .get_mut(&id)
         .ok_or_else(|| BridgeError::recoverable("operationNotFound", "operation not found"))?;
@@ -302,9 +358,36 @@ fn finish_operation(id: Uuid) {
     };
     let should_remove = registry.get_mut(&id).is_some_and(|control| {
         control.finished = true;
+        control.finished_at = Some(Instant::now());
         control.forget_requested
     });
     if should_remove {
+        registry.remove(&id);
+    }
+}
+
+fn prune_finished_operations(registry: &mut HashMap<Uuid, OperationControl>) {
+    prune_finished_operations_at(registry, Instant::now());
+}
+
+fn prune_finished_operations_at(registry: &mut HashMap<Uuid, OperationControl>, now: Instant) {
+    registry.retain(|_, control| {
+        !control.finished
+            || control.finished_at.is_none_or(|finished_at| {
+                now.saturating_duration_since(finished_at) < FINISHED_OPERATION_TTL
+            })
+    });
+
+    let mut finished: Vec<(Uuid, Instant)> = registry
+        .iter()
+        .filter_map(|(id, control)| control.finished_at.map(|at| (*id, at)))
+        .collect();
+    if finished.len() <= MAX_FINISHED_OPERATIONS {
+        return;
+    }
+    finished.sort_by_key(|(_, finished_at)| *finished_at);
+    let remove_count = finished.len() - MAX_FINISHED_OPERATIONS;
+    for (id, _) in finished.into_iter().take(remove_count) {
         registry.remove(&id);
     }
 }
@@ -442,5 +525,40 @@ mod tests {
                 Err(error) => panic!("unexpected poll error: {error}"),
             }
         }
+    }
+
+    #[test]
+    fn terminal_operation_reaper_expires_and_bounds_retention() {
+        let now = Instant::now();
+        let expired_id = Uuid::new_v4();
+        let active_id = Uuid::new_v4();
+        let control = |finished: bool, finished_at: Option<Instant>| OperationControl {
+            cancelled: Arc::new(AtomicBool::new(false)),
+            events: Arc::new(Mutex::new(VecDeque::new())),
+            result_json: Arc::new(Mutex::new(None)),
+            finished,
+            forget_requested: false,
+            finished_at,
+        };
+        let mut registry = HashMap::new();
+        registry.insert(
+            expired_id,
+            control(
+                true,
+                Some(now - FINISHED_OPERATION_TTL - Duration::from_secs(1)),
+            ),
+        );
+        registry.insert(active_id, control(false, None));
+        for _ in 0..=MAX_FINISHED_OPERATIONS {
+            registry.insert(Uuid::new_v4(), control(true, Some(now)));
+        }
+
+        prune_finished_operations_at(&mut registry, now);
+
+        assert!(!registry.contains_key(&expired_id));
+        assert!(registry.contains_key(&active_id));
+        assert!(
+            registry.values().filter(|control| control.finished).count() <= MAX_FINISHED_OPERATIONS
+        );
     }
 }

@@ -5,8 +5,9 @@ from __future__ import annotations
 
 import re
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
-
+from typing import NoReturn
 
 VERSION_PATTERN = re.compile(
     r"(?:0|[1-9][0-9]*)\."
@@ -25,7 +26,7 @@ FLUTTER_VERSION_PATTERN = re.compile(
 MAX_ANDROID_VERSION_CODE = 2_100_000_000
 
 
-def fail(message: str) -> "NoReturn":
+def fail(message: str) -> NoReturn:
     raise SystemExit(message)
 
 
@@ -38,7 +39,10 @@ def workspace_version(cargo_toml: str) -> str:
     match = re.search(r'(?m)^version\s*=\s*"([^"]+)"\s*$', section.group(1))
     if match is None:
         fail("Cargo.toml [workspace.package] has no version")
-    return match.group(1)
+    version = match.group(1)
+    if VERSION_PATTERN.fullmatch(version) is None:
+        fail(f"Cargo.toml workspace version is not semantic version syntax: {version!r}")
+    return version
 
 
 def flutter_version(pubspec: str) -> tuple[str, int]:
@@ -60,6 +64,87 @@ def flutter_version(pubspec: str) -> tuple[str, int]:
     return parsed.group("name"), version_code
 
 
+def plain_pubspec_version(pubspec: str, path: Path) -> str:
+    match = re.search(r"(?m)^version:\s*([^\s#]+)\s*(?:#.*)?$", pubspec)
+    if match is None:
+        fail(f"{path} has no version")
+    version = match.group(1)
+    if VERSION_PATTERN.fullmatch(version) is None or "+" in version:
+        fail(f"{path} version must be a plain semantic version")
+    return version
+
+
+def product_package_versions(root: Path) -> dict[str, str]:
+    versions: dict[str, str] = {}
+    packages = root / "packages"
+    for pubspec in sorted(packages.glob("*/pubspec.yaml")):
+        versions[str(pubspec.relative_to(root))] = plain_pubspec_version(
+            pubspec.read_text(encoding="utf-8"), pubspec
+        )
+    return versions
+
+
+def distribution_versions(root: Path) -> dict[str, str]:
+    """Read the checked-in versions that describe the current distribution."""
+
+    versions: dict[str, str] = {}
+    fdroid = root / "packaging" / "fdroid" / "com.stitcher.stitcher.yml"
+    fdroid_text = fdroid.read_text(encoding="utf-8")
+    current = re.search(r"(?m)^CurrentVersion:\s*([^\s#]+)\s*$", fdroid_text)
+    build_versions = re.findall(
+        r"(?m)^  - versionName:\s*([^\s#]+)\s*$", fdroid_text
+    )
+    if current is None or not build_versions:
+        fail(f"{fdroid} must declare CurrentVersion and at least one build")
+    versions[f"{fdroid.relative_to(root)} CurrentVersion"] = current.group(1)
+    versions[f"{fdroid.relative_to(root)} latest build"] = build_versions[-1]
+
+    metainfo = root / "packaging" / "linux" / "com.crossplatformstitch.Stitcher.metainfo.xml"
+    try:
+        metainfo_root = ET.parse(metainfo).getroot()
+    except ET.ParseError as exc:
+        fail(f"{metainfo} is invalid XML: {exc}")
+    releases = metainfo_root.find("releases")
+    release_nodes = [] if releases is None else releases.findall("release")
+    if not release_nodes or not release_nodes[-1].get("version"):
+        fail(f"{metainfo} must declare a latest release version")
+    versions[f"{metainfo.relative_to(root)} latest release"] = release_nodes[-1].get(
+        "version", ""
+    )
+
+    pkgbuild = root / "packaging" / "linux" / "aur" / "PKGBUILD"
+    pkgver = re.search(r"(?m)^pkgver=([^\s#]+)\s*$", pkgbuild.read_text(encoding="utf-8"))
+    if pkgver is None:
+        fail(f"{pkgbuild} has no pkgver")
+    versions[str(pkgbuild.relative_to(root))] = pkgver.group(1)
+    return versions
+
+
+def consistency_mismatches(
+    rust: str,
+    flutter_name: str,
+    package_versions: dict[str, str],
+    checked_in_distribution_versions: dict[str, str],
+) -> list[str]:
+    expected_plain = rust.split("+", maxsplit=1)[0]
+    mismatches = [
+        f"Flutter versionName={flutter_name}"
+        if flutter_name != expected_plain
+        else ""
+    ]
+    mismatches.extend(
+        f"{path}={version}"
+        for path, version in package_versions.items()
+        if version != expected_plain
+    )
+    mismatches.extend(
+        f"{path}={version}"
+        for path, version in checked_in_distribution_versions.items()
+        if version != expected_plain
+    )
+    return [mismatch for mismatch in mismatches if mismatch]
+
+
 def main() -> None:
     root = Path(__file__).resolve().parent.parent
     rust = workspace_version((root / "Cargo.toml").read_text(encoding="utf-8"))
@@ -67,17 +152,36 @@ def main() -> None:
         (root / "apps/stitcher/pubspec.yaml").read_text(encoding="utf-8")
     )
 
-    # --self-consistent runs on every commit so drift between the Rust
-    # workspace and Flutter package is caught before a release tag exists.
+    package_versions = product_package_versions(root)
     if len(sys.argv) == 2 and sys.argv[1] == "--self-consistent":
+        mismatches = consistency_mismatches(
+            rust,
+            flutter_name,
+            package_versions,
+            distribution_versions(root),
+        )
+        if mismatches:
+            fail(
+                "Checked-in product and distribution versions disagree with "
+                f"Rust workspace={rust}: "
+                + ", ".join(mismatches)
+            )
         print(
-            f"Versions are internally consistent: Rust={rust} "
-            f"Flutter={flutter_name} (versionCode {flutter_code})."
+            f"Versions are internally consistent: version={rust} "
+            f"Flutter={flutter_name} (versionCode {flutter_code}), "
+            f"packages={len(package_versions)}."
         )
         return
 
+    if len(sys.argv) == 2 and sys.argv[1] == "--print-current":
+        print(rust)
+        return
+
     if len(sys.argv) != 2:
-        fail("usage: verify_release_version.py VERSION | --self-consistent")
+        fail(
+            "usage: verify_release_version.py VERSION | "
+            "--self-consistent | --print-current"
+        )
 
     requested = sys.argv[1]
     if VERSION_PATTERN.fullmatch(requested) is None:
@@ -95,6 +199,11 @@ def main() -> None:
             else ""
         ),
     ]
+    mismatches.extend(
+        f"{path}={version}"
+        for path, version in package_versions.items()
+        if version != requested_flutter_name
+    )
     mismatches = [item for item in mismatches if item]
     if mismatches:
         fail(

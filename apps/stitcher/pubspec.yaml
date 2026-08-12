@@ -16,6 +16,7 @@ dependencies:
   drift: ^2.34.2
   flutter_rust_bridge: 2.12.0
   intl: 0.20.2
+  path: ^1.9.1
   stitch_bridge:
     path: rust_builder
   stitcher_android:
@@ -34,10 +35,11 @@ dev_dependencies:
   drift_dev: ^2.34.2
   flutter_test:
     sdk: flutter
+  flutter_driver:
+    sdk: flutter
   flutter_lints: ^5.0.0
   integration_test:
     sdk: flutter
-  path: ^1.9.1
 
 flutter:
   generate: true

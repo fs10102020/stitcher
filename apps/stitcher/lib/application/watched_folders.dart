@@ -11,6 +11,7 @@ class WatchedFoldersState {
   final bool changingFolders;
   final int revision;
   final String? errorMessage;
+  final String? errorCode;
 
   const WatchedFoldersState({
     this.watchedFolders = const [],
@@ -18,6 +19,7 @@ class WatchedFoldersState {
     this.changingFolders = false,
     this.revision = 0,
     this.errorMessage,
+    this.errorCode,
   });
 
   WatchedFoldersState copyWith({
@@ -26,6 +28,7 @@ class WatchedFoldersState {
     bool? changingFolders,
     int? revision,
     String? errorMessage,
+    String? errorCode,
     bool clearError = false,
   }) {
     return WatchedFoldersState(
@@ -34,6 +37,7 @@ class WatchedFoldersState {
       changingFolders: changingFolders ?? this.changingFolders,
       revision: revision ?? this.revision,
       errorMessage: clearError ? null : errorMessage ?? this.errorMessage,
+      errorCode: clearError ? null : errorCode ?? this.errorCode,
     );
   }
 }
@@ -77,17 +81,23 @@ class WatchedFoldersController extends StateNotifier<WatchedFoldersState> {
       state = state.copyWith(
         loaded: true,
         errorMessage: 'Saved watched folders could not be restored.',
+        errorCode: 'watched_folders_restore_failed',
       );
       return;
     }
 
     String? restoreError;
+    String? restoreErrorCode;
     try {
       await _services.folderWatchService?.startWatching(folders);
-    } catch (_) {
+    } on PlatformServiceException catch (error) {
       // Discovery can still scan the durable folders even if live watching is
       // temporarily unavailable, so retain the restored list in state.
       restoreError = 'Saved watched folders could not be restored.';
+      restoreErrorCode = error.code;
+    } catch (_) {
+      restoreError = 'Saved watched folders could not be restored.';
+      restoreErrorCode = 'watched_folders_restore_failed';
     }
     if (!mounted) return;
     state = state.copyWith(
@@ -95,6 +105,7 @@ class WatchedFoldersController extends StateNotifier<WatchedFoldersState> {
       loaded: true,
       revision: state.revision + 1,
       errorMessage: restoreError,
+      errorCode: restoreErrorCode,
       clearError: restoreError == null,
     );
   }
@@ -158,6 +169,9 @@ class WatchedFoldersController extends StateNotifier<WatchedFoldersState> {
             ? 'The watched-folder list could not be updated.'
             : 'The watched-folder list could not be saved and the watcher '
                   'could not be restored.',
+        errorCode: rollbackError == null
+            ? 'watched_folder_save_failed'
+            : 'watched_folder_rollback_failed',
       );
       return;
     }
@@ -184,9 +198,19 @@ class WatchedFoldersController extends StateNotifier<WatchedFoldersState> {
       try {
         await operation();
       } on PlatformServiceException catch (error) {
-        if (mounted) state = state.copyWith(errorMessage: error.message);
+        if (mounted) {
+          state = state.copyWith(
+            errorMessage: error.message,
+            errorCode: error.code,
+          );
+        }
       } catch (_) {
-        if (mounted) state = state.copyWith(errorMessage: fallbackError);
+        if (mounted) {
+          state = state.copyWith(
+            errorMessage: fallbackError,
+            errorCode: 'watched_folder_operation_failed',
+          );
+        }
       } finally {
         _pendingMutations -= 1;
         if (mounted) {
@@ -210,6 +234,9 @@ class WatchedFoldersController extends StateNotifier<WatchedFoldersState> {
       errorMessage: error is PlatformServiceException
           ? error.message
           : 'A watched folder became unavailable.',
+      errorCode: error is PlatformServiceException
+          ? error.code
+          : 'folder_watch_failed',
     );
   }
 

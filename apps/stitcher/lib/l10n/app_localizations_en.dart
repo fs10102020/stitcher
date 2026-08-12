@@ -12,6 +12,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get appTitle => 'Stitcher';
 
   @override
+  String get appLogoLabel => 'Stitcher';
+
+  @override
   String get projects => 'Projects';
 
   @override
@@ -37,6 +40,30 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get noRecentScreenshots => 'No recent screenshots found';
+
+  @override
+  String discoverySkippedTitle(int count) {
+    return '$count screenshot could not be read';
+  }
+
+  @override
+  String discoverySkippedDetail(String name, String reason) {
+    return '“$name” was skipped: $reason';
+  }
+
+  @override
+  String discoverySkippedSemantics(int count) {
+    return '$count screenshots could not be read';
+  }
+
+  @override
+  String get discoverySkippedUnsupportedFormat => 'unsupported image format';
+
+  @override
+  String get discoverySkippedTooLarge => 'the image is too large';
+
+  @override
+  String get discoverySkippedUnreadable => 'the image could not be decoded';
 
   @override
   String recentScreenshotCount(int count) {
@@ -138,6 +165,27 @@ class AppLocalizationsEn extends AppLocalizations {
     );
     return '$_temp0 · $opened';
   }
+
+  @override
+  String get projectBrowserDeleteTitle => 'Delete project?';
+
+  @override
+  String projectBrowserDeleteMessage(String name) {
+    return 'Delete \"$name\" and all managed project files? This cannot be undone.';
+  }
+
+  @override
+  String get projectBrowserDeleteAction => 'Delete';
+
+  @override
+  String get projectBrowserDeleteTooltip => 'Delete project';
+
+  @override
+  String get projectBrowserDeleteFailedTitle => 'Project deletion failed';
+
+  @override
+  String get projectBrowserDeleteFailedMessage =>
+      'The project could not be deleted.';
 
   @override
   String get settingsSavedTitle => 'Saved on this device';
@@ -260,6 +308,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsSaveFailed => 'A settings change could not be saved.';
 
   @override
+  String get settingsOperationFailed =>
+      'The settings operation could not be completed.';
+
+  @override
   String get importChooseTitle => 'Choose screenshots in document order';
 
   @override
@@ -374,10 +426,53 @@ class AppLocalizationsEn extends AppLocalizations {
   String get importAnalysisFailed => 'Project analysis did not complete.';
 
   @override
+  String get importOperationFailed =>
+      'The import operation could not be completed.';
+
+  @override
   String get importDropHint => 'Drop PNG or JPEG image files to import them.';
 
   @override
   String get importDimensionsPending => 'Dimensions read during analysis';
+
+  @override
+  String get importSelectingVideo => 'Selecting a screen recording…';
+
+  @override
+  String get importExtractingVideoFrames => 'Extracting recording frames…';
+
+  @override
+  String get importVideoCancelled => 'Video frame extraction was cancelled.';
+
+  @override
+  String get importVideoFramesInsufficient =>
+      'The recording did not contain enough readable frames.';
+
+  @override
+  String get importVideoSelectionFailed =>
+      'Recording analysis did not complete.';
+
+  @override
+  String get importVideoSelectionResultMissing =>
+      'Recording analysis returned no selected frames.';
+
+  @override
+  String get importVideoSelectionInsufficient =>
+      'No stitchable scrolling sequence was found.';
+
+  @override
+  String get importVideoImportFailed =>
+      'The screen recording could not be imported.';
+
+  @override
+  String importVideoRunsDetected(int count, int frames) {
+    return 'Detected $count scroll runs. Added the longest run ($frames keyframes); direction changes remain separate so unrelated frames are not stitched.';
+  }
+
+  @override
+  String importVideoKeyframesAdded(int count) {
+    return 'Added $count stitchable keyframes from the recording.';
+  }
 
   @override
   String importAssetMeta(String dimensions, String size) {
@@ -394,6 +489,30 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get discoveryLoadFailed => 'Recent screenshots could not be loaded.';
+
+  @override
+  String get discoveryPermissionRequired =>
+      'Photo access is required to discover recent screenshots.';
+
+  @override
+  String get discoveryPlatformActionFailed =>
+      'Recent screenshot discovery could not be completed.';
+
+  @override
+  String get discoveryEngineUnavailable =>
+      'The image engine is unavailable for screenshot grouping.';
+
+  @override
+  String get discoveryGroupingCancelled => 'Screenshot grouping was cancelled.';
+
+  @override
+  String get discoveryGroupingIncomplete =>
+      'Recent screenshot grouping did not return a result.';
+
+  @override
+  String discoveryEngineErrorWithDetail(String detail) {
+    return 'The image engine reported: $detail';
+  }
 
   @override
   String get discoveryRetry => 'Retry';
@@ -421,6 +540,33 @@ class AppLocalizationsEn extends AppLocalizations {
       'The platform action could not be completed.';
 
   @override
+  String sharedImagesPartial(int rejected, int overflow) {
+    return 'Some shared images could not be imported ($rejected rejected, $overflow over the native limit).';
+  }
+
+  @override
+  String sharedImagesRejectedOnly(int count) {
+    return 'Some shared images could not be imported ($count rejected).';
+  }
+
+  @override
+  String sharedImagesOverflowOnly(int count) {
+    return 'Some shared images could not be imported ($count over the native limit).';
+  }
+
+  @override
+  String get sharedImagesReceiveFailed =>
+      'Shared images could not be imported.';
+
+  @override
+  String get sharedImagesEventFailed =>
+      'Shared-image notifications could not be read.';
+
+  @override
+  String get sharedImagesCouldNotImport =>
+      'Shared images could not be imported.';
+
+  @override
   String get commonCancel => 'Cancel';
 
   @override
@@ -434,6 +580,15 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String commonPercentSemantics(int value) {
     return '$value percent';
+  }
+
+  @override
+  String commonPixelsSemantics(int value) {
+    final intl.NumberFormat valueNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String valueString = valueNumberFormat.format(value);
+
+    return '$valueString pixels';
   }
 
   @override
@@ -688,9 +843,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get composerEngineReady => 'Image engine ready.';
 
   @override
-  String get composerEngineConnecting => 'Connecting to the image engine…';
-
-  @override
   String get composerEngineUnavailable => 'The image engine is unavailable.';
 
   @override
@@ -914,6 +1066,28 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String exportJpegQuality(int quality) {
     return 'JPEG quality: $quality%';
+  }
+
+  @override
+  String get exportJpegDimensionLimitTitle => 'Too wide for JPEG';
+
+  @override
+  String exportJpegDimensionLimitMessage(int width, int height) {
+    return 'JPEG supports at most 65,535 pixels per side, and this project is $width × $height px. Choose a different format or scale the export down.';
+  }
+
+  @override
+  String get exportJpegRecommendSlices => 'Export as sliced PNGs';
+
+  @override
+  String get exportJpegRecommendPdf => 'Export as PDF pages';
+
+  @override
+  String get exportJpegRecommendScale => 'Scale to a smaller size';
+
+  @override
+  String exportJpegScaledTo(int dimension) {
+    return 'Export dimension set to $dimension px so the JPEG limit is satisfied.';
   }
 
   @override
@@ -1355,6 +1529,24 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get annotationColorRed => 'Red';
+
+  @override
+  String get annotationColorBlue => 'Blue';
+
+  @override
+  String get annotationColorGreen => 'Green';
+
+  @override
+  String get annotationColorOrange => 'Orange';
+
+  @override
+  String get annotationColorBlack => 'Black';
+
+  @override
+  String get annotationColorWhite => 'White';
+
+  @override
   String get annotationPropertiesTitle => 'Properties';
 
   @override
@@ -1496,6 +1688,31 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get discoveryReviewManually => 'Review manually';
+
+  @override
+  String get discoveryAutomaticSuggestionTitle =>
+      'Automatic sequence suggested';
+
+  @override
+  String get discoveryAutomaticSuggestionMessage =>
+      'This sequence meets the confidence threshold. Create a project to keep the detected order, or review it first.';
+
+  @override
+  String discoverySequenceSemantics(int number, int count, int confidence) {
+    return 'Sequence $number, $count screenshots, $confidence percent confidence';
+  }
+
+  @override
+  String discoveryAssetDimensions(int width, int height) {
+    final intl.NumberFormat widthNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String widthString = widthNumberFormat.format(width);
+    final intl.NumberFormat heightNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String heightString = heightNumberFormat.format(height);
+
+    return '$widthString × $heightString px';
+  }
 
   @override
   String get projectBrowserIndexStatusFailedTitle =>

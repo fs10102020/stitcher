@@ -387,13 +387,17 @@ pub struct AnnotationStyle {
 
 impl PartialEq for AnnotationStyle {
     fn eq(&self, other: &Self) -> bool {
+        // Exact canonicalized equality: the loader validates every float as
+        // finite and in range, and serde_json round-trips f64 exactly, so
+        // approximate epsilon comparison is both unnecessary and unsound for
+        // Eq (NaN would break reflexivity).
         self.color == other.color
-            && (self.stroke_width - other.stroke_width).abs() < f64::EPSILON
+            && self.stroke_width == other.stroke_width
             && self.fill_color == other.fill_color
             && self.font_size == other.font_size
-            && (self.opacity - other.opacity).abs() < f64::EPSILON
-            && (self.blur_radius - other.blur_radius).abs() < f64::EPSILON
-            && (self.pixelate_block_size - other.pixelate_block_size).abs() < f64::EPSILON
+            && self.opacity == other.opacity
+            && self.blur_radius == other.blur_radius
+            && self.pixelate_block_size == other.pixelate_block_size
     }
 }
 
@@ -414,12 +418,13 @@ impl Default for AnnotationGeometry {
 
 impl PartialEq for AnnotationGeometry {
     fn eq(&self, other: &Self) -> bool {
-        (self.x - other.x).abs() < f64::EPSILON
-            && (self.y - other.y).abs() < f64::EPSILON
-            && (self.width - other.width).abs() < f64::EPSILON
-            && (self.height - other.height).abs() < f64::EPSILON
+        // Exact canonicalized equality; see AnnotationStyle::eq.
+        self.x == other.x
+            && self.y == other.y
+            && self.width == other.width
+            && self.height == other.height
             && self.points == other.points
-            && (self.rotation - other.rotation).abs() < f64::EPSILON
+            && self.rotation == other.rotation
     }
 }
 

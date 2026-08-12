@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/intl.dart';
 import 'package:stitcher/l10n/app_localizations.dart';
 import 'package:stitcher_domain/stitcher_domain.dart';
 import 'package:stitcher_widgets/stitcher_widgets.dart';
@@ -223,7 +224,9 @@ class _ProjectCard extends ConsumerStatefulWidget {
 
 class _ProjectCardState extends ConsumerState<_ProjectCard> {
   bool _opening = false;
+  bool _deleting = false;
   bool _recovered = false;
+  String? _errorTitle;
   String? _errorMessage;
 
   Future<void> _openProject() async {
@@ -231,6 +234,7 @@ class _ProjectCardState extends ConsumerState<_ProjectCard> {
     final strings = AppLocalizations.of(context);
     setState(() {
       _opening = true;
+      _errorTitle = null;
       _errorMessage = null;
       _recovered = false;
     });
@@ -244,6 +248,7 @@ class _ProjectCardState extends ConsumerState<_ProjectCard> {
         if (!mounted) return;
         setState(() {
           _opening = false;
+          _errorTitle = strings.projectBrowserProjectRecoveryFailedTitle;
           _errorMessage = _projectLoadErrorMessage(strings, loadError);
         });
         return;
@@ -255,6 +260,7 @@ class _ProjectCardState extends ConsumerState<_ProjectCard> {
         if (!mounted) return;
         setState(() {
           _opening = false;
+          _errorTitle = strings.projectBrowserProjectRecoveryFailedTitle;
           _errorMessage = _projectErrorMessage(
             strings,
             recoverError,
@@ -264,9 +270,21 @@ class _ProjectCardState extends ConsumerState<_ProjectCard> {
         return;
       }
     }
-    final opened = await ref
-        .read(projectListProvider.notifier)
-        .markOpened(widget.project);
+    if (!mounted) return;
+    late final ProjectSummary opened;
+    try {
+      opened = await ref
+          .read(projectListProvider.notifier)
+          .markOpened(widget.project);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _opening = false;
+        _errorTitle = strings.projectBrowserProjectRecoveryFailedTitle;
+        _errorMessage = _projectLoadErrorMessage(strings, error);
+      });
+      return;
+    }
     if (!mounted) return;
     setState(() {
       _opening = false;
@@ -284,15 +302,63 @@ class _ProjectCardState extends ConsumerState<_ProjectCard> {
     );
   }
 
+  Future<void> _deleteProject() async {
+    if (_opening || _deleting) return;
+    final strings = AppLocalizations.of(context);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(strings.projectBrowserDeleteTitle),
+        content: Text(
+          strings.projectBrowserDeleteMessage(widget.project.displayName),
+        ),
+        actions: [
+          TextButton(
+            key: const Key('project-browser-delete-cancel'),
+            onPressed: () => Navigator.of(context).pop(false),
+            child: Text(MaterialLocalizations.of(context).cancelButtonLabel),
+          ),
+          FilledButton(
+            key: const Key('project-browser-delete-confirm'),
+            onPressed: () => Navigator.of(context).pop(true),
+            child: Text(strings.projectBrowserDeleteAction),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() {
+      _deleting = true;
+      _errorTitle = null;
+      _errorMessage = null;
+      _recovered = false;
+    });
+    try {
+      final engine = ref.read(stitchEngineProvider);
+      await engine.deleteProject(widget.project.id);
+      if (!mounted) return;
+      await ref.read(projectListProvider.notifier).remove(widget.project.id);
+      if (!mounted) return;
+      if (ref.read(currentProjectProvider)?.id == widget.project.id) {
+        ref.read(currentProjectProvider.notifier).state = null;
+      }
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _errorTitle = strings.projectBrowserDeleteFailedTitle;
+        _errorMessage = _projectActionErrorMessage(strings, error);
+      });
+    } finally {
+      if (mounted) setState(() => _deleting = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final project = widget.project;
     final strings = AppLocalizations.of(context);
-    final opened = project.lastOpenedAtUtc
-        .toLocal()
-        .toString()
-        .split('.')
-        .first;
+    final opened = _localizedOpenedAt(context, project.lastOpenedAtUtc);
     return Card(
       clipBehavior: Clip.antiAlias,
       child: Column(
@@ -301,7 +367,9 @@ class _ProjectCardState extends ConsumerState<_ProjectCard> {
             Padding(
               padding: const EdgeInsets.all(8),
               child: StatusBanner(
-                title: strings.projectBrowserProjectRecoveryFailedTitle,
+                title:
+                    _errorTitle ??
+                    strings.projectBrowserProjectRecoveryFailedTitle,
                 message: message,
                 icon: Icons.error_outline,
                 isError: true,
@@ -318,11 +386,11 @@ class _ProjectCardState extends ConsumerState<_ProjectCard> {
             ),
           Semantics(
             button: true,
-            enabled: !_opening,
+            enabled: !_opening && !_deleting,
             label: strings.projectBrowserOpenProjectLabel(project.displayName),
             child: InkWell(
               key: Key('project-browser-project:${project.id}'),
-              onTap: _opening ? null : _openProject,
+              onTap: _opening || _deleting ? null : _openProject,
               child: Padding(
                 padding: const EdgeInsets.all(16),
                 child: Row(
@@ -352,14 +420,25 @@ class _ProjectCardState extends ConsumerState<_ProjectCard> {
                         ],
                       ),
                     ),
-                    if (_opening)
+                    if (_opening || _deleting)
                       const SizedBox(
                         width: 22,
                         height: 22,
                         child: CircularProgressIndicator(strokeWidth: 2),
                       )
                     else
-                      const Icon(Icons.chevron_right),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            key: Key('project-browser-delete:${project.id}'),
+                            tooltip: strings.projectBrowserDeleteTooltip,
+                            onPressed: _deleteProject,
+                            icon: const Icon(Icons.delete_outline),
+                          ),
+                          const Icon(Icons.chevron_right),
+                        ],
+                      ),
                   ],
                 ),
               ),
@@ -419,9 +498,26 @@ String _projectLoadErrorMessage(AppLocalizations strings, Object loadError) {
   };
 }
 
+String _projectActionErrorMessage(AppLocalizations strings, Object error) {
+  return switch (error) {
+    StitchEngineException error => error.message,
+    EngineUnavailableException error => error.message,
+    _ => strings.projectBrowserDeleteFailedMessage,
+  };
+}
+
 bool _shouldAttemptProjectRecovery(Object loadError) {
   return loadError is StitchEngineException &&
       loadError.recoverable &&
       (loadError.code == 'projectPrimaryMissing' ||
           loadError.code == 'projectPrimaryCorrupt');
+}
+
+/// Locale-aware "last opened" timestamp (short date + local time).
+String _localizedOpenedAt(BuildContext context, DateTime lastOpenedAtUtc) {
+  final locale = AppLocalizations.of(context).localeName;
+  final local = lastOpenedAtUtc.toLocal();
+  final date = DateFormat.yMMMd(locale).format(local);
+  final time = DateFormat.Hm(locale).format(local);
+  return '$date · $time';
 }

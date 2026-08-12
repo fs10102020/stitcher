@@ -88,6 +88,10 @@ enum Commands {
         /// callers can still tighten it for a dedicated benchmark host.
         #[arg(long, default_value = "0.50")]
         baseline_tolerance: f64,
+        /// Also render the largest fixture with cancellation requested at the
+        /// first progress tick, reporting render-side cancellation latency.
+        #[arg(long)]
+        cancel_probe: bool,
     },
     Compare {
         actual: PathBuf,
@@ -177,12 +181,14 @@ fn main() -> Result<(), anyhow::Error> {
             baseline,
             baseline_path,
             baseline_tolerance,
+            cancel_probe,
         } => cmd_benchmark(
             &fixtures_dir,
             json,
             baseline,
             baseline_path.as_deref(),
             baseline_tolerance,
+            cancel_probe,
         ),
         Commands::Compare {
             actual,
@@ -567,6 +573,10 @@ struct BenchmarkCategoryResult {
     stitch_millis: f64,
     total_millis: f64,
     expected_match: bool,
+    /// Process-wide RSS high-water growth attributed to this category
+    /// (VmHWM delta in KiB). Monotonic across categories; None off Linux.
+    #[serde(default)]
+    rss_high_water_delta_kib: Option<u64>,
 }
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -576,6 +586,42 @@ struct BenchmarkReport {
     category_count: usize,
     total_millis: f64,
     categories: Vec<BenchmarkCategoryResult>,
+    /// RSS immediately before the benchmark started (VmRSS, KiB).
+    #[serde(default)]
+    baseline_rss_kib: Option<u64>,
+    /// Process peak RSS over the whole benchmark run (VmHWM, KiB).
+    #[serde(default)]
+    peak_rss_kib: Option<u64>,
+    /// Render-side cancellation latency measured by `--cancel-probe`.
+    #[serde(default)]
+    cancellation_latency_millis: Option<f64>,
+    /// Fixture category the cancellation probe ran against.
+    #[serde(default)]
+    cancellation_probe_category: Option<String>,
+}
+
+/// Current resident set size in KiB, from `/proc/self/status` on Linux.
+fn current_rss_kib() -> Option<u64> {
+    rss_status_field("VmRSS")
+}
+
+/// Peak resident set size (high-water mark) in KiB, from `/proc/self/status`.
+fn peak_rss_kib() -> Option<u64> {
+    rss_status_field("VmHWM")
+}
+
+fn rss_status_field(field: &str) -> Option<u64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let prefix = format!("{field}:");
+    for line in status.lines() {
+        if let Some(value) = line.strip_prefix(&prefix) {
+            return value
+                .trim()
+                .strip_suffix("kB")
+                .and_then(|value| value.trim().parse().ok());
+        }
+    }
+    None
 }
 
 fn cmd_benchmark(
@@ -584,6 +630,7 @@ fn cmd_benchmark(
     baseline: Option<BaselineAction>,
     baseline_path: Option<&Path>,
     baseline_tolerance: f64,
+    cancel_probe: bool,
 ) -> Result<(), anyhow::Error> {
     if !fixtures_dir.is_dir() {
         anyhow::bail!("Fixtures directory not found: {}", fixtures_dir.display());
@@ -593,6 +640,7 @@ fn cmd_benchmark(
     }
 
     let benchmark_start = std::time::Instant::now();
+    let baseline_rss = current_rss_kib();
     let manifests = discover_manifests(fixtures_dir)?;
     if manifests.is_empty() {
         anyhow::bail!(
@@ -601,9 +649,11 @@ fn cmd_benchmark(
         );
     }
 
+    let mut cancellation_probe: Option<(String, f64)> = None;
     let mut categories = Vec::with_capacity(manifests.len());
     for (category_path, manifest_path) in manifests {
         let category_start = std::time::Instant::now();
+        let hwm_before = peak_rss_kib();
         let manifest =
             FixtureManifest::load(&manifest_path).map_err(|error| anyhow::anyhow!("{error}"))?;
         let fixture_dir = manifest_path.parent().ok_or_else(|| {
@@ -763,6 +813,17 @@ fn cmd_benchmark(
         })?;
         let stitch_millis = stitch_start.elapsed().as_secs_f64() * 1000.0;
         let total_millis = category_start.elapsed().as_secs_f64() * 1000.0;
+        let rss_high_water_delta_kib = match (peak_rss_kib(), hwm_before) {
+            (Some(after), Some(before)) => Some(after.saturating_sub(before)),
+            _ => None,
+        };
+        // Remember the most source-heavy category for the cancellation probe.
+        if cancellation_probe
+            .as_ref()
+            .is_none_or(|(_, count)| paths.len() > *count as usize)
+        {
+            cancellation_probe = Some((category_path.clone(), paths.len() as f64));
+        }
         categories.push(BenchmarkCategoryResult {
             category: category_path,
             source_count: paths.len(),
@@ -778,8 +839,94 @@ fn cmd_benchmark(
             stitch_millis,
             total_millis,
             expected_match: true,
+            rss_high_water_delta_kib,
         });
     }
+
+    let peak_rss = peak_rss_kib();
+    let (cancellation_latency_millis, cancellation_probe_category) = if cancel_probe {
+        let Some((category, _)) = &cancellation_probe else {
+            anyhow::bail!("no fixture category available for the cancellation probe");
+        };
+        let manifest = FixtureManifest::load(
+            &fixtures_dir
+                .join(category)
+                .join("manifest.json"),
+        )
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+        let fixture_dir = fixtures_dir.join(category);
+        let paths: Vec<PathBuf> = manifest
+            .sources
+            .iter()
+            .map(|source| fixture_dir.join(&source.file))
+            .collect();
+        let (mut document, images) = transient_document(&paths, CompositionMode::SmartVertical)?;
+        document.stitches = analyze_transient_stitches(&document.sources, &images)?;
+        document.rebuild_source_placements();
+        let output = tempfile::tempdir()
+            .context("create cancellation probe directory")?
+            .path()
+            .join("probe.png");
+        let options = stitch_render::CompositeOptions {
+            enable_annotations: true,
+            enable_seams: true,
+            enable_floating_removal: true,
+            ..stitch_render::CompositeOptions::default()
+        };
+        let mut cancel_requested_at: Option<std::time::Instant> = None;
+        let mut progress_ticks = 0u32;
+        let probe_start = std::time::Instant::now();
+        let result = stitch_render::tiled_canvas::render_to_file_with_progress(
+            Path::new("."),
+            &document,
+            &output,
+            &options,
+            |_, _| {
+                progress_ticks += 1;
+                // The first tick is the pre-render call; cancel on the second
+                // so the sample measures mid-render unwind, not the trivial
+                // before-any-work path.
+                if progress_ticks >= 2 {
+                    cancel_requested_at.get_or_insert_with(std::time::Instant::now);
+                    false
+                } else {
+                    true
+                }
+            },
+        );
+        let probe_finished = std::time::Instant::now();
+        let latency = cancel_requested_at
+            .map(|requested| {
+                probe_finished
+                    .duration_since(requested)
+                    .as_secs_f64()
+                    * 1000.0
+            })
+            .or_else(|| {
+                // No progress tick at all: report the full probe duration as
+                // the observed latency bound.
+                Some(probe_start.elapsed().as_secs_f64() * 1000.0)
+            });
+        match result {
+            Err(stitch_render::RenderError::Cancelled) => {}
+            Ok(_) => anyhow::bail!(
+                "cancellation probe finished instead of cancelling ({} category)",
+                category
+            ),
+            Err(error) => anyhow::bail!(
+                "cancellation probe failed unexpectedly in {}: {error}",
+                category
+            ),
+        }
+        let latency = latency.context("cancellation probe produced no latency sample")?;
+        eprintln!(
+            "Cancellation probe on {}: {:.2} ms from cancel request to unwind",
+            category, latency
+        );
+        (Some(latency), Some(category.clone()))
+    } else {
+        (None, None)
+    };
 
     let report = BenchmarkReport {
         fixture_count: categories
@@ -789,6 +936,10 @@ fn cmd_benchmark(
         category_count: categories.len(),
         total_millis: benchmark_start.elapsed().as_secs_f64() * 1000.0,
         categories,
+        baseline_rss_kib: baseline_rss,
+        peak_rss_kib: peak_rss,
+        cancellation_latency_millis,
+        cancellation_probe_category,
     };
     let baseline_file = baseline_path
         .map(PathBuf::from)
@@ -826,6 +977,14 @@ fn cmd_benchmark(
             "Benchmark passed: {} categories, {} sources in {:.2} ms",
             report.category_count, report.fixture_count, report.total_millis
         );
+        if let (Some(baseline), Some(peak)) = (report.baseline_rss_kib, report.peak_rss_kib) {
+            println!(
+                "RSS: baseline {:.1} MiB, peak {:.1} MiB ({} MiB high-water)",
+                baseline as f64 / 1024.0,
+                peak as f64 / 1024.0,
+                peak.saturating_sub(baseline) as f64 / 1024.0
+            );
+        }
         println!("Benchmark results JSON:\n{report_json}");
     }
     Ok(())
@@ -1545,6 +1704,21 @@ fn cmd_project_info(path: &Path) -> Result<(), anyhow::Error> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn rss_status_field_parses_kib_values() {
+        assert_eq!(
+            rss_status_field("VmRSS"),
+            current_rss_kib(),
+            "VmRSS parsing must match the live reader"
+        );
+        assert_eq!(
+            rss_status_field("VmHWM"),
+            peak_rss_kib(),
+            "VmHWM parsing must match the live reader"
+        );
+        assert!(current_rss_kib().is_some_and(|value| value > 0));
+    }
+
     struct TestDirectory(PathBuf);
 
     impl TestDirectory {
@@ -1581,6 +1755,7 @@ mod tests {
             baseline,
             baseline_path,
             baseline_tolerance,
+            cancel_probe,
         } = cli.command
         else {
             panic!("expected benchmark command");
@@ -1590,6 +1765,7 @@ mod tests {
         assert!(baseline.is_none());
         assert!(baseline_path.is_none());
         assert_eq!(baseline_tolerance, 0.50);
+        assert!(!cancel_probe);
     }
 
     #[test]
@@ -1623,7 +1799,7 @@ mod tests {
     #[test]
     fn benchmark_rejects_fixture_directory_without_manifests() {
         let directory = TestDirectory::new();
-        let error = cmd_benchmark(directory.path(), true, None, None, 0.2).unwrap_err();
+        let error = cmd_benchmark(directory.path(), true, None, None, 0.2, false).unwrap_err();
         assert!(error.to_string().contains("No fixture manifests found"));
     }
 

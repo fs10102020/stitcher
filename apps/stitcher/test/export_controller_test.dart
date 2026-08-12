@@ -136,6 +136,56 @@ void main() {
       expect(controller.state.operation.phase, OperationPhase.cancelled);
     },
   );
+
+  test(
+    'terminal engine failure surfaces its wire code for recommendations',
+    () async {
+      final destination = _ExportDestination();
+      final controller = ExportController();
+      addTearDown(controller.dispose);
+
+      await controller.start(
+        project: _project,
+        format: ExportFormat.jpeg,
+        engine: _ExportGateway(
+          OperationPhase.failed,
+          'jpegDimensionLimit',
+          'JPEG export is limited to 65535 pixels per axis',
+        ),
+        destinationService: destination,
+        strings: AppLocalizationsEn(),
+      );
+
+      expect(controller.state.operation.phase, OperationPhase.failed);
+      expect(controller.state.errorCode, 'jpegDimensionLimit');
+      expect(
+        controller.state.errorMessage,
+        'JPEG export is limited to 65535 pixels per axis',
+      );
+      expect(controller.state.busy, isFalse);
+    },
+  );
+
+  test(
+    'engine failure without a terminal failure code falls back to unknown',
+    () async {
+      final destination = _ExportDestination();
+      final controller = ExportController();
+      addTearDown(controller.dispose);
+
+      await controller.start(
+        project: _project,
+        format: ExportFormat.png,
+        engine: _ExportGateway(OperationPhase.failed),
+        destinationService: destination,
+        strings: AppLocalizationsEn(),
+      );
+
+      expect(controller.state.operation.phase, OperationPhase.failed);
+      expect(controller.state.errorCode, isNull);
+      expect(controller.state.busy, isFalse);
+    },
+  );
 }
 
 final _project = ProjectSummary(
@@ -149,9 +199,15 @@ final _project = ProjectSummary(
 class _ExportGateway extends UnavailableStitchEngineGateway {
   ExportOptions? options;
   final OperationPhase terminalPhase;
+  final String? failureCode;
+  final String? message;
   int exportCalls = 0;
 
-  _ExportGateway([this.terminalPhase = OperationPhase.succeeded]);
+  _ExportGateway([
+    this.terminalPhase = OperationPhase.succeeded,
+    this.failureCode,
+    this.message,
+  ]);
 
   @override
   EngineAvailability get availability => EngineAvailability.ready;
@@ -177,7 +233,8 @@ class _ExportGateway extends UnavailableStitchEngineGateway {
       operationId: 'export-1',
       phase: terminalPhase,
       progress: 1,
-      message: 'done',
+      message: message ?? 'done',
+      failureCode: failureCode,
     );
   }
 }

@@ -54,6 +54,7 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
     private var isForeground = false
     private var observerRegistered = false
     private var pendingPermissionResult: MethodChannel.Result? = null
+    private var pendingLegacyExportPermissionResult: MethodChannel.Result? = null
     private var pendingDeletion: PendingDeletion? = null
     private var pendingSlicedExportTree: MethodChannel.Result? = null
     private var disposed = false
@@ -119,13 +120,21 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
         try {
             ioExecutor.execute {
                 val accepted = mutableListOf<Map<String, Any?>>()
-                var rejectedCount = 0
+                val rejected = mutableListOf<Map<String, Any?>>()
                 try {
                     for (uri in uris) {
                         try {
                             accepted += normalizer.normalize(uri, "shared-intake")
-                        } catch (_: Throwable) {
-                            rejectedCount += 1
+                        } catch (error: Throwable) {
+                            rejected +=
+                                mapOf(
+                                    "reference" to uri.toString(),
+                                    "code" to
+                                        ((error as? HostBridgeException)?.code
+                                            ?: AndroidMediaErrorCode.UNSUPPORTED_IMAGE_DATA),
+                                    "message" to
+                                        (error.message ?: "The shared image could not be read."),
+                                )
                         }
                     }
                     val supersededPaths = mutableListOf<String>()
@@ -156,7 +165,8 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
                             "sharedImagesAvailable",
                             mapOf(
                                 "acceptedCount" to accepted.size,
-                                "rejectedCount" to rejectedCount,
+                                "rejectedCount" to rejected.size,
+                                "rejected" to rejected,
                                 "overflowCount" to overflowCount,
                                 "errorCode" to
                                     if (overflowCount > 0) {
@@ -180,7 +190,8 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
                             "sharedImagesAvailable",
                             mapOf(
                                 "acceptedCount" to 0,
-                                "rejectedCount" to rejectedCount,
+                                "rejectedCount" to rejected.size,
+                                "rejected" to rejected,
                                 "overflowCount" to overflowCount,
                                 "errorCode" to
                                     ((error as? HostBridgeException)?.code
@@ -229,11 +240,19 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
     }
 
     fun onRequestPermissionsResult(requestCode: Int): Boolean {
-        if (requestCode != REQUEST_MEDIA_PERMISSION) return false
-        val result = pendingPermissionResult ?: return true
-        pendingPermissionResult = null
-        result.success(photoAccessPayload())
-        return true
+        if (requestCode == REQUEST_MEDIA_PERMISSION) {
+            val result = pendingPermissionResult ?: return true
+            pendingPermissionResult = null
+            result.success(photoAccessPayload())
+            return true
+        }
+        if (requestCode == REQUEST_LEGACY_EXPORT_PERMISSION) {
+            val result = pendingLegacyExportPermissionResult ?: return true
+            pendingLegacyExportPermissionResult = null
+            result.success(legacyExportPermissionPayload())
+            return true
+        }
+        return false
     }
 
     fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
@@ -305,6 +324,7 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
         try {
             when (call.method) {
                 "getCapabilities" -> result.success(capabilitiesPayload())
+                "getIntegrationTestState" -> getIntegrationTestState(call, result)
                 "requestPhotoAccess" -> requestPhotoAccess(result)
                 "persistUriPermissions" -> persistUriPermissions(call, result)
                 "getPendingSharedImages" -> getPendingSharedImages(call, result)
@@ -335,6 +355,9 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
             "canReceiveSharedImages" to true,
             "canImportVideo" to true,
             "canSaveToMediaStore" to true,
+            "requiresLegacyExportPermission" to
+                (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P),
+            "legacyExportPermission" to legacyExportPermissionState(),
             "canExportSlicedImages" to true,
             "canShareFiles" to true,
             "canDeleteOriginalAssets" to (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R),
@@ -350,6 +373,118 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
             "sdkInt" to Build.VERSION.SDK_INT,
             "requiredPermissions" to requiredPhotoPermissions().toList(),
         )
+
+    /**
+     * Read-only evidence seam for the external emulator journey. It exposes no
+     * image bytes and is unavailable unless both the package is debuggable and
+     * the caller presents the build-scoped token supplied by the test target.
+     */
+    private fun getIntegrationTestState(call: MethodCall, result: MethodChannel.Result) {
+        if (!isDebuggableApp()) {
+            result.notImplemented()
+            return
+        }
+        val token = arguments(call)["token"] as? String
+        if (token != INTEGRATION_TEST_TOKEN) {
+            result.error(
+                AndroidMediaErrorCode.PERMISSION_DENIED,
+                "Android integration-test evidence is not authorized.",
+                errorDetails("getIntegrationTestState", recoverable = false),
+            )
+            return
+        }
+        val operation = arguments(call)["operation"] as? String
+        when (operation) {
+            "contract" ->
+                result.success(
+                    mapOf(
+                        "contractVersion" to CONTRACT_VERSION,
+                        "sdkInt" to Build.VERSION.SDK_INT,
+                        "photoAccess" to photoAccessState(),
+                    ),
+                )
+            "sharedQueue" ->
+                runIo("getIntegrationTestState", result) {
+                    synchronized(pendingSharedAssets) {
+                        mapOf(
+                            "count" to pendingSharedAssets.size,
+                            "localPaths" to
+                                pendingSharedAssets.mapNotNull { it["localPath"] as? String },
+                        )
+                    }
+                }
+            "mediaStore" -> queryIntegrationTestMediaStore(call, result)
+            else ->
+                result.error(
+                    AndroidMediaErrorCode.INVALID_ARGUMENTS,
+                    "A supported integration-test evidence operation is required.",
+                    errorDetails("getIntegrationTestState", recoverable = false),
+                )
+        }
+    }
+
+    private fun queryIntegrationTestMediaStore(call: MethodCall, result: MethodChannel.Result) {
+        val rawUri = arguments(call)["uri"] as? String
+        val uri = rawUri?.let(Uri::parse)
+        if (
+            uri == null ||
+                uri.scheme != ContentResolver.SCHEME_CONTENT ||
+                uri.authority != MediaStore.AUTHORITY ||
+                uri.lastPathSegment?.toLongOrNull() == null
+        ) {
+            result.error(
+                AndroidMediaErrorCode.INVALID_MEDIA_REFERENCE,
+                "A MediaStore item URI is required for integration evidence.",
+                errorDetails("getIntegrationTestState", recoverable = false),
+            )
+            return
+        }
+        runIo("getIntegrationTestState", result) {
+            val projection =
+                buildList {
+                    add(MediaStore.MediaColumns.DISPLAY_NAME)
+                    add(MediaStore.MediaColumns.MIME_TYPE)
+                    add(MediaStore.MediaColumns.SIZE)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        add(MediaStore.MediaColumns.IS_PENDING)
+                    }
+                }.toTypedArray()
+            activity.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
+                if (!cursor.moveToFirst()) return@use null
+                val displayName =
+                    cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                        .takeIf { it >= 0 }
+                        ?.let(cursor::getString)
+                val mimeType =
+                    cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
+                        .takeIf { it >= 0 }
+                        ?.let(cursor::getString)
+                val byteLength =
+                    cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                        .takeIf { it >= 0 }
+                        ?.let(cursor::getLong)
+                val isPending =
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        cursor.getColumnIndex(MediaStore.MediaColumns.IS_PENDING)
+                            .takeIf { it >= 0 }
+                            ?.let(cursor::getInt)
+                    } else {
+                        0
+                    }
+                mapOf(
+                    "exists" to true,
+                    "uri" to uri.toString(),
+                    "displayName" to displayName,
+                    "mimeType" to mimeType,
+                    "byteLength" to byteLength,
+                    "isPending" to isPending,
+                )
+            } ?: mapOf("exists" to false, "uri" to uri.toString())
+        }
+    }
+
+    private fun isDebuggableApp(): Boolean =
+        activity.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
 
     private fun photoAccessState(): String {
         val fullPermission =
@@ -416,6 +551,59 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
             activity,
             requiredPhotoPermissions(),
             REQUEST_MEDIA_PERMISSION,
+        )
+    }
+
+    /**
+     * API <= 28 writes through MediaStore still require WRITE_EXTERNAL_STORAGE.
+     * The permission is requested at export destination time (never at
+     * startup) so users only see the prompt when they actually save.
+     */
+    private fun legacyExportPermissionState(): String {
+        if (Build.VERSION.SDK_INT > Build.VERSION_CODES.P) return "notRequired"
+        val granted =
+            ContextCompat.checkSelfPermission(
+                activity,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE,
+            ) == PackageManager.PERMISSION_GRANTED
+        if (granted) return "granted"
+        return if (preferences.getBoolean(PREFERENCE_LEGACY_EXPORT_REQUESTED, false)) {
+            "denied"
+        } else {
+            "notDetermined"
+        }
+    }
+
+    private fun legacyExportPermissionPayload(): Map<String, Any?> =
+        mapOf(
+            "state" to legacyExportPermissionState(),
+            "sdkInt" to Build.VERSION.SDK_INT,
+            "requiredPermission" to Manifest.permission.WRITE_EXTERNAL_STORAGE,
+        )
+
+    private fun ensureLegacyExportPermission(result: MethodChannel.Result) {
+        val state = legacyExportPermissionState()
+        if (state == "notRequired" || state == "granted") {
+            result.success(legacyExportPermissionPayload())
+            return
+        }
+        if (pendingPermissionResult != null || pendingLegacyExportPermissionResult != null) {
+            result.error(
+                AndroidMediaErrorCode.PERMISSION_REQUEST_IN_PROGRESS,
+                "A permission request is already open.",
+                errorDetails("ensureLegacyExportPermission", recoverable = true),
+            )
+            return
+        }
+        pendingLegacyExportPermissionResult = result
+        preferences
+            .edit()
+            .putBoolean(PREFERENCE_LEGACY_EXPORT_REQUESTED, true)
+            .apply()
+        ActivityCompat.requestPermissions(
+            activity,
+            arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE),
+            REQUEST_LEGACY_EXPORT_PERMISSION,
         )
     }
 
@@ -536,42 +724,63 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
         runIo("queryRecentScreenshots", result) {
             val rows = mediaStore.queryRecentScreenshots(limit, since.coerceAtLeast(0L))
             val seenIds = mutableSetOf<String>()
-            rows.mapNotNull { row ->
-                runCatching {
-                    normalizer.normalize(
-                        row.uri,
-                        "media-store",
-                        MediaAssetHints(
-                            displayName = row.displayName,
-                            mimeType = row.mimeType,
-                            byteLength = row.byteLength,
-                            capturedAtEpochMillis = row.capturedAtEpochMillis,
-                            width = row.width,
-                            height = row.height,
-                            bucketName = row.bucketName,
-                            relativePath = row.relativePath,
-                        ),
-                    )
-                }.getOrNull()?.also { asset ->
+            val assets = mutableListOf<Map<String, Any?>>()
+            val skipped = mutableListOf<Map<String, Any?>>()
+            for (row in rows) {
+                try {
+                    val asset =
+                        normalizer.normalize(
+                            row.uri,
+                            "media-store",
+                            MediaAssetHints(
+                                displayName = row.displayName,
+                                mimeType = row.mimeType,
+                                byteLength = row.byteLength,
+                                capturedAtEpochMillis = row.capturedAtEpochMillis,
+                                width = row.width,
+                                height = row.height,
+                                bucketName = row.bucketName,
+                                relativePath = row.relativePath,
+                            ),
+                        )
                     // Byte-identical screenshots (e.g. a duplicated capture)
                     // share a content-hash id; the grouping engine rejects
                     // duplicate ids, so present only the first row.
                     val id = asset["id"] as? String
-                    if (id != null && !seenIds.add(id)) return@mapNotNull null
+                    if (id != null && !seenIds.add(id)) continue
+                    assets += asset
+                } catch (error: Throwable) {
+                    // A single unreadable or oversized screenshot must not
+                    // hide the rest of the discovery batch.
+                    skipped +=
+                        mapOf(
+                            "reference" to row.uri.toString(),
+                            "displayName" to row.displayName,
+                            "code" to
+                                ((error as? HostBridgeException)?.code
+                                    ?: AndroidMediaErrorCode.UNSUPPORTED_IMAGE_DATA),
+                            "message" to
+                                (error.message ?: "The screenshot could not be read."),
+                        )
                 }
             }
+            mapOf(
+                "assets" to assets,
+                "skippedCount" to skipped.size,
+                "skipped" to skipped,
+            )
         }
     }
 
     private fun extractVideoFrames(call: MethodCall, result: MethodChannel.Result) {
         val args = arguments(call)
+        val operationId = requiredString(args, "operationId")
         val reference = requiredString(args, "reference")
         val displayName = requiredString(args, "displayName")
         val requestedMaximum = (args["maximumFrames"] as? Number)?.toLong()
         val byteQuota =
             ((args["byteQuota"] as? Number)?.toLong()
                 ?: VideoFrameExtractor.DEFAULT_BYTE_QUOTA)
-                .coerceAtLeast(1L)
         if (requestedMaximum == null || requestedMaximum !in 2L..Int.MAX_VALUE.toLong()) {
             result.error(
                 AndroidMediaErrorCode.INVALID_ARGUMENTS,
@@ -584,19 +793,54 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
             )
             return
         }
-        runIo("extractVideoFrames", result) {
-            videoFrameExtractor.extract(
-                reference,
-                displayName,
-                requestedMaximum.toInt(),
-                byteQuota,
+        if (byteQuota <= 0L) {
+            result.error(
+                AndroidMediaErrorCode.INVALID_ARGUMENTS,
+                "byteQuota must be positive.",
+                errorDetails(
+                    "extractVideoFrames",
+                    recoverable = true,
+                    extra = mapOf("field" to "byteQuota"),
+                ),
             )
+            return
+        }
+        videoFrameExtractor.begin(operationId)
+        try {
+            runIo("extractVideoFrames", result) {
+                videoFrameExtractor.extract(
+                    operationId = operationId,
+                    reference = reference,
+                    requestedDisplayName = displayName,
+                    requestedMaximumFrames = requestedMaximum.toInt(),
+                    byteQuota = byteQuota,
+                ) { extractedFrames, totalFrames, stagedBytes ->
+                    mainHandler.post {
+                        emitHostEvent(
+                            "videoImportProgress",
+                            mapOf(
+                                "operationId" to operationId,
+                                "extractedFrames" to extractedFrames,
+                                "totalFrames" to totalFrames,
+                                "stagedBytes" to stagedBytes,
+                            ),
+                        )
+                    }
+                }
+            }
+        } catch (error: Throwable) {
+            videoFrameExtractor.finish(operationId)
+            throw error
         }
     }
 
     private fun cancelVideoFrameExtraction(call: MethodCall, result: MethodChannel.Result) {
-        videoFrameExtractor.requestCancellation()
-        result.success(null)
+        val operationId = requiredString(arguments(call), "operationId")
+        result.success(
+            mapOf(
+                "accepted" to videoFrameExtractor.requestCancellation(operationId),
+            ),
+        )
     }
 
     private fun saveExport(call: MethodCall, result: MethodChannel.Result) {
@@ -605,6 +849,21 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
         val displayName = requiredString(args, "displayName")
         val mimeType = args["mimeType"] as? String
         val relativePath = args["relativePath"] as? String
+        if (
+            Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
+                legacyExportPermissionState() != "granted"
+        ) {
+            result.error(
+                AndroidMediaErrorCode.PERMISSION_REQUIRED,
+                "Legacy storage permission is required to save exports on this device.",
+                errorDetails(
+                    "saveExport",
+                    recoverable = true,
+                    extra = mapOf("legacyExportPermission" to legacyExportPermissionState()),
+                ),
+            )
+            return
+        }
         runIo("saveExport", result) {
             mediaStore.saveExport(sourcePath, displayName, mimeType, relativePath)
         }
@@ -1033,14 +1292,17 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
         ).apply { putAll(extra) }
 
     private fun emitHostEvent(name: String, payload: Map<String, Any?>) {
-        channel?.invokeMethod(
-            "hostEvent",
-            mapOf(
-                "type" to name,
-                "payload" to payload,
-                "contractVersion" to CONTRACT_VERSION,
-            ),
-        )
+        val currentChannel = channel ?: return
+        runCatching {
+            currentChannel.invokeMethod(
+                "hostEvent",
+                mapOf(
+                    "type" to name,
+                    "payload" to payload,
+                    "contractVersion" to CONTRACT_VERSION,
+                ),
+            )
+        }
     }
 
     private fun arguments(call: MethodCall): Map<*, *> = call.arguments as? Map<*, *> ?: emptyMap<Any, Any>()
@@ -1073,11 +1335,15 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
 
     companion object {
         const val CHANNEL_NAME = "com.crossplatformstitch/media"
-        const val CONTRACT_VERSION = 1
+        const val CONTRACT_VERSION = 2
         private const val REQUEST_MEDIA_PERMISSION = 7_421
+        private const val REQUEST_LEGACY_EXPORT_PERMISSION = 7_424
         private const val REQUEST_DELETE_MEDIA = 7_422
         private const val REQUEST_SLICED_EXPORT_TREE = 7_423
         private const val EXTRA_ALREADY_HANDLED = "com.crossplatformstitch.extra.SHARE_HANDLED"
+        private const val INTEGRATION_TEST_TOKEN = "stitcher-android-e2e-v1"
+        private const val PREFERENCE_LEGACY_EXPORT_REQUESTED =
+            "legacy_export_permission_requested"
         private const val PREFERENCE_PERMISSION_REQUESTED = "photo_permission_requested"
         private const val PREFERENCE_PENDING_SHARED_ASSETS = "pending_shared_assets_v1"
         private const val MAX_SHARED_IMAGES = 128

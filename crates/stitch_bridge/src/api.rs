@@ -1,8 +1,10 @@
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::fs;
+use std::io::Write;
+use std::path::{Component, Path, PathBuf};
 
 use chrono::Utc;
-use image::GenericImageView;
+use image::{GenericImageView, ImageFormat};
 use serde::{Deserialize, Serialize};
 use stitch_core::types::{
     above_source_overlap, fit_seam_path_to_overlap, validate_manual_seam_path, AlignmentOptions,
@@ -22,6 +24,8 @@ const MAX_PREVIEW_DIMENSION: u32 = 4096;
 /// Unified limit across Android (MediaCodec) and desktop (FFmpeg) import paths.
 const MAX_VIDEO_FRAME_CANDIDATES: usize = 120;
 const VIDEO_ANALYSIS_MAX_DIMENSION: u32 = 512;
+const MAX_ANNOTATION_ASSET_DIMENSION: u32 = 16_384;
+const MAX_ANNOTATION_ASSET_PIXELS: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -678,6 +682,210 @@ pub fn recover_project(project_dir: String) -> Result<ProjectDescriptor, BridgeE
     descriptor(&project_dir, &document)
 }
 
+/// Deletes one managed project after validating the path-shaped bridge input.
+///
+/// The Flutter gateway resolves the directory from the platform-owned project
+/// storage service before calling this function. Rust still rejects relative,
+/// traversing, non-UUID, and symlink project paths so a direct bridge caller
+/// cannot turn deletion into an arbitrary filesystem operation.
+pub fn delete_project(
+    project_dir: String,
+    managed_projects_root: String,
+) -> Result<(), BridgeError> {
+    let project_dir = PathBuf::from(project_dir);
+    let managed_projects_root = PathBuf::from(managed_projects_root);
+    validate_delete_project_path(&project_dir)?;
+    validate_managed_projects_root(&managed_projects_root)?;
+    let project_access = crate::project_access::for_project(&project_dir)?;
+    let _project_write = project_access
+        .write()
+        .map_err(|_| crate::project_access::write_failed())?;
+    match fs::symlink_metadata(&project_dir) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(BridgeError::recoverable(
+                "projectNotFound",
+                "the managed project was not found",
+            ));
+        }
+        Err(error) => return Err(core_error("projectDeleteFailed", error)),
+    }
+    stitch_core::project::delete_project(&project_dir, &managed_projects_root)
+        .map_err(project_delete_error)
+}
+
+/// Imports one annotation image into the managed project as a normalized PNG.
+///
+/// The source path is supplied by a platform picker, but the destination is
+/// always chosen and written by Rust beneath the authoritative project
+/// directory. The returned path is portable project metadata, not a filesystem
+/// path that callers may resolve independently.
+pub fn import_annotation_asset(
+    project_dir: String,
+    managed_projects_root: String,
+    source_path: String,
+) -> Result<String, BridgeError> {
+    let project_dir = PathBuf::from(project_dir);
+    let managed_projects_root = PathBuf::from(managed_projects_root);
+    validate_managed_project_path(&project_dir, &managed_projects_root)?;
+
+    let source_path = PathBuf::from(source_path);
+    let metadata = fs::metadata(&source_path).map_err(|error| {
+        BridgeError::recoverable(
+            "annotationAssetSourceUnavailable",
+            "the selected annotation image could not be inspected",
+        )
+        .with_details(error.to_string())
+    })?;
+    if !metadata.is_file() {
+        return Err(BridgeError::recoverable(
+            "annotationAssetSourceInvalid",
+            "the selected annotation image is not a regular file",
+        ));
+    }
+
+    let probed = stitch_formats::probe_image_metadata(&source_path).map_err(|error| {
+        BridgeError::recoverable(
+            "annotationAssetInvalid",
+            "the selected annotation image could not be decoded",
+        )
+        .with_details(error.to_string())
+    })?;
+    if probed.mime_type != "image/png" && probed.mime_type != "image/jpeg" {
+        return Err(BridgeError::recoverable(
+            "annotationAssetFormatUnsupported",
+            "image overlays support PNG and JPEG images",
+        ));
+    }
+    let pixels = u64::from(probed.width)
+        .checked_mul(u64::from(probed.height))
+        .ok_or_else(|| {
+            BridgeError::recoverable(
+                "annotationAssetTooLarge",
+                "the annotation image dimensions are too large",
+            )
+        })?;
+    if probed.width > MAX_ANNOTATION_ASSET_DIMENSION
+        || probed.height > MAX_ANNOTATION_ASSET_DIMENSION
+        || pixels > MAX_ANNOTATION_ASSET_PIXELS
+    {
+        return Err(BridgeError::recoverable(
+            "annotationAssetTooLarge",
+            "the annotation image exceeds the supported size limit",
+        ));
+    }
+
+    let project_access = crate::project_access::for_project(&project_dir)?;
+    let _project_write = project_access
+        .write()
+        .map_err(|_| crate::project_access::write_failed())?;
+    let decoded = stitch_formats::decode_image_with_metadata(&source_path).map_err(|error| {
+        BridgeError::recoverable(
+            "annotationAssetInvalid",
+            "the selected annotation image could not be normalized",
+        )
+        .with_details(error.to_string())
+    })?;
+    if !matches!(decoded.format, ImageFormat::Png | ImageFormat::Jpeg) {
+        return Err(BridgeError::recoverable(
+            "annotationAssetFormatUnsupported",
+            "image overlays support PNG and JPEG images",
+        ));
+    }
+
+    let annotations_dir = project_dir.join("annotations");
+    let assets_dir = annotations_dir.join("assets");
+    ensure_project_directory(&annotations_dir)?;
+    ensure_project_directory(&assets_dir)?;
+
+    let file_name = format!("{}.png", Uuid::new_v4());
+    let destination = assets_dir.join(&file_name);
+    let temporary = assets_dir.join(format!(".{file_name}.tmp"));
+    let mut output = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .map_err(|error| core_error("annotationAssetWriteFailed", error))?;
+    let write_result = decoded
+        .image
+        .write_to(&mut output, ImageFormat::Png)
+        .map_err(|error| core_error("annotationAssetWriteFailed", error))
+        .and_then(|_| {
+            output
+                .flush()
+                .map_err(|error| core_error("annotationAssetWriteFailed", error))?;
+            output
+                .sync_all()
+                .map_err(|error| core_error("annotationAssetWriteFailed", error))?;
+            Ok(())
+        });
+    drop(output);
+    if let Err(error) = write_result {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
+    if let Err(error) = fs::rename(&temporary, &destination) {
+        let _ = fs::remove_file(&temporary);
+        return Err(core_error("annotationAssetWriteFailed", error));
+    }
+
+    Ok(format!("annotations/assets/{file_name}"))
+}
+
+/// Deletes an unreferenced managed annotation asset.
+pub fn delete_annotation_asset(
+    project_dir: String,
+    managed_projects_root: String,
+    relative_path: String,
+) -> Result<(), BridgeError> {
+    let project_dir = PathBuf::from(project_dir);
+    let managed_projects_root = PathBuf::from(managed_projects_root);
+    validate_managed_project_path(&project_dir, &managed_projects_root)?;
+    let relative_path = validate_annotation_asset_path(&relative_path)?;
+
+    let project_access = crate::project_access::for_project(&project_dir)?;
+    let _project_write = project_access
+        .write()
+        .map_err(|_| crate::project_access::write_failed())?;
+    let document = load_document(&project_dir)?;
+    let reference = format!("image:{relative_path}");
+    if document
+        .annotations
+        .iter()
+        .any(|annotation| annotation.text.as_deref() == Some(reference.as_str()))
+    {
+        return Err(BridgeError::recoverable(
+            "annotationAssetReferenced",
+            "the annotation image is still referenced by the project",
+        ));
+    }
+
+    let assets_dir = project_dir.join("annotations").join("assets");
+    ensure_project_directory(&project_dir.join("annotations"))?;
+    ensure_project_directory(&assets_dir)?;
+    let Some(file_name) = Path::new(&relative_path).file_name() else {
+        return Err(BridgeError::recoverable(
+            "annotationAssetPathInvalid",
+            "the annotation asset path has no file name",
+        ));
+    };
+    let destination = assets_dir.join(file_name);
+    match fs::symlink_metadata(&destination) {
+        Ok(metadata) if metadata.file_type().is_symlink() => Err(BridgeError::recoverable(
+            "annotationAssetPathEscape",
+            "the annotation asset must not be a symbolic link",
+        )),
+        Ok(metadata) if !metadata.is_file() => Err(BridgeError::recoverable(
+            "annotationAssetPathInvalid",
+            "the annotation asset is not a regular file",
+        )),
+        Ok(_) => fs::remove_file(&destination)
+            .map_err(|error| core_error("annotationAssetDeleteFailed", error)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(core_error("annotationAssetDeleteFailed", error)),
+    }
+}
+
 pub fn set_composition_mode(
     project_dir: String,
     mode: BridgeCompositionMode,
@@ -1099,11 +1307,48 @@ pub fn request_preview(
         include_annotations.unwrap_or(true),
         memory_budget_bytes,
     )
-    .map_err(|error| BridgeError::new("previewRenderFailed", error))?;
+    .map_err(|error| render_bridge_error("previewRenderFailed", error))?;
     Ok(PreviewDescriptor {
         path: path.to_string_lossy().into_owned(),
         width,
         height,
+    })
+}
+
+/// Creates one bounded discovery thumbnail from a local source path.
+///
+/// This endpoint is intentionally independent of project resolution: the
+/// source path is used only for discovery presentation, and the generated
+/// PNG is placed in the process cache rather than a project directory.
+pub fn request_discovery_thumbnail(
+    source_path: String,
+    max_dimension: u32,
+) -> Result<String, BridgeError> {
+    if max_dimension == 0 {
+        return Err(BridgeError::recoverable(
+            "discoveryThumbnailInvalidDimension",
+            "thumbnail dimensions must be greater than zero",
+        ));
+    }
+    let source_path = validate_discovery_source_path(&source_path)?;
+    let cache_dir = std::env::temp_dir()
+        .join("stitcher")
+        .join("discovery-thumbnails");
+    let thumbnail_path =
+        stitch_formats::write_bounded_thumbnail(&source_path, &cache_dir, max_dimension).map_err(
+            |error| {
+                BridgeError::recoverable(
+                    "discoveryThumbnailFailed",
+                    "the discovery thumbnail could not be created",
+                )
+                .with_details(error)
+            },
+        )?;
+    thumbnail_path.to_str().map(str::to_owned).ok_or_else(|| {
+        BridgeError::recoverable(
+            "discoveryThumbnailPathInvalid",
+            "the discovery thumbnail path is not representable",
+        )
     })
 }
 
@@ -1118,7 +1363,7 @@ pub fn request_selected_seam_preview(
         .read()
         .map_err(|_| crate::project_access::read_failed())?;
     let rendered = stitch_render::preview::render_seam_preview_crop(&project_dir, seam_id, None)
-        .map_err(|error| BridgeError::new("seamPreviewFailed", error))?;
+        .map_err(|error| render_bridge_error("seamPreviewFailed", error))?;
     Ok(SeamPreviewDescriptor {
         path: rendered.path.to_string_lossy().into_owned(),
         cache_identity: rendered.cache_identity,
@@ -1511,6 +1756,7 @@ pub fn update_annotations(
         })?;
     annotations.sort_by_key(|annotation| annotation.z_order);
     document.annotations = annotations;
+    stitch_core::project::normalize_annotation_opacity(&mut document);
     stitch_core::project::save_project(&document, &project_dir)
         .map_err(|error| core_error("projectSaveFailed", error))?;
     descriptor(&project_dir, &document)
@@ -1605,13 +1851,13 @@ pub fn export_project(
             },
         );
         if let Err(error) = render_result {
-            if error == "operationCancelled" {
+            if matches!(error, stitch_render::RenderError::Cancelled) {
                 return Err(BridgeError::recoverable(
                     "operationCancelled",
                     "operation cancelled",
                 ));
             }
-            return Err(BridgeError::new("exportRenderFailed", error));
+            return Err(render_bridge_error("exportRenderFailed", error));
         }
         reporter.emit(
             BridgeOperationState::InProgress,
@@ -1851,8 +2097,212 @@ fn parse_uuid(value: &str, code: &str) -> Result<Uuid, BridgeError> {
     Uuid::parse_str(value).map_err(|_| BridgeError::recoverable(code, "identifier is not a UUID"))
 }
 
+fn validate_discovery_source_path(source_path: &str) -> Result<PathBuf, BridgeError> {
+    if source_path.trim().is_empty() {
+        return Err(BridgeError::recoverable(
+            "discoveryThumbnailSourceEmpty",
+            "a discovery thumbnail requires a source path",
+        ));
+    }
+    let path = PathBuf::from(source_path);
+    let metadata = fs::metadata(&path).map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound => BridgeError::recoverable(
+            "discoveryThumbnailSourceNotFound",
+            "the discovery thumbnail source was not found",
+        ),
+        _ => BridgeError::recoverable(
+            "discoveryThumbnailSourceUnavailable",
+            "the discovery thumbnail source could not be inspected",
+        )
+        .with_details(error.to_string()),
+    })?;
+    if !metadata.is_file() {
+        return Err(BridgeError::recoverable(
+            "discoveryThumbnailSourceNotRegular",
+            "the discovery thumbnail source is not a regular file",
+        ));
+    }
+    Ok(path)
+}
+
+fn validate_managed_project_path(
+    project_dir: &Path,
+    managed_projects_root: &Path,
+) -> Result<(), BridgeError> {
+    validate_delete_project_path(project_dir)?;
+    validate_managed_projects_root(managed_projects_root)?;
+    let managed_root = managed_projects_root.canonicalize().map_err(|error| {
+        BridgeError::recoverable(
+            "projectPathInvalid",
+            "the managed projects root could not be resolved",
+        )
+        .with_details(error.to_string())
+    })?;
+    let parent = project_dir
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .ok_or_else(|| {
+            BridgeError::recoverable(
+                "projectPathInvalid",
+                "the managed project has no parent directory",
+            )
+        })?
+        .canonicalize()
+        .map_err(|error| {
+            BridgeError::recoverable(
+                "projectPathInvalid",
+                "the managed project parent could not be resolved",
+            )
+            .with_details(error.to_string())
+        })?;
+    if parent != managed_root {
+        return Err(BridgeError::recoverable(
+            "projectPathEscape",
+            "the project is outside authoritative managed storage",
+        ));
+    }
+    Ok(())
+}
+
+fn ensure_project_directory(path: &Path) -> Result<(), BridgeError> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => Err(BridgeError::recoverable(
+            "annotationAssetPathEscape",
+            "the annotation asset directory must not be a symbolic link",
+        )),
+        Ok(metadata) if !metadata.is_dir() => Err(BridgeError::recoverable(
+            "annotationAssetPathInvalid",
+            "the annotation asset path is not a directory",
+        )),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => fs::create_dir_all(path)
+            .map_err(|error| core_error("annotationAssetWriteFailed", error)),
+        Err(error) => Err(core_error("annotationAssetWriteFailed", error)),
+    }
+}
+
+fn validate_annotation_asset_path(relative_path: &str) -> Result<String, BridgeError> {
+    let normalized = relative_path.replace('\\', "/");
+    let parts: Vec<&str> = normalized.split('/').collect();
+    if parts.len() != 3
+        || parts[0] != "annotations"
+        || parts[1] != "assets"
+        || parts[2].is_empty()
+        || parts[2] == "."
+        || parts[2] == ".."
+        || parts[2].contains(':')
+        || !matches!(
+            parts[2].rsplit_once('.').map(|(_, extension)| extension),
+            Some("png" | "jpg" | "jpeg")
+        )
+    {
+        return Err(BridgeError::recoverable(
+            "annotationAssetPathInvalid",
+            "the annotation asset path is invalid",
+        ));
+    }
+    Ok(normalized)
+}
+
+fn validate_delete_project_path(project_dir: &Path) -> Result<(), BridgeError> {
+    if !project_dir.is_absolute() {
+        return Err(BridgeError::recoverable(
+            "projectPathInvalid",
+            "project deletion requires an absolute managed directory",
+        ));
+    }
+    if project_dir
+        .components()
+        .any(|component| component == Component::ParentDir)
+    {
+        return Err(BridgeError::recoverable(
+            "projectPathEscape",
+            "project deletion cannot escape managed storage",
+        ));
+    }
+    let project_id = project_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| {
+            BridgeError::recoverable(
+                "projectPathInvalid",
+                "project deletion requires a managed project directory",
+            )
+        })?;
+    parse_uuid(project_id, "projectPathInvalid")?;
+
+    if let Ok(metadata) = fs::symlink_metadata(project_dir) {
+        if metadata.file_type().is_symlink() {
+            return Err(BridgeError::recoverable(
+                "projectPathEscape",
+                "project deletion cannot follow a project-directory symlink",
+            ));
+        }
+        if !metadata.is_dir() {
+            return Err(BridgeError::recoverable(
+                "projectPathInvalid",
+                "the managed project path is not a directory",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_managed_projects_root(root: &Path) -> Result<(), BridgeError> {
+    if !root.is_absolute()
+        || root
+            .components()
+            .any(|component| component == Component::ParentDir)
+    {
+        return Err(BridgeError::recoverable(
+            "projectPathInvalid",
+            "project deletion requires an absolute managed storage root",
+        ));
+    }
+    Ok(())
+}
+
+fn project_delete_error(error: stitch_core::StitchError) -> BridgeError {
+    match error {
+        stitch_core::StitchError::Io(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            BridgeError::recoverable("projectNotFound", "the managed project was not found")
+        }
+        stitch_core::StitchError::InvalidProject(message)
+            if message.contains("outside the managed projects root") =>
+        {
+            BridgeError::recoverable(
+                "projectPathEscape",
+                "project deletion cannot escape managed storage",
+            )
+        }
+        error => core_error("projectDeleteFailed", error),
+    }
+}
+
 fn core_error(code: &str, error: impl std::fmt::Display) -> BridgeError {
     BridgeError::new(code, error.to_string())
+}
+
+fn render_bridge_error(code: &str, error: stitch_render::RenderError) -> BridgeError {
+    // Exhaustive typed mapping: every render failure category maps to a
+    // stable wire code here, never by substring matching.
+    let message = error.to_string();
+    let (mapped_code, recoverable) = match &error {
+        stitch_render::RenderError::Cancelled => ("operationCancelled", true),
+        stitch_render::RenderError::JoinRequiresReview { .. } => ("joinRequiresReview", true),
+        stitch_render::RenderError::JpegDimensionLimit { .. } => ("jpegDimensionLimit", true),
+        stitch_render::RenderError::MemoryBudgetExceeded(_) => ("memoryBudgetExceeded", true),
+        stitch_render::RenderError::SourceDecodeFailed { .. } => ("sourceDecodeFailed", true),
+        stitch_render::RenderError::Io { .. } => (code, false),
+        stitch_render::RenderError::Invalid(_) => (code, true),
+        stitch_render::RenderError::Overflow(_) => (code, false),
+    };
+    let error = if recoverable {
+        BridgeError::recoverable(mapped_code, message.clone())
+    } else {
+        BridgeError::new(mapped_code, message.clone())
+    };
+    error.with_details(message)
 }
 
 fn project_load_error(error: stitch_core::StitchError) -> BridgeError {
@@ -1960,7 +2410,10 @@ mod tests {
         cancel_operation, forget_operation, poll_operation, take_operation_result,
         BridgeProgressEvent,
     };
-    use stitch_core::types::{AlignmentResult, AlignmentStatus, SourceAsset, Stitch};
+    use stitch_core::types::{
+        AlignmentResult, AlignmentStatus, Annotation, AnnotationGeometry, AnnotationStyle,
+        AnnotationType, IngestSource, SourceAsset, Stitch,
+    };
 
     fn source(platform: &str) -> CreateProjectSource {
         CreateProjectSource {
@@ -2010,6 +2463,28 @@ mod tests {
         stitch_core::project::save_project(&document, directory.path())
             .expect("synthetic project should save");
         directory
+    }
+
+    fn managed_synthetic_project() -> (tempfile::TempDir, std::path::PathBuf) {
+        let storage = tempfile::tempdir().expect("managed storage");
+        let project_dir = storage.path().join(Uuid::new_v4().to_string());
+        let source_path = storage.path().join("source.png");
+        image::RgbaImage::from_pixel(32, 64, image::Rgba([1, 2, 3, 255]))
+            .save(&source_path)
+            .expect("write source");
+        stitch_core::project::create_project(
+            &[IngestSource {
+                source_path: source_path.to_string_lossy().into_owned(),
+                source_platform: "test".into(),
+                original_reference: None,
+                captured_at_utc: None,
+            }],
+            &project_dir,
+            true,
+            CompositionMode::Vertical,
+        )
+        .expect("create managed project");
+        (storage, project_dir)
     }
 
     fn replace_primary_with_incompatible_future_schema(
@@ -2144,6 +2619,139 @@ mod tests {
     }
 
     #[test]
+    fn discovery_thumbnail_returns_a_bounded_cache_path() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let source_path = directory.path().join("discovery-source.png");
+        image::RgbaImage::from_pixel(400, 100, image::Rgba([10, 20, 30, 255]))
+            .save(&source_path)
+            .expect("write discovery source");
+
+        let thumbnail_path =
+            request_discovery_thumbnail(source_path.to_string_lossy().into_owned(), 32)
+                .expect("discovery thumbnail");
+        let thumbnail_path = Path::new(&thumbnail_path);
+        let thumbnail = image::open(thumbnail_path).expect("read discovery thumbnail");
+
+        assert!(thumbnail_path.exists());
+        assert!(!thumbnail_path.starts_with(directory.path()));
+        assert_eq!(thumbnail.width().max(thumbnail.height()), 32);
+        assert_eq!(
+            request_discovery_thumbnail(source_path.to_string_lossy().into_owned(), 32)
+                .expect("cached discovery thumbnail"),
+            thumbnail_path.to_string_lossy()
+        );
+    }
+
+    #[test]
+    fn annotation_asset_import_normalizes_and_stays_inside_managed_project() {
+        let (storage, project_dir) = managed_synthetic_project();
+        let source_path = storage.path().join("overlay.jpg");
+        image::RgbImage::from_pixel(12, 8, image::Rgb([10, 20, 30]))
+            .save(&source_path)
+            .expect("write annotation source");
+        let managed_root = project_dir.parent().unwrap();
+
+        let relative = import_annotation_asset(
+            project_dir.to_string_lossy().into_owned(),
+            managed_root.to_string_lossy().into_owned(),
+            source_path.to_string_lossy().into_owned(),
+        )
+        .expect("import annotation asset");
+
+        assert!(relative.starts_with("annotations/assets/"));
+        let stored = project_dir.join(&relative);
+        let image = image::open(&stored).expect("read normalized annotation asset");
+        assert_eq!((image.width(), image.height()), (12, 8));
+        assert_eq!(
+            stored.parent().unwrap(),
+            project_dir.join("annotations/assets")
+        );
+    }
+
+    #[test]
+    fn annotation_asset_delete_rejects_stale_project_path_and_referenced_asset() {
+        let (storage, project_dir) = managed_synthetic_project();
+        let source_path = storage.path().join("overlay.png");
+        image::RgbaImage::from_pixel(12, 8, image::Rgba([10, 20, 30, 255]))
+            .save(&source_path)
+            .expect("write annotation source");
+        let managed_root = project_dir.parent().unwrap();
+        let relative = import_annotation_asset(
+            project_dir.to_string_lossy().into_owned(),
+            managed_root.to_string_lossy().into_owned(),
+            source_path.to_string_lossy().into_owned(),
+        )
+        .expect("import annotation asset");
+
+        let mut document = stitch_core::project::load_project(&project_dir).unwrap();
+        document.annotations.push(Annotation {
+            id: Uuid::new_v4(),
+            annotation_type: AnnotationType::ImageOverlay,
+            geometry: AnnotationGeometry {
+                x: 0.0,
+                y: 0.0,
+                width: 12.0,
+                height: 8.0,
+                points: None,
+                rotation: 0.0,
+            },
+            style: AnnotationStyle {
+                color: "#ff0000".into(),
+                stroke_width: 1.0,
+                fill_color: None,
+                font_size: None,
+                opacity: 1.0,
+                blur_radius: 0.0,
+                pixelate_block_size: 1.0,
+            },
+            text: Some(format!("image:{relative}")),
+            z_order: 0,
+            visible: true,
+        });
+        stitch_core::project::save_project(&document, &project_dir).unwrap();
+
+        let referenced = delete_annotation_asset(
+            project_dir.to_string_lossy().into_owned(),
+            managed_root.to_string_lossy().into_owned(),
+            relative.clone(),
+        )
+        .unwrap_err();
+        assert_eq!(referenced.code, "annotationAssetReferenced");
+
+        let stale_root = storage.path().join("stale-root");
+        fs::create_dir_all(&stale_root).unwrap();
+        let stale = delete_annotation_asset(
+            project_dir.to_string_lossy().into_owned(),
+            stale_root.to_string_lossy().into_owned(),
+            relative,
+        )
+        .unwrap_err();
+        assert_eq!(stale.code, "projectPathEscape");
+    }
+
+    #[test]
+    fn discovery_thumbnail_validates_source_paths_and_dimensions() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let missing_path = directory.path().join("missing.png");
+
+        let empty = request_discovery_thumbnail(" ".into(), 32).expect_err("empty source");
+        assert_eq!(empty.code, "discoveryThumbnailSourceEmpty");
+
+        let missing = request_discovery_thumbnail(missing_path.to_string_lossy().into_owned(), 32)
+            .expect_err("missing source");
+        assert_eq!(missing.code, "discoveryThumbnailSourceNotFound");
+
+        let directory_error =
+            request_discovery_thumbnail(directory.path().to_string_lossy().into_owned(), 32)
+                .expect_err("directory source");
+        assert_eq!(directory_error.code, "discoveryThumbnailSourceNotRegular");
+
+        let dimension = request_discovery_thumbnail(missing_path.to_string_lossy().into_owned(), 0)
+            .expect_err("zero dimension");
+        assert_eq!(dimension.code, "discoveryThumbnailInvalidDimension");
+    }
+
+    #[test]
     fn load_maps_future_schema_to_a_distinct_nonrecoverable_error() {
         let directory = synthetic_project(1, 16, 16);
         let (future_version, _, _) =
@@ -2166,6 +2774,57 @@ mod tests {
             (error.code.as_str(), error.recoverable),
             ("projectPrimaryMissing", true)
         );
+    }
+
+    #[test]
+    fn delete_project_removes_only_the_authoritative_project_directory() {
+        let storage = tempfile::tempdir().expect("managed projects root");
+        let project_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        let project = storage.path().join(project_id);
+        fs::create_dir_all(project.join("sources")).expect("project directory");
+        fs::write(project.join("sources/source.png"), b"managed source").expect("source");
+        let sibling = storage.path().join("keep.txt");
+        fs::write(&sibling, b"keep").expect("sibling");
+
+        delete_project(
+            project.to_string_lossy().into_owned(),
+            storage.path().to_string_lossy().into_owned(),
+        )
+        .expect("project deletion");
+
+        assert!(!project.exists());
+        assert_eq!(fs::read(&sibling).expect("sibling remains"), b"keep");
+    }
+
+    #[test]
+    fn delete_project_reports_a_missing_managed_directory() {
+        let storage = tempfile::tempdir().expect("managed projects root");
+        let project = storage.path().join("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb");
+
+        let error = delete_project(
+            project.to_string_lossy().into_owned(),
+            storage.path().to_string_lossy().into_owned(),
+        )
+        .expect_err("missing project must not report success");
+
+        assert_eq!(error.code, "projectNotFound");
+        assert!(error.recoverable);
+    }
+
+    #[test]
+    fn delete_project_rejects_a_path_escape_before_core_deletion() {
+        let storage = tempfile::tempdir().expect("managed projects root");
+        let project_id = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+        let escaped = storage.path().join("..").join(project_id);
+
+        let error = delete_project(
+            escaped.to_string_lossy().into_owned(),
+            storage.path().to_string_lossy().into_owned(),
+        )
+        .expect_err("path traversal must be rejected");
+
+        assert_eq!(error.code, "projectPathEscape");
+        assert!(error.recoverable);
     }
 
     #[test]
@@ -3441,5 +4100,65 @@ mod tests {
             fs::read(directory.path().join("project.json.recovery")).unwrap(),
             v2_json
         );
+    }
+
+    #[test]
+    fn render_failures_keep_stable_codes_and_details() {
+        let error = render_bridge_error(
+            "exportRenderFailed",
+            stitch_render::RenderError::JpegDimensionLimit {
+                width: 70_000,
+                height: 100,
+            },
+        );
+        assert_eq!(error.code, "jpegDimensionLimit");
+        assert!(error.recoverable);
+        assert_eq!(error.details.as_deref(), Some(error.message.as_str()));
+
+        let error = render_bridge_error(
+            "previewRenderFailed",
+            stitch_render::RenderError::MemoryBudgetExceeded(
+                "configured 1024-byte memory budget cannot hold one encoded row".into(),
+            ),
+        );
+        assert_eq!(error.code, "memoryBudgetExceeded");
+        assert!(error.recoverable);
+
+        // Exhaustive coverage: every variant maps to a stable code.
+        for (error, expected) in [
+            (
+                stitch_render::RenderError::Cancelled,
+                "operationCancelled",
+            ),
+            (
+                stitch_render::RenderError::JoinRequiresReview {
+                    above_source: "a".into(),
+                    below_source: "b".into(),
+                },
+                "joinRequiresReview",
+            ),
+            (
+                stitch_render::RenderError::SourceDecodeFailed {
+                    path: "s.png".into(),
+                    detail: "bad".into(),
+                },
+                "sourceDecodeFailed",
+            ),
+            (
+                stitch_render::RenderError::io("/tmp/x", "denied"),
+                "exportRenderFailed",
+            ),
+            (
+                stitch_render::RenderError::invalid("bad input"),
+                "exportRenderFailed",
+            ),
+            (
+                stitch_render::RenderError::Overflow("overflow".into()),
+                "exportRenderFailed",
+            ),
+        ] {
+            let mapped = render_bridge_error("exportRenderFailed", error);
+            assert_eq!(mapped.code, expected);
+        }
     }
 }

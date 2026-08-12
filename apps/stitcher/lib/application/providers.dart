@@ -34,6 +34,15 @@ final stitchEngineProvider = Provider<StitchEngineGateway>((ref) {
   return const UnavailableStitchEngineGateway();
 });
 
+/// A thumbnail is a short Rust call, not a cancellable operation. Auto-dispose
+/// drops the result when discovery tiles leave the tree without retaining
+/// source paths or cache state in the project model.
+final discoveryThumbnailProvider = FutureProvider.autoDispose
+    .family<String, String>((ref, sourcePath) {
+      final engine = ref.watch(stitchEngineProvider);
+      return engine.requestDiscoveryThumbnail(sourcePath);
+    });
+
 final appIndexRepositoryProvider = Provider<AppIndexRepository>((ref) {
   final storage = ref
       .watch(platformServicesProvider)
@@ -131,10 +140,9 @@ final memoryBudgetMiBProvider = Provider<int>(
 /// cancellation stay in one Riverpod-owned state machine so a route change
 /// cannot leave a second, stale progress model behind.
 final processingOperationProvider =
-    StateNotifierProvider<
-      ProcessingOperationController,
-      OperationStatus
-    >((ref) => ProcessingOperationController());
+    StateNotifierProvider<ProcessingOperationController, OperationStatus>(
+      (ref) => ProcessingOperationController(),
+    );
 
 class ProcessingOperationController extends StateNotifier<OperationStatus> {
   ProcessingOperationController() : super(const OperationStatus());
@@ -144,6 +152,12 @@ class ProcessingOperationController extends StateNotifier<OperationStatus> {
   void update(OperationStatus status) => state = status;
 
   void reset() => state = const OperationStatus();
+
+  void resetIf(String? operationId) {
+    if (state.operationId == null || operationId == state.operationId) {
+      reset();
+    }
+  }
 
   Future<void> cancel(StitchEngineGateway engine) async {
     final operationId = state.operationId;
@@ -233,6 +247,7 @@ class AppSettingsState {
   final bool onboardingCompleted;
   final bool loaded;
   final String? persistenceError;
+  final String? persistenceErrorCode;
 
   const AppSettingsState({
     required this.copySourcesIntoProject,
@@ -242,6 +257,7 @@ class AppSettingsState {
     this.onboardingCompleted = false,
     this.loaded = false,
     this.persistenceError,
+    this.persistenceErrorCode,
   });
 
   factory AppSettingsState.defaults({required bool constrainedMemory}) {
@@ -262,6 +278,7 @@ class AppSettingsState {
     bool? onboardingCompleted,
     bool? loaded,
     String? persistenceError,
+    String? persistenceErrorCode,
     bool clearPersistenceError = false,
   }) {
     return AppSettingsState(
@@ -277,6 +294,9 @@ class AppSettingsState {
       persistenceError: clearPersistenceError
           ? null
           : persistenceError ?? this.persistenceError,
+      persistenceErrorCode: clearPersistenceError
+          ? null
+          : persistenceErrorCode ?? this.persistenceErrorCode,
     );
   }
 }
@@ -338,6 +358,7 @@ class AppSettingsController extends StateNotifier<AppSettingsState> {
       state = state.copyWith(
         loaded: true,
         persistenceError: 'Saved settings could not be loaded.',
+        persistenceErrorCode: 'settings_restore_failed',
       );
     }
   }
@@ -393,6 +414,7 @@ class AppSettingsController extends StateNotifier<AppSettingsState> {
       if (!mounted) return;
       state = state.copyWith(
         persistenceError: 'A settings change could not be saved.',
+        persistenceErrorCode: 'settings_save_failed',
       );
     }
   }
@@ -446,6 +468,18 @@ class UnavailableStitchEngineGateway implements StitchEngineGateway {
   }
 
   @override
+  Future<void> deleteProject(String projectId) =>
+      Future<void>.error(EngineUnavailableException(_availabilityMessage));
+
+  @override
+  Future<String> importAnnotationAsset(String projectId, String sourcePath) =>
+      Future<String>.error(EngineUnavailableException(_availabilityMessage));
+
+  @override
+  Future<void> deleteAnnotationAsset(String projectId, String relativePath) =>
+      Future<void>.error(EngineUnavailableException(_availabilityMessage));
+
+  @override
   Future<ProjectDescriptor> addProjectSources(
     String projectId,
     List<ProjectSourceDraft> sources, {
@@ -472,6 +506,12 @@ class UnavailableStitchEngineGateway implements StitchEngineGateway {
   }) {
     throw EngineUnavailableException(_availabilityMessage);
   }
+
+  @override
+  Future<String> requestDiscoveryThumbnail(
+    String sourcePath, {
+    int maxDimension = discoveryThumbnailMaxDimension,
+  }) => Future<String>.error(EngineUnavailableException(_availabilityMessage));
 
   @override
   Future<ProjectDescriptor> loadProject(String projectId) =>
@@ -526,19 +566,27 @@ class UnavailableStitchEngineGateway implements StitchEngineGateway {
   );
 
   @override
-  Future<ProjectDescriptor> resetSeamToAutomatic(String projectId, String joinId) =>
-      Future<ProjectDescriptor>.error(EngineUnavailableException(_availabilityMessage));
+  Future<ProjectDescriptor> resetSeamToAutomatic(
+    String projectId,
+    String joinId,
+  ) => Future<ProjectDescriptor>.error(
+    EngineUnavailableException(_availabilityMessage),
+  );
 
   @override
   Future<ProjectDescriptor> deleteMasksAt(
     String projectId,
     String seamId,
     List<int> maskIndices,
-  ) => Future<ProjectDescriptor>.error(EngineUnavailableException(_availabilityMessage));
+  ) => Future<ProjectDescriptor>.error(
+    EngineUnavailableException(_availabilityMessage),
+  );
 
   @override
   Future<ProjectDescriptor> clearMasks(String projectId, String seamId) =>
-      Future<ProjectDescriptor>.error(EngineUnavailableException(_availabilityMessage));
+      Future<ProjectDescriptor>.error(
+        EngineUnavailableException(_availabilityMessage),
+      );
 
   @override
   Future<ProjectDescriptor> updateAnnotations(

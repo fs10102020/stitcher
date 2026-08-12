@@ -1,25 +1,111 @@
 # Cross-Platform Stitch Privacy
 
-Cross-Platform Stitch is an offline image-processing application. It does not require an account and does not include advertising, analytics, telemetry, tracking pixels, or a cloud-processing service.
+Cross-Platform Stitch is an offline image-processing application. It does not
+require an account and the product has no advertising, analytics, telemetry,
+tracking pixels, cloud image-processing service, or application-operated
+network service.
 
-## Data the app handles
+This policy describes the current implementation. It is reviewed with every
+release and whenever storage, permissions, sharing, recording import, or
+distribution metadata changes.
 
-The app processes only content selected or made available by you, including screenshots, imported images, screen recordings, project documents, annotations, watched-folder paths, and exported files. Full-resolution image processing happens locally in the bundled Rust engine. Project data and app-index settings remain on your device.
+## Data the App Handles
 
-On Android, the app uses system media permissions and MediaStore to discover screenshots when that feature is enabled, receive images you share to the app, save exports, and request deletion through the operating system's confirmation flow. On desktop platforms, watched folders and file access are limited to locations you choose or locations exposed through the operating system's standard file and folder APIs.
+The app handles content you select or make available to it, including:
 
-## Network use
+- screenshots and other PNG/JPEG images;
+- screen recordings selected for frame staging;
+- project documents, source metadata, joins, crops, annotations, and exports;
+- watched-folder paths and application-index settings; and
+- opaque platform references needed for a platform action such as sharing or
+  offering original-media cleanup.
 
-The application does not upload projects, source images, exports, usage data, or diagnostics. Normal application features do not require a network connection. Operating-system package managers, app stores, and external applications you choose for sharing may have their own network behavior and privacy policies.
+Full-resolution image processing happens locally in the Rust engine. Flutter
+receives paths to bounded previews and portable metadata, not full-resolution
+pixel buffers. Android content URIs are resolved by the Android adapter before
+Rust processing; Rust never dereferences them. Desktop video import runs a
+user-installed `ffmpeg`/`ffprobe` process when configured. FFmpeg is not bundled
+with the app.
 
-## Storage and deletion
+Android screenshot discovery is foreground-only and uses MediaStore after the
+relevant media permission or user-selected access has been granted. Desktop
+discovery and watched folders use locations exposed by the operating system or
+folders you explicitly choose. A watched-folder path is stored in the local
+application index; watching is not a background cloud service.
 
-Managed projects contain local copies of their source files. Referenced desktop projects retain paths to files you chose instead. Temporary share/import files are removed by the platform adapter according to its cleanup policy. Deleting a project or export removes only the selected local app data; deleting original media is always a separate, explicit action and may require operating-system confirmation.
+## Network Use
+
+Normal product features do not upload projects, source images, recordings,
+exports, usage data, or diagnostics and do not require a network connection.
+The production Android package does not request the broad `INTERNET`
+permission. Operating-system package managers, app stores, timestamp services
+used during a Windows release build, and external applications you choose for
+sharing have their own network behavior and privacy policies; those are not app
+data services.
+
+## Local Storage and Retention
+
+| Data | Location and retention |
+| --- | --- |
+| Managed project sources, `project.json`, recovery copy, analysis, previews, and project exports | App-managed project storage until you delete the project or remove the files yourself. Managed source copies are not automatically deleted after export. |
+| Referenced desktop sources | The user-selected original path. Deleting a project does not delete the referenced original file. |
+| Recent projects, settings, watched folders, and export presets | The disposable local Drift application index until removed or reset. An index recovery rebuild can quarantine this index; it does not delete portable project directories. |
+| Desktop clipboard and recording frames | An app-owned operating-system temporary directory. Selected temporary inputs are copied into a durable project before cleanup; removed, rejected, cancelled, and failed staging is cleaned up on a best-effort basis. The current desktop adapter has no periodic 24-hour janitor. |
+| Android normalized imports and staged recording frames | Android app cache. Successful handoff or explicit removal requests cleanup; on app attach, the adapter attempts to delete files older than 24 hours while protecting pending shared-image entries. Process death can leave files until that cleanup runs. |
+| Android outbound share files and sliced-export staging | Android app cache. The adapter attempts to remove entries older than 24 hours and removes completed staging when the platform handoff succeeds. Cleanup is best effort and the operating system may clear cache earlier. |
+| Desktop exports | The user-selected destination. The app does not claim ownership of that file and does not periodically delete it. |
+| Android exports | A durable MediaStore or user-selected SAF destination after finalization. The temporary engine output is deleted on a best-effort basis after the durable handoff. |
+
+The Android shared-image queue is persisted locally until the project and its
+analysis are durable. Acknowledging that queue does not delete the original
+MediaStore item; it only permits cleanup of the app-owned normalized copy.
+Temporary cleanup is path-bounded to app-owned roots and does not delete
+arbitrary user files.
+
+Android project files are excluded from cloud backup and device-to-device
+transfer by the checked-in backup rules. Desktop projects are not synchronized
+by the app. Users who copy a project directory themselves are responsible for
+the destination's storage and backup policy.
+
+## Deletion
+
+Deleting a project through the app removes its managed project directory and
+the corresponding disposable index entry. It does not delete referenced
+desktop originals, MediaStore originals, or exports already written to a
+user-owned destination. Removing an index entry is not a substitute for
+deleting a portable project directory outside the project-delete action.
+
+Original-media cleanup is a separate action offered only after durable export.
+The current Android adapter accepts item-level MediaStore references and asks
+the operating system to move them to trash with user confirmation. Desktop
+referenced files are not deleted by this action. No original source is removed
+merely because it was imported or stitched.
 
 ## Sharing
 
-When you invoke Share, Open, or Reveal, the app hands the selected export to the operating system or another application you choose. The recipient's privacy practices apply after that handoff.
+When you invoke Share, Open, or Reveal, the app hands the selected export or
+reference to the operating system or another application you choose. The
+recipient's privacy practices apply after that handoff. Android sharing may
+create a short-lived app-cache copy so a content URI can be granted safely;
+that copy is subject to the outbound cache cleanup described above.
+
+## Store-Facing Wording
+
+Accurate distribution wording is: "Processes selected screenshots and
+recording frames locally; no account, ads, analytics, telemetry, or cloud
+processing." It is also accurate to say that Android uses its system media
+decoder and desktop recording import requires user-installed `ffmpeg` and
+`ffprobe` when that optional control is available.
+
+Store and release notes must not claim that FFmpeg is bundled, that temporary
+files disappear synchronously after every process death, that original media
+is deleted automatically, or that a Windows end-to-end journey has passed
+without hosted evidence. A store description must not imply that an export is
+cloud-backed or that
+unsupported platforms have the Android or desktop adapter capabilities.
 
 ## Changes
 
-Material changes to this policy will be recorded with the source release that introduces them. The offline-only, no-account, no-ads, and no-telemetry promises are product requirements, not optional settings.
+Material changes to this policy are recorded with the source release that
+introduces them. The offline-only, no-account, no-ads, and no-telemetry
+promises are product requirements, not optional settings.

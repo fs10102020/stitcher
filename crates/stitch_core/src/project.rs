@@ -13,6 +13,19 @@ use std::fs::File;
 const PROJECT_FILE: &str = "project.json";
 const RECOVERY_FILE: &str = "project.json.recovery";
 const THUMBNAIL_MAX_DIMENSION: u32 = 512;
+const MAX_ANNOTATION_COORDINATE: f64 = 1_000_000_000.0;
+const MAX_ANNOTATION_ROTATION: f64 = 360_000.0;
+const MAX_ANNOTATION_EFFECT_SIZE: f64 = 4_096.0;
+const MAX_ANNOTATION_TEXT_BYTES: usize = 64 * 1024;
+const MAX_PROJECT_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_PROJECT_SOURCES: usize = 4_096;
+const MAX_PROJECT_STITCHES: usize = 8_192;
+const MAX_PROJECT_ANNOTATIONS: usize = 4_096;
+const MAX_PROJECT_POINTS: usize = 1_000_000;
+const MAX_PROJECT_MASKS_PER_STITCH: usize = 1_024;
+const MAX_PROJECT_PATH_BYTES: usize = 4_096;
+const MAX_PROJECT_METADATA_BYTES: usize = 1_024;
+const MAX_PROJECT_DIMENSION: u64 = 100_000;
 
 /// Creates a project from validated image sources and persists it in a single
 /// commit.
@@ -23,6 +36,50 @@ const THUMBNAIL_MAX_DIMENSION: u32 = 512;
 /// Managed copies remain the safe default and are mandatory for Android
 /// callers at the bridge layer.
 pub fn create_project(
+    sources: &[IngestSource],
+    project_dir: &Path,
+    copy_sources_into_project: bool,
+    composition_mode: CompositionMode,
+) -> Result<ProjectDocument, StitchError> {
+    let parent = project_dir
+        .parent()
+        .ok_or_else(|| StitchError::InvalidProject("project directory has no parent".into()))?;
+    fs::create_dir_all(parent)?;
+    if fs::symlink_metadata(project_dir).is_ok() {
+        return Err(StitchError::InvalidProject(
+            "project directory already exists".into(),
+        ));
+    }
+
+    let staging_dir = loop {
+        let candidate = parent.join(format!(".project-create-{}", Uuid::new_v4()));
+        match fs::symlink_metadata(&candidate) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break candidate,
+            Ok(_) => continue,
+            Err(error) => return Err(error.into()),
+        }
+    };
+    let result = create_project_in_directory(
+        sources,
+        &staging_dir,
+        copy_sources_into_project,
+        composition_mode,
+    );
+    let document = match result {
+        Ok(document) => document,
+        Err(error) => {
+            let _ = fs::remove_dir_all(&staging_dir);
+            return Err(error);
+        }
+    };
+    if let Err(error) = fs::rename(&staging_dir, project_dir) {
+        let _ = fs::remove_dir_all(&staging_dir);
+        return Err(error.into());
+    }
+    Ok(document)
+}
+
+fn create_project_in_directory(
     sources: &[IngestSource],
     project_dir: &Path,
     copy_sources_into_project: bool,
@@ -185,11 +242,89 @@ pub fn load_project(project_dir: &Path) -> Result<ProjectDocument, StitchError> 
     }
 }
 
+/// Delete a project directory that is an immediate child of the managed
+/// projects root. The directory is first renamed within that root, making the
+/// removal atomic from the perspective of project enumeration. If recursive
+/// removal fails, the rename is rolled back; if that rollback also fails, the
+/// error names the orphaned staging directory for the bridge to quarantine.
+pub fn delete_project(project_dir: &Path, managed_projects_root: &Path) -> Result<(), StitchError> {
+    let managed_root = managed_projects_root.canonicalize()?;
+    if !managed_root.is_dir() {
+        return Err(StitchError::InvalidProject(
+            "managed projects root is not a directory".into(),
+        ));
+    }
+
+    let parent = project_dir
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .ok_or_else(|| {
+            StitchError::InvalidProject("project directory has no managed parent".into())
+        })?
+        .canonicalize()?;
+    if parent != managed_root {
+        return Err(StitchError::InvalidProject(
+            "project directory is outside the managed projects root".into(),
+        ));
+    }
+    let name = project_dir.file_name().ok_or_else(|| {
+        StitchError::InvalidProject("project directory has no managed name".into())
+    })?;
+    let candidate = managed_root.join(name);
+    let metadata = match fs::symlink_metadata(&candidate) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    if metadata.file_type().is_symlink() {
+        return Err(StitchError::InvalidProject(
+            "project directory must not be a symbolic link".into(),
+        ));
+    }
+    if !metadata.is_dir() {
+        return Err(StitchError::InvalidProject(
+            "project path is not a directory".into(),
+        ));
+    }
+    let canonical_candidate = candidate.canonicalize()?;
+    if canonical_candidate.parent() != Some(managed_root.as_path()) {
+        return Err(StitchError::InvalidProject(
+            "project directory is outside the managed projects root".into(),
+        ));
+    }
+
+    let staging = loop {
+        let path = managed_root.join(format!(".project-delete-{}", Uuid::new_v4()));
+        match fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break path,
+            Ok(_) => continue,
+            Err(error) => return Err(error.into()),
+        }
+    };
+    fs::rename(&canonical_candidate, &staging)?;
+
+    match fs::remove_dir_all(&staging) {
+        Ok(()) => {
+            sync_directory(&managed_root)?;
+            Ok(())
+        }
+        Err(primary) => match fs::rename(&staging, &canonical_candidate) {
+            Ok(()) => Err(primary.into()),
+            Err(rollback) => Err(StitchError::InvalidProject(format!(
+                "project deletion failed; orphaned staging directory {}; rollback failed: {}",
+                staging.display(),
+                rollback
+            ))),
+        },
+    }
+}
+
 pub fn save_project(doc: &ProjectDocument, project_dir: &Path) -> Result<(), StitchError> {
     // Placements are a portable snapshot for Dart and other readers. Rebuild a
     // clone so callers cannot accidentally persist stale geometry after an
     // alignment, manual seam, reorder, or composition-mode change.
     let mut normalized = doc.clone();
+    normalize_annotation_opacity(&mut normalized);
     normalized.rebuild_source_placements();
     validate_project(&normalized)?;
     let project_json = serde_json::to_vec_pretty(&normalized)
@@ -209,6 +344,17 @@ pub fn save_project(doc: &ProjectDocument, project_dir: &Path) -> Result<(), Sti
     Ok(())
 }
 
+/// Solid redactions are a safety boundary, not a user-adjustable alpha value.
+/// Normalize them while loading and saving so every document consumer sees the
+/// same opaque representation, including documents written by older builds.
+pub fn normalize_annotation_opacity(doc: &mut ProjectDocument) {
+    for annotation in &mut doc.annotations {
+        if matches!(annotation.annotation_type, AnnotationType::SolidRedaction) {
+            annotation.style.opacity = 1.0;
+        }
+    }
+}
+
 pub fn validate_project(doc: &ProjectDocument) -> Result<(), StitchError> {
     if doc.version != PROJECT_SCHEMA_VERSION {
         return Err(schema_incompatible_error(&doc.version));
@@ -221,6 +367,21 @@ pub fn validate_project(doc: &ProjectDocument) -> Result<(), StitchError> {
     if doc.sources.is_empty() {
         return Err(StitchError::InvalidProject("no sources".into()));
     }
+    if doc.sources.len() > MAX_PROJECT_SOURCES {
+        return Err(StitchError::InvalidProject(
+            "project contains too many sources".into(),
+        ));
+    }
+    if doc.stitches.len() > MAX_PROJECT_STITCHES {
+        return Err(StitchError::InvalidProject(
+            "project contains too many stitches".into(),
+        ));
+    }
+    if doc.annotations.len() > MAX_PROJECT_ANNOTATIONS {
+        return Err(StitchError::InvalidProject(
+            "project contains too many annotations".into(),
+        ));
+    }
 
     let mut source_ids = HashSet::with_capacity(doc.sources.len());
     for source in &doc.sources {
@@ -230,9 +391,13 @@ pub fn validate_project(doc: &ProjectDocument) -> Result<(), StitchError> {
                 source.id
             )));
         }
-        if source.width == 0 || source.height == 0 {
+        if source.width == 0
+            || source.height == 0
+            || u64::from(source.width) > MAX_PROJECT_DIMENSION
+            || u64::from(source.height) > MAX_PROJECT_DIMENSION
+        {
             return Err(StitchError::InvalidProject(format!(
-                "source has zero dimensions: {}",
+                "source dimensions are invalid or too large: {}",
                 source.id
             )));
         }
@@ -240,6 +405,19 @@ pub fn validate_project(doc: &ProjectDocument) -> Result<(), StitchError> {
             return Err(StitchError::InvalidProject(format!(
                 "source has invalid local path: {}",
                 source.local_path
+            )));
+        }
+        if source.local_path.len() > MAX_PROJECT_PATH_BYTES
+            || source
+                .original_reference
+                .as_ref()
+                .is_some_and(|path| path.len() > MAX_PROJECT_PATH_BYTES)
+            || source.mime_type.len() > MAX_PROJECT_METADATA_BYTES
+            || source.source_platform.len() > MAX_PROJECT_METADATA_BYTES
+        {
+            return Err(StitchError::InvalidProject(format!(
+                "source metadata is too large: {}",
+                source.id
             )));
         }
         if !is_sha256_hash(&source.content_hash) {
@@ -262,48 +440,82 @@ pub fn validate_project(doc: &ProjectDocument) -> Result<(), StitchError> {
         }
     }
 
-    if !doc.source_placements.is_empty() {
-        if doc.source_placements.len() != doc.sources.len() {
-            return Err(StitchError::InvalidProject(
-                "source placement count must match source count".into(),
-            ));
-        }
+    if doc.source_placements.len() != doc.sources.len() {
+        return Err(StitchError::InvalidProject(
+            "source placement count must match source count".into(),
+        ));
+    }
 
-        let mut placed_ids = HashSet::with_capacity(doc.source_placements.len());
-        for placement in &doc.source_placements {
-            if !placed_ids.insert(placement.source_id) {
-                return Err(StitchError::InvalidProject(format!(
-                    "duplicate source placement: {}",
+    let mut placed_ids = HashSet::with_capacity(doc.source_placements.len());
+    for placement in &doc.source_placements {
+        if !placed_ids.insert(placement.source_id) {
+            return Err(StitchError::InvalidProject(format!(
+                "duplicate source placement: {}",
+                placement.source_id
+            )));
+        }
+        let source = doc
+            .sources
+            .iter()
+            .find(|source| source.id == placement.source_id)
+            .ok_or_else(|| {
+                StitchError::InvalidProject(format!(
+                    "placement references unknown source: {}",
                     placement.source_id
-                )));
-            }
-            let source = doc
-                .sources
-                .iter()
-                .find(|source| source.id == placement.source_id)
-                .ok_or_else(|| {
-                    StitchError::InvalidProject(format!(
-                        "placement references unknown source: {}",
-                        placement.source_id
-                    ))
-                })?;
+                ))
+            })?;
+        placement
+            .x
+            .checked_add(i64::from(source.width))
+            .and_then(|_| placement.y.checked_add(i64::from(source.height)))
+            .ok_or_else(|| {
+                StitchError::InvalidProject(format!(
+                    "source placement overflows canvas coordinates: {}",
+                    placement.source_id
+                ))
+            })?;
+    }
+
+    if doc.source_placements != doc.resolved_source_placements() {
+        return Err(StitchError::InvalidProject(
+            "source placements are stale or inconsistent with project geometry".into(),
+        ));
+    }
+    let mut min_x = 0_i64;
+    let mut min_y = 0_i64;
+    let mut max_x = 0_i64;
+    let mut max_y = 0_i64;
+    for placement in &doc.source_placements {
+        let source = doc
+            .sources
+            .iter()
+            .find(|source| source.id == placement.source_id)
+            .ok_or_else(|| StitchError::InvalidProject("placement source is missing".into()))?;
+        min_x = min_x.min(placement.x);
+        min_y = min_y.min(placement.y);
+        max_x = max_x.max(
             placement
                 .x
                 .checked_add(i64::from(source.width))
-                .and_then(|_| placement.y.checked_add(i64::from(source.height)))
                 .ok_or_else(|| {
-                    StitchError::InvalidProject(format!(
-                        "source placement overflows canvas coordinates: {}",
-                        placement.source_id
-                    ))
-                })?;
-        }
-
-        if doc.source_placements != doc.resolved_source_placements() {
-            return Err(StitchError::InvalidProject(
-                "source placements are stale or inconsistent with project geometry".into(),
-            ));
-        }
+                    StitchError::InvalidProject("placement exceeds canvas coordinates".into())
+                })?,
+        );
+        max_y = max_y.max(
+            placement
+                .y
+                .checked_add(i64::from(source.height))
+                .ok_or_else(|| {
+                    StitchError::InvalidProject("placement exceeds canvas coordinates".into())
+                })?,
+        );
+    }
+    let canvas_width = u64::try_from(max_x.saturating_sub(min_x)).unwrap_or(u64::MAX);
+    let canvas_height = u64::try_from(max_y.saturating_sub(min_y)).unwrap_or(u64::MAX);
+    if canvas_width > MAX_PROJECT_DIMENSION || canvas_height > MAX_PROJECT_DIMENSION {
+        return Err(StitchError::InvalidProject(
+            "project canvas dimensions are too large".into(),
+        ));
     }
 
     let mut stitch_ids = HashSet::with_capacity(doc.stitches.len());
@@ -438,6 +650,12 @@ pub fn validate_project(doc: &ProjectDocument) -> Result<(), StitchError> {
                 stitch.id
             )));
         }
+        if stitch.floating_masks.len() > MAX_PROJECT_MASKS_PER_STITCH {
+            return Err(StitchError::InvalidProject(format!(
+                "stitch contains too many floating masks: {}",
+                stitch.id
+            )));
+        }
         if stitch.floating_masks.iter().any(|mask| {
             mask.width == 0
                 || mask.height == 0
@@ -477,41 +695,23 @@ pub fn validate_project(doc: &ProjectDocument) -> Result<(), StitchError> {
                 annotation.id
             )));
         }
-        let geometry = &annotation.geometry;
-        let geometry_values = [
-            geometry.x,
-            geometry.y,
-            geometry.width,
-            geometry.height,
-            geometry.rotation,
-        ];
-        if geometry_values.iter().any(|value| !value.is_finite())
-            || geometry.width < 0.0
-            || geometry.height < 0.0
-            || geometry
-                .points
-                .as_ref()
-                .is_some_and(|points| points.iter().any(|(x, y)| !x.is_finite() || !y.is_finite()))
-        {
-            return Err(StitchError::InvalidProject(format!(
-                "annotation has invalid geometry: {}",
-                annotation.id
-            )));
-        }
-        if !annotation.style.stroke_width.is_finite()
-            || annotation.style.stroke_width < 0.0
-            || !annotation.style.opacity.is_finite()
-            || !(0.0..=1.0).contains(&annotation.style.opacity)
-            || annotation
-                .style
-                .font_size
-                .is_some_and(|size| !size.is_finite() || size <= 0.0)
-        {
-            return Err(StitchError::InvalidProject(format!(
-                "annotation has invalid style: {}",
-                annotation.id
-            )));
-        }
+        validate_annotation(annotation)?;
+    }
+    let point_count = doc
+        .stitches
+        .iter()
+        .map(|stitch| stitch.seam_path.len())
+        .chain(
+            doc.annotations
+                .iter()
+                .map(|annotation| annotation.geometry.points.as_ref().map_or(0, Vec::len)),
+        )
+        .try_fold(0usize, usize::checked_add)
+        .ok_or_else(|| StitchError::InvalidProject("project geometry is too large".into()))?;
+    if point_count > MAX_PROJECT_POINTS {
+        return Err(StitchError::InvalidProject(
+            "project contains too many geometry points".into(),
+        ));
     }
 
     if let Some(crop) = doc.crop {
@@ -543,6 +743,216 @@ pub fn validate_project(doc: &ProjectDocument) -> Result<(), StitchError> {
     }
 
     Ok(())
+}
+
+fn validate_annotation(annotation: &Annotation) -> Result<(), StitchError> {
+    let geometry = &annotation.geometry;
+    if !geometry.x.is_finite()
+        || !geometry.y.is_finite()
+        || !geometry.width.is_finite()
+        || !geometry.height.is_finite()
+        || !geometry.rotation.is_finite()
+        || geometry.width <= 0.0
+        || geometry.height <= 0.0
+        || geometry.x.abs() > MAX_ANNOTATION_COORDINATE
+        || geometry.y.abs() > MAX_ANNOTATION_COORDINATE
+        || geometry.width > MAX_ANNOTATION_COORDINATE
+        || geometry.height > MAX_ANNOTATION_COORDINATE
+        || geometry.rotation.abs() > MAX_ANNOTATION_ROTATION
+    {
+        return Err(StitchError::InvalidProject(
+            "annotation geometry is invalid".into(),
+        ));
+    }
+
+    if geometry.points.as_ref().is_some_and(|points| {
+        points.iter().any(|&(x, y)| {
+            !x.is_finite()
+                || !y.is_finite()
+                || x.abs() > MAX_ANNOTATION_COORDINATE
+                || y.abs() > MAX_ANNOTATION_COORDINATE
+        })
+    }) {
+        return Err(StitchError::InvalidProject(
+            "annotation geometry points are invalid".into(),
+        ));
+    }
+
+    let style = &annotation.style;
+    if !is_annotation_color(&style.color)
+        || style
+            .fill_color
+            .as_deref()
+            .is_some_and(|color| !is_annotation_color(color))
+        || style.fill_color.is_some()
+            && !matches!(
+                annotation.annotation_type,
+                AnnotationType::Rectangle
+                    | AnnotationType::Ellipse
+                    | AnnotationType::Highlight
+                    | AnnotationType::SolidRedaction
+            )
+        || !style.stroke_width.is_finite()
+        || !(0.0..=MAX_ANNOTATION_EFFECT_SIZE).contains(&style.stroke_width)
+        || !style.opacity.is_finite()
+        || !(0.0..=1.0).contains(&style.opacity)
+        || matches!(annotation.annotation_type, AnnotationType::SolidRedaction)
+            && (style.opacity - 1.0).abs() > f64::EPSILON
+        || style.font_size.is_some_and(|size| {
+            !size.is_finite() || !(0.0..=MAX_ANNOTATION_EFFECT_SIZE).contains(&size) || size <= 0.0
+        })
+        || style.font_size.is_some()
+            && !matches!(
+                annotation.annotation_type,
+                AnnotationType::Text | AnnotationType::Watermark
+            )
+        || !style.blur_radius.is_finite()
+        || !(0.0..=MAX_ANNOTATION_EFFECT_SIZE).contains(&style.blur_radius)
+        || !style.pixelate_block_size.is_finite()
+        || !(0.0..=MAX_ANNOTATION_EFFECT_SIZE).contains(&style.pixelate_block_size)
+    {
+        return Err(StitchError::InvalidProject(
+            "annotation style is invalid".into(),
+        ));
+    }
+
+    let points = geometry.points.as_deref();
+    let text = annotation.text.as_deref();
+    let path_types = matches!(
+        annotation.annotation_type,
+        AnnotationType::Line | AnnotationType::Arrow | AnnotationType::FreehandPath
+    );
+    if let Some(points) = points {
+        let required_points = match annotation.annotation_type {
+            AnnotationType::Line | AnnotationType::Arrow => 2,
+            AnnotationType::FreehandPath => 2,
+            _ => 0,
+        };
+        if required_points == 0 || points.len() < required_points {
+            return Err(StitchError::InvalidProject(
+                "annotation point payload is invalid for its type".into(),
+            ));
+        }
+        if matches!(
+            annotation.annotation_type,
+            AnnotationType::Line | AnnotationType::Arrow
+        ) && points.len() != 2
+        {
+            return Err(StitchError::InvalidProject(
+                "annotation point payload is invalid for its type".into(),
+            ));
+        }
+        let right = geometry.x + geometry.width;
+        let bottom = geometry.y + geometry.height;
+        if points
+            .iter()
+            .any(|&(x, y)| x < geometry.x || x > right || y < geometry.y || y > bottom)
+        {
+            return Err(StitchError::InvalidProject(
+                "annotation points fall outside their geometry".into(),
+            ));
+        }
+    } else if path_types {
+        return Err(StitchError::InvalidProject(
+            "annotation point payload is required for its type".into(),
+        ));
+    }
+    if !path_types && points.is_some() {
+        return Err(StitchError::InvalidProject(
+            "annotation point payload is invalid for its type".into(),
+        ));
+    }
+
+    if text.is_some_and(|value| value.is_empty() || value.len() > MAX_ANNOTATION_TEXT_BYTES) {
+        return Err(StitchError::InvalidProject(
+            "annotation text is invalid".into(),
+        ));
+    }
+
+    match annotation.annotation_type {
+        AnnotationType::Text => {
+            if text.is_none() || text.is_some_and(|value| value.trim().is_empty()) {
+                return Err(StitchError::InvalidProject(
+                    "text annotation requires non-empty text".into(),
+                ));
+            }
+            if style.font_size.is_none() {
+                return Err(StitchError::InvalidProject(
+                    "text annotation requires a font size".into(),
+                ));
+            }
+        }
+        AnnotationType::Watermark => {
+            let Some(text) = text.filter(|value| !value.trim().is_empty()) else {
+                return Err(StitchError::InvalidProject(
+                    "watermark annotation requires non-empty text".into(),
+                ));
+            };
+            if style.font_size.is_none() {
+                return Err(StitchError::InvalidProject(
+                    "watermark annotation requires a font size".into(),
+                ));
+            }
+            if let Some(asset) = text.strip_prefix("image:") {
+                if !is_safe_annotation_asset_path(asset) {
+                    return Err(StitchError::InvalidProject(
+                        "watermark image path is invalid".into(),
+                    ));
+                }
+            }
+        }
+        AnnotationType::ImageOverlay => {
+            let Some(asset) = text.and_then(|value| value.strip_prefix("image:").or(Some(value)))
+            else {
+                return Err(StitchError::InvalidProject(
+                    "image overlay requires an asset path".into(),
+                ));
+            };
+            if !is_safe_annotation_asset_path(asset) {
+                return Err(StitchError::InvalidProject(
+                    "image overlay asset path is invalid".into(),
+                ));
+            }
+        }
+        AnnotationType::BlurRegion if style.blur_radius <= 0.0 => {
+            return Err(StitchError::InvalidProject(
+                "blur annotation requires a positive radius".into(),
+            ));
+        }
+        AnnotationType::PixelateRegion if style.pixelate_block_size <= 0.0 => {
+            return Err(StitchError::InvalidProject(
+                "pixelate annotation requires a positive block size".into(),
+            ));
+        }
+        _ => {
+            if text.is_some() {
+                return Err(StitchError::InvalidProject(
+                    "annotation text is invalid for its type".into(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn is_annotation_color(value: &str) -> bool {
+    let value = value.strip_prefix('#').unwrap_or(value);
+    (value.len() == 6 || value.len() == 8) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn is_safe_annotation_asset_path(value: &str) -> bool {
+    if value.trim().is_empty() || value.starts_with('/') || value.starts_with('\\') {
+        return false;
+    }
+    let normalized = value.replace('\\', "/");
+    if normalized.contains(':') {
+        return false;
+    }
+    let path = Path::new(&normalized);
+    !path.is_absolute()
+        && path
+            .components()
+            .all(|component| matches!(component, Component::Normal(_)))
 }
 
 pub fn recover_project(project_dir: &Path) -> Result<ProjectDocument, StitchError> {
@@ -594,6 +1004,11 @@ struct ProjectDocumentHeader {
 /// Any other version — older, newer, or differently shaped — is incompatible
 /// and is never migrated; the caller's files are left untouched.
 fn read_document_bytes(data: &[u8]) -> Result<ProjectDocument, StitchError> {
+    if data.len() > MAX_PROJECT_DOCUMENT_BYTES {
+        return Err(StitchError::InvalidProject(
+            "project document exceeds the supported size limit".into(),
+        ));
+    }
     let header: ProjectDocumentHeader =
         serde_json::from_slice(data).map_err(|e| StitchError::Serialization(e.to_string()))?;
     if header.version != PROJECT_SCHEMA_VERSION {
@@ -602,7 +1017,7 @@ fn read_document_bytes(data: &[u8]) -> Result<ProjectDocument, StitchError> {
 
     let mut doc: ProjectDocument =
         serde_json::from_slice(data).map_err(|e| StitchError::Serialization(e.to_string()))?;
-    doc.rebuild_source_placements();
+    normalize_annotation_opacity(&mut doc);
     validate_project(&doc)?;
     Ok(doc)
 }
@@ -768,7 +1183,7 @@ fn normalized_content_hash(width: u32, height: u32, rgba: &[u8]) -> String {
 /// dimensions and normalized pixel hash; anything else is rewritten through
 /// the atomic path by the caller.
 fn stored_png_matches(path: &Path, expected_digest: &str) -> bool {
-    let Ok(decoded) = crate::decode::decode_image_with_metadata(path) else {
+    let Ok(decoded) = stitch_formats::decode_image_with_metadata(path) else {
         return false;
     };
     let rgba = decoded.image.to_rgba8();
@@ -893,8 +1308,8 @@ fn ingest_single(
     // applied exactly once. Content-addressed storage hashes normalized RGBA
     // bytes together with the image dimensions so that images with identical
     // pixel sequences but different geometry (e.g. 1×2 vs 2×1) never alias.
-    let decoded = crate::decode::decode_image_with_metadata(&source_path)
-        .map_err(StitchError::ImageDecode)?;
+    let decoded = stitch_formats::decode_image_with_metadata(&source_path)
+        .map_err(|error| StitchError::ImageDecode(error.to_string()))?;
 
     let width = decoded.image.width();
     let height = decoded.image.height();
@@ -1305,6 +1720,37 @@ mod tests {
 
         assert!(matches!(result, Err(StitchError::InvalidProject(_))));
         assert!(!project_dir.join(PROJECT_FILE).exists());
+    }
+
+    #[test]
+    fn failed_project_creation_removes_staged_managed_assets() {
+        let directory = tempdir().unwrap();
+        let valid_path = directory.path().join("valid.png");
+        let invalid_path = directory.path().join("invalid.png");
+        make_test_image(&valid_path, 32, 64, 1, 2, 3);
+        fs::write(&invalid_path, b"not an image").unwrap();
+        let project_dir = directory.path().join("project");
+
+        let result = create_project(
+            &[ingest(&valid_path), ingest(&invalid_path)],
+            &project_dir,
+            true,
+            CompositionMode::SmartVertical,
+        );
+
+        assert!(result.is_err());
+        assert!(!project_dir.exists());
+        assert_eq!(
+            fs::read_dir(directory.path())
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|entry| entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".project-create-"))
+                .count(),
+            0
+        );
     }
 
     #[test]
@@ -1768,6 +2214,217 @@ mod tests {
     }
 
     #[test]
+    fn validation_rejects_oversized_document_and_source_count() {
+        let mut document = ProjectDocument::empty();
+        document.sources = vec![source("source", 100, 100); MAX_PROJECT_SOURCES + 1];
+        let error = validate_project(&document).unwrap_err();
+        assert!(error.to_string().contains("too many sources"));
+
+        let error = read_document_bytes(&vec![b' '; MAX_PROJECT_DOCUMENT_BYTES + 1]).unwrap_err();
+        assert!(error.to_string().contains("document exceeds"));
+    }
+
+    #[test]
+    fn solid_redaction_opacity_is_normalized_before_persistence() {
+        let mut document = document_with_annotation(annotation(AnnotationType::SolidRedaction));
+        document.annotations[0].style.opacity = 0.25;
+
+        normalize_annotation_opacity(&mut document);
+
+        assert_eq!(document.annotations[0].style.opacity, 1.0);
+    }
+
+    fn annotation(annotation_type: AnnotationType) -> Annotation {
+        let path = matches!(
+            annotation_type,
+            AnnotationType::Line | AnnotationType::Arrow | AnnotationType::FreehandPath
+        )
+        .then(|| vec![(2.0, 2.0), (18.0, 18.0)]);
+        let text = match annotation_type {
+            AnnotationType::Text => Some("text".into()),
+            AnnotationType::Watermark => Some("watermark".into()),
+            AnnotationType::ImageOverlay => Some("annotations/assets/overlay.png".into()),
+            _ => None,
+        };
+        Annotation {
+            id: Uuid::new_v4(),
+            annotation_type,
+            geometry: AnnotationGeometry {
+                x: 0.0,
+                y: 0.0,
+                width: 20.0,
+                height: 20.0,
+                points: path,
+                rotation: 0.0,
+            },
+            style: AnnotationStyle {
+                color: "#123456".into(),
+                stroke_width: 1.0,
+                fill_color: None,
+                font_size: matches!(
+                    annotation_type,
+                    AnnotationType::Text | AnnotationType::Watermark
+                )
+                .then_some(16.0),
+                opacity: 1.0,
+                blur_radius: 4.0,
+                pixelate_block_size: 8.0,
+            },
+            text,
+            z_order: 0,
+            visible: true,
+        }
+    }
+
+    fn document_with_annotation(annotation: Annotation) -> ProjectDocument {
+        let mut document = ProjectDocument::empty();
+        document.sources.push(source("source", 100, 100));
+        document.annotations.push(annotation);
+        document.rebuild_source_placements();
+        document
+    }
+
+    #[test]
+    fn annotation_validation_is_type_strict_and_has_stable_errors() {
+        let mut invalid = annotation(AnnotationType::Rectangle);
+        invalid.geometry.width = 0.0;
+        let error = validate_project(&document_with_annotation(invalid)).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "invalid project: annotation geometry is invalid"
+        );
+
+        let mut invalid = annotation(AnnotationType::Line);
+        invalid.geometry.points = None;
+        assert_eq!(
+            validate_project(&document_with_annotation(invalid))
+                .unwrap_err()
+                .to_string(),
+            "invalid project: annotation point payload is required for its type"
+        );
+
+        let mut invalid = annotation(AnnotationType::Rectangle);
+        invalid.geometry.points = Some(vec![(1.0, 1.0), (2.0, 2.0)]);
+        assert!(validate_project(&document_with_annotation(invalid))
+            .unwrap_err()
+            .to_string()
+            .contains("point payload"));
+
+        let mut invalid = annotation(AnnotationType::Text);
+        invalid.text = Some(" ".into());
+        assert!(validate_project(&document_with_annotation(invalid))
+            .unwrap_err()
+            .to_string()
+            .contains("non-empty text"));
+
+        let mut invalid = annotation(AnnotationType::ImageOverlay);
+        invalid.text = Some("image:../outside.png".into());
+        assert!(validate_project(&document_with_annotation(invalid))
+            .unwrap_err()
+            .to_string()
+            .contains("asset path"));
+    }
+
+    #[test]
+    fn annotation_validation_rejects_non_finite_ranges_and_effect_sizes() {
+        let mut invalid = annotation(AnnotationType::Rectangle);
+        invalid.style.opacity = f64::NAN;
+        assert!(validate_project(&document_with_annotation(invalid))
+            .unwrap_err()
+            .to_string()
+            .contains("annotation style"));
+
+        let mut invalid = annotation(AnnotationType::Text);
+        invalid.style.font_size = Some(0.0);
+        assert!(validate_project(&document_with_annotation(invalid))
+            .unwrap_err()
+            .to_string()
+            .contains("annotation style"));
+
+        let mut invalid = annotation(AnnotationType::BlurRegion);
+        invalid.style.blur_radius = 0.0;
+        assert!(validate_project(&document_with_annotation(invalid))
+            .unwrap_err()
+            .to_string()
+            .contains("positive radius"));
+
+        let mut invalid = annotation(AnnotationType::PixelateRegion);
+        invalid.style.pixelate_block_size = MAX_ANNOTATION_EFFECT_SIZE + 1.0;
+        assert!(validate_project(&document_with_annotation(invalid))
+            .unwrap_err()
+            .to_string()
+            .contains("annotation style"));
+
+        let mut invalid = annotation(AnnotationType::SolidRedaction);
+        invalid.style.opacity = 0.25;
+        assert!(validate_project(&document_with_annotation(invalid))
+            .unwrap_err()
+            .to_string()
+            .contains("annotation style"));
+    }
+
+    #[test]
+    fn delete_project_removes_only_a_contained_managed_tree() {
+        let directory = tempdir().unwrap();
+        let projects_root = directory.path().join("projects");
+        let project_dir = projects_root.join("project");
+        fs::create_dir_all(project_dir.join("analysis/nested")).unwrap();
+        fs::write(project_dir.join("project.json"), b"project").unwrap();
+        fs::write(project_dir.join("analysis/nested/result"), b"artifact").unwrap();
+        let outside = directory.path().join("outside.txt");
+        fs::write(&outside, b"keep").unwrap();
+
+        delete_project(&project_dir, &projects_root).unwrap();
+
+        assert!(!project_dir.exists());
+        assert_eq!(fs::read(&outside).unwrap(), b"keep");
+        assert!(projects_root.exists());
+        assert_eq!(fs::read_dir(&projects_root).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn delete_project_rejects_outside_and_root_paths_without_mutation() {
+        let directory = tempdir().unwrap();
+        let projects_root = directory.path().join("projects");
+        let managed = projects_root.join("managed");
+        fs::create_dir_all(&managed).unwrap();
+        fs::write(managed.join("project.json"), b"managed").unwrap();
+        let outside = directory.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("sentinel"), b"outside").unwrap();
+
+        let error = delete_project(&outside, &projects_root).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("outside the managed projects root"));
+        assert!(outside.join("sentinel").exists());
+        assert!(managed.exists());
+
+        assert!(delete_project(&projects_root, &projects_root).is_err());
+        assert!(projects_root.exists());
+        assert!(managed.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn delete_project_rejects_a_symlinked_project_without_touching_target() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempdir().unwrap();
+        let projects_root = directory.path().join("projects");
+        fs::create_dir_all(&projects_root).unwrap();
+        let outside = directory.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("sentinel"), b"outside").unwrap();
+        let link = projects_root.join("linked");
+        symlink(&outside, &link).unwrap();
+
+        assert!(delete_project(&link, &projects_root).is_err());
+        assert!(link.exists());
+        assert!(outside.join("sentinel").exists());
+    }
+
+    #[test]
     fn reorder_disables_transitions_that_are_no_longer_adjacent() {
         let mut document = ProjectDocument::empty();
         let first = source("first", 100, 180);
@@ -1957,7 +2614,7 @@ mod tests {
 
         // The upright equivalent is the exact normalized raster, losslessly
         // stored as PNG.
-        let decoded = crate::decode::decode_image_with_metadata(&jpeg_path).unwrap();
+        let decoded = stitch_formats::decode_image_with_metadata(&jpeg_path).unwrap();
         assert_eq!((decoded.image.width(), decoded.image.height()), (4, 2));
         let png_path = directory.path().join("upright.png");
         decoded.image.save(&png_path).unwrap();
@@ -2015,7 +2672,7 @@ mod tests {
         assert_eq!(document.sources[1].content_hash, format!("sha256:{digest}"));
         assert!(stored_png_matches(&managed, &digest));
         let repaired_thumbnail =
-            crate::decode::decode_image_with_metadata(&thumbnail).expect("thumbnail repaired");
+            stitch_formats::decode_image_with_metadata(&thumbnail).expect("thumbnail repaired");
         assert!(
             repaired_thumbnail
                 .image

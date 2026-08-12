@@ -99,17 +99,18 @@ XDG_PICTURES_DIR="$HOME/Media"
       );
       final service = DesktopMediaDiscoveryService(adapter);
 
-      final assets = await service.discoverRecentScreenshots(limit: 1);
+      final result = await service.discoverRecentScreenshots(limit: 1);
 
-      expect(assets, hasLength(1));
-      expect(assets.single.displayName, 'newer.jpg');
-      expect(assets.single.localPath, newer.absolute.path);
-      expect(assets.single.originalReference, newer.absolute.path);
-      expect(assets.single.capturedAtUtc, newTime);
-      expect(assets.single.byteLength, 2);
-      expect(assets.single.mimeType, 'image/jpeg');
-      expect(assets.single.sourcePlatform, StitchPlatform.linux);
-      expect(assets.single.isTemporary, isFalse);
+      expect(result.skipped, isEmpty);
+      expect(result.assets, hasLength(1));
+      expect(result.assets.single.displayName, 'newer.jpg');
+      expect(result.assets.single.localPath, newer.absolute.path);
+      expect(result.assets.single.originalReference, newer.absolute.path);
+      expect(result.assets.single.capturedAtUtc, newTime);
+      expect(result.assets.single.byteLength, 2);
+      expect(result.assets.single.mimeType, 'image/jpeg');
+      expect(result.assets.single.sourcePlatform, StitchPlatform.linux);
+      expect(result.assets.single.isTemporary, isFalse);
     },
   );
 
@@ -123,8 +124,8 @@ XDG_PICTURES_DIR="$HOME/Media"
     );
     final service = DesktopMediaDiscoveryService(adapter);
 
-    expect(await service.discoverRecentScreenshots(limit: 0), isEmpty);
-    expect(await service.discoverRecentScreenshots(), hasLength(1));
+    expect((await service.discoverRecentScreenshots(limit: 0)).assets, isEmpty);
+    expect((await service.discoverRecentScreenshots()).assets, hasLength(1));
   });
 
   test('discovery includes configured custom screenshot folders', () async {
@@ -145,10 +146,10 @@ XDG_PICTURES_DIR="$HOME/Media"
     );
 
     expect(
-      assets.map((asset) => asset.displayName),
+      assets.assets.map((asset) => asset.displayName),
       containsAll(const ['standard.png', 'custom.jpeg']),
     );
-    expect(assets, hasLength(2));
+    expect(assets.assets, hasLength(2));
   });
 }
 

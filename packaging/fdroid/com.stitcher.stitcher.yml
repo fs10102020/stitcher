@@ -2,10 +2,10 @@ Categories:
   - Graphics
 License: MIT
 AuthorName: Cross-Platform Stitch contributors
-WebSite: https://github.com/stitcher/stitcher
-SourceCode: https://github.com/stitcher/stitcher
-IssueTracker: https://github.com/stitcher/stitcher/issues
-Changelog: https://github.com/stitcher/stitcher/releases
+WebSite: https://github.com/fs10102020/stitcher
+SourceCode: https://github.com/fs10102020/stitcher
+IssueTracker: https://github.com/fs10102020/stitcher/issues
+Changelog: https://github.com/fs10102020/stitcher/releases
 AutoName: Cross-Platform Stitch
 Summary: Stitch overlapping screenshots completely offline
 Description: |-
@@ -17,7 +17,7 @@ Description: |-
   annotations, PNG/JPEG/PDF export, and sliced export are available without
   uploading full-resolution images to another process or service.
 RepoType: git
-Repo: https://github.com/stitcher/stitcher.git
+Repo: https://github.com/fs10102020/stitcher
 
 Builds:
   - versionName: 0.1.0

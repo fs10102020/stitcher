@@ -169,14 +169,16 @@ void main() {
     // dart:io futures never complete inside the widget-test FakeAsync zone,
     // so every real file operation runs through tester.runAsync.
     late final Directory directory;
-    final sourcePath = await tester.runAsync(() async {
-      directory = await Directory.systemTemp.createTemp(
-        'stitch-annotation-test-',
-      );
-      final source = File('${directory.path}/picked.png');
-      await source.writeAsBytes(const [0x89, 0x50, 0x4e, 0x47]);
-      return source.path;
-    }) as String;
+    final sourcePath =
+        await tester.runAsync(() async {
+              directory = await Directory.systemTemp.createTemp(
+                'stitch-annotation-test-',
+              );
+              final source = File('${directory.path}/picked.png');
+              await source.writeAsBytes(const [0x89, 0x50, 0x4e, 0x47]);
+              return source.path;
+            })
+            as String;
     addTearDown(() => directory.delete(recursive: true));
     final importer = _ImageImportService(sourcePath);
     final temporaryAssets = _TemporaryAssets();
@@ -231,12 +233,34 @@ void main() {
     expect(value, startsWith('image:annotations/assets/'));
     expect(value, isNot(contains(directory.path)));
     final relativePath = value.substring('image:'.length);
-    final copiedExists = await tester.runAsync(
+    final copiedExists =
+        await tester.runAsync(
           () => File('${directory.path}/$relativePath').exists(),
         ) ??
         false;
     expect(copiedExists, isTrue);
     expect(temporaryAssets.released, [sourcePath]);
+  });
+
+  testWidgets('solid redaction emits the complete Rust style contract', (
+    tester,
+  ) async {
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.binding.setSurfaceSize(const Size(1280, 900));
+    final gateway = _AnnotationGateway();
+    await _pumpEditor(tester, project: project, gateway: gateway);
+
+    await tester.tap(find.byKey(const Key('annotation-tool:solidRedaction')));
+    await _drawAnnotation(tester, const Offset(80, 80), const Offset(180, 120));
+    await _save(tester);
+
+    final saved = jsonDecode(gateway.savedJson!) as List<dynamic>;
+    final redaction = saved.single as Map<String, dynamic>;
+    expect(redaction['annotationType'], 'solidRedaction');
+    final style = redaction['style'] as Map<String, dynamic>;
+    expect(style['opacity'], 1.0);
+    expect(style['blurRadius'], isA<num>());
+    expect(style['pixelateBlockSize'], isA<num>());
   });
 
   testWidgets('blur and pixelate expose style-driven radius and block size', (
@@ -262,7 +286,7 @@ void main() {
     final saved = jsonDecode(gateway.savedJson!) as List<dynamic>;
     expect(saved.single['annotationType'], 'blurRegion');
     expect(saved.single['style']['blurRadius'], 12);
-    expect(saved.single['style']['pixelateBlockSize'], isNull);
+    expect(saved.single['style']['pixelateBlockSize'], isA<num>());
 
     await tester.tap(find.byTooltip('Pixelate'));
     await tester.pump();
@@ -271,7 +295,11 @@ void main() {
     );
     block.onChanged!(24);
     await tester.pump();
-    await _drawAnnotation(tester, const Offset(100, 160), const Offset(200, 220));
+    await _drawAnnotation(
+      tester,
+      const Offset(100, 160),
+      const Offset(200, 220),
+    );
     await _save(tester);
 
     final updated = jsonDecode(gateway.savedJson!) as List<dynamic>;
@@ -361,7 +389,6 @@ class _AnnotationGateway extends UnavailableStitchEngineGateway {
   String get availabilityMessage => 'Annotation test engine ready.';
 
   @override
-
   @override
   Future<ProjectSummary> createProject(ProjectCreationRequest request) =>
       throw UnimplementedError();
@@ -372,6 +399,24 @@ class _AnnotationGateway extends UnavailableStitchEngineGateway {
     List<ProjectSourceDraft> sources, {
     bool copySourcesIntoProject = true,
   }) => Future<ProjectDescriptor>.error(UnimplementedError());
+
+  @override
+  Future<String> importAnnotationAsset(
+    String projectId,
+    String sourcePath,
+  ) async {
+    const relativePath = 'annotations/assets/imported.png';
+    final destination = File('$projectPath/$relativePath');
+    await destination.parent.create(recursive: true);
+    await destination.writeAsBytes(await File(sourcePath).readAsBytes());
+    return relativePath;
+  }
+
+  @override
+  Future<void> deleteAnnotationAsset(
+    String projectId,
+    String relativePath,
+  ) async {}
 
   @override
   Future<String> requestPreviewPath(

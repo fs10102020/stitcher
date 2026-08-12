@@ -1,10 +1,14 @@
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::OnceLock;
 
 use ab_glyph::{point, Font, FontRef, Glyph, GlyphId, PxScale, ScaleFont};
 use image::{Rgba, RgbaImage};
 use stitch_core::{Annotation, AnnotationType};
+
+use crate::error::RenderError;
 use tiny_skia::{
     ColorU8, FilterQuality, Paint, Path as TinyPath, PathBuilder, Pixmap, PixmapPaint, Rect,
     Stroke, Transform,
@@ -19,19 +23,139 @@ const NOTO_SANS_CJK_FACES: [usize; 5] = [0, 2, 3, 1, 4];
 pub struct AnnotationAssetCache {
     images: HashMap<PathBuf, (RgbaImage, usize, u64)>,
     bytes: usize,
-    max_bytes: usize,
     clock: u64,
+    budget: Option<SharedByteBudget>,
+}
+
+#[derive(Debug)]
+pub(crate) struct ByteBudget {
+    pub(crate) limit: Option<usize>,
+    pub(crate) used: usize,
+}
+
+impl Default for ByteBudget {
+    fn default() -> Self {
+        Self {
+            limit: Some(0),
+            used: 0,
+        }
+    }
+}
+
+pub(crate) type SharedByteBudget = Rc<RefCell<ByteBudget>>;
+
+pub(crate) fn shared_byte_budget(max_bytes: usize) -> SharedByteBudget {
+    Rc::new(RefCell::new(ByteBudget {
+        limit: Some(max_bytes),
+        used: 0,
+    }))
+}
+
+#[derive(Debug)]
+pub(crate) struct ByteBudgetReservation {
+    budget: SharedByteBudget,
+    bytes: usize,
+}
+
+impl Drop for ByteBudgetReservation {
+    fn drop(&mut self) {
+        let mut budget = self.budget.borrow_mut();
+        budget.used = budget.used.saturating_sub(self.bytes);
+    }
+}
+
+pub(crate) fn reserve_shared_budget(
+    budget: &SharedByteBudget,
+    bytes: usize,
+) -> Option<ByteBudgetReservation> {
+    let mut state = budget.borrow_mut();
+    if state
+        .limit
+        .is_some_and(|limit| state.used.saturating_add(bytes) > limit)
+    {
+        return None;
+    }
+    state.used = state.used.saturating_add(bytes);
+    drop(state);
+    Some(ByteBudgetReservation {
+        budget: budget.clone(),
+        bytes,
+    })
 }
 
 impl AnnotationAssetCache {
     pub fn with_budget(max_bytes: usize) -> Self {
+        if max_bytes == 0 {
+            return Self::default();
+        }
+        Self::with_limit(max_bytes)
+    }
+
+    pub(crate) fn with_limit(max_bytes: usize) -> Self {
         Self {
-            max_bytes,
+            budget: Some(Rc::new(RefCell::new(ByteBudget {
+                limit: Some(max_bytes),
+                used: 0,
+            }))),
             ..Self::default()
         }
     }
 
-    fn insert(&mut self, path: PathBuf, image: RgbaImage) {
+    pub(crate) fn with_shared_budget(budget: SharedByteBudget) -> Self {
+        Self {
+            budget: Some(budget),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn reserve_scratch(
+        &mut self,
+        bytes: usize,
+    ) -> Result<Option<ByteBudgetReservation>, RenderError> {
+        let Some(budget) = self.budget.clone() else {
+            return Ok(None);
+        };
+        while !self.budget_has_room(bytes) {
+            let Some(oldest) = self
+                .images
+                .iter()
+                .min_by_key(|(_, (_, _, last_used))| *last_used)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            let _ = self.remove(&oldest);
+        }
+        reserve_shared_budget(&budget, bytes)
+            .map(Some)
+            .ok_or_else(|| {
+                RenderError::MemoryBudgetExceeded(format!(
+                    "annotation scratch storage requires {bytes} bytes in the shared render budget"
+                ))
+            })
+    }
+
+    fn remove(&mut self, path: &Path) -> Option<(RgbaImage, usize, u64)> {
+        let entry = self.images.remove(path)?;
+        self.bytes = self.bytes.saturating_sub(entry.1);
+        if let Some(budget) = &self.budget {
+            let mut budget = budget.borrow_mut();
+            budget.used = budget.used.saturating_sub(entry.1);
+        }
+        Some(entry)
+    }
+
+    fn budget_has_room(&self, additional: usize) -> bool {
+        let Some(budget) = &self.budget else {
+            return true;
+        };
+        let budget = budget.borrow();
+        budget
+            .limit
+            .is_none_or(|limit| budget.used.saturating_add(additional) <= limit)
+    }
+
+    fn insert(&mut self, path: PathBuf, image: RgbaImage) -> Result<(), RgbaImage> {
         let bytes = usize::try_from(image.width())
             .ok()
             .and_then(|width| {
@@ -41,9 +165,12 @@ impl AnnotationAssetCache {
             })
             .and_then(|pixels| pixels.checked_mul(4))
             .unwrap_or(usize::MAX);
-        // max_bytes == 0 means "unbounded" (test and preview callers);
-        // a configured budget uses LRU eviction.
-        while self.max_bytes != 0 && self.bytes.saturating_add(bytes) > self.max_bytes {
+        if self.images.contains_key(&path) {
+            let _ = self.remove(&path);
+        }
+        // Evict local assets before asking the shared ledger for room. Source
+        // assets use the same ledger, so this never creates a second budget.
+        while !self.budget_has_room(bytes) {
             let Some(oldest) = self
                 .images
                 .iter()
@@ -52,13 +179,22 @@ impl AnnotationAssetCache {
             else {
                 break;
             };
-            if let Some((_, old_bytes, _)) = self.images.remove(&oldest) {
-                self.bytes = self.bytes.saturating_sub(old_bytes);
+            let _ = self.remove(&oldest);
+        }
+        if let Some(budget) = &self.budget {
+            let mut budget = budget.borrow_mut();
+            if budget
+                .limit
+                .is_some_and(|limit| budget.used.saturating_add(bytes) > limit)
+            {
+                return Err(image);
             }
+            budget.used = budget.used.saturating_add(bytes);
         }
         self.clock = self.clock.wrapping_add(1);
         self.bytes = self.bytes.saturating_add(bytes);
         self.images.insert(path, (image, bytes, self.clock));
+        Ok(())
     }
 
     fn get(&mut self, path: &Path) -> Option<&RgbaImage> {
@@ -76,7 +212,8 @@ impl AnnotationAssetCache {
 /// ignored instead of being moved to the canvas origin.
 pub fn render_annotations(canvas: &mut RgbaImage, annotations: &[Annotation], scale: f64) {
     let mut cache = AnnotationAssetCache::default();
-    let _ = render_annotations_with_assets(canvas, annotations, scale, None, &mut cache);
+    let _ =
+        render_annotations_with_assets_at(canvas, annotations, scale, None, &mut cache, (0.0, 0.0));
 }
 
 /// Renders all annotation types, resolving image assets relative to the
@@ -88,13 +225,39 @@ pub fn render_annotations_with_assets(
     scale: f64,
     asset_root: Option<&Path>,
     cache: &mut AnnotationAssetCache,
-) -> Result<(), String> {
+) -> Result<(), RenderError> {
+    render_annotations_with_assets_at(canvas, annotations, scale, asset_root, cache, (0.0, 0.0))
+}
+
+/// Renders annotations whose geometry is local to a canvas with the supplied
+/// document-space origin. The origin keeps pixelation blocks stable when the
+/// canvas is a stripe instead of the full document.
+pub(crate) fn render_annotations_with_assets_at(
+    canvas: &mut RgbaImage,
+    annotations: &[Annotation],
+    scale: f64,
+    asset_root: Option<&Path>,
+    cache: &mut AnnotationAssetCache,
+    document_origin: (f64, f64),
+) -> Result<(), RenderError> {
     if canvas.width() == 0 || canvas.height() == 0 || !scale.is_finite() || scale <= 0.0 {
         return Ok(());
     }
 
+    validate_annotations_for_render(annotations)?;
+
+    let pixmap_bytes = usize::try_from(canvas.width())
+        .ok()
+        .and_then(|width| {
+            usize::try_from(canvas.height())
+                .ok()
+                .and_then(|height| width.checked_mul(height))
+        })
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or_else(|| RenderError::invalid("annotation canvas memory estimate overflows this platform"))?;
+    let _pixmap_reservation = cache.reserve_scratch(pixmap_bytes)?;
     let Some(mut pixmap) = Pixmap::new(canvas.width(), canvas.height()) else {
-        return Err("annotation canvas dimensions are unsupported".into());
+        return Err(RenderError::invalid("annotation canvas dimensions are unsupported"));
     };
     copy_image_to_pixmap(canvas, &mut pixmap);
 
@@ -179,7 +342,8 @@ pub fn render_annotations_with_assets(
                         (annotation.style.blur_radius.max(0.0) * scale)
                             .round()
                             .max(1.0) as u32,
-                    ),
+                        cache,
+                    )?,
                     AnnotationType::PixelateRegion => {
                         apply_pixelate(
                             &mut pixmap,
@@ -187,6 +351,8 @@ pub fn render_annotations_with_assets(
                             (annotation.style.pixelate_block_size.max(0.0) * scale)
                                 .round()
                                 .max(1.0) as u32,
+                            (document_origin.0 * scale) as f32,
+                            (document_origin.1 * scale) as f32,
                         );
                     }
                     _ => unreachable!(),
@@ -227,11 +393,11 @@ struct FaceEntry {
 }
 
 impl FaceEntry {
-    fn load(data: &'static [u8], index: usize, label: &str) -> Result<FaceEntry, String> {
+    fn load(data: &'static [u8], index: usize, label: &str) -> Result<FaceEntry, RenderError> {
         let font = FontRef::try_from_slice_and_index(data, index as u32)
-            .map_err(|error| format!("load {label}: {error}"))?;
+            .map_err(|error| RenderError::invalid(format!("load {label}: {error}")))?;
         let face = rustybuzz::Face::from_slice(data, index as u32)
-            .ok_or_else(|| format!("shape {label}"))?;
+            .ok_or_else(|| RenderError::invalid(format!("shape {label}")))?;
         Ok(FaceEntry { font, face })
     }
 
@@ -241,8 +407,8 @@ impl FaceEntry {
     }
 }
 
-fn font_chain() -> Result<&'static [FaceEntry], String> {
-    static CHAIN: OnceLock<Result<Vec<FaceEntry>, String>> = OnceLock::new();
+fn font_chain() -> Result<&'static [FaceEntry], RenderError> {
+    static CHAIN: OnceLock<Result<Vec<FaceEntry>, RenderError>> = OnceLock::new();
     let chain = CHAIN.get_or_init(|| {
         let mut chain = Vec::with_capacity(6);
         chain.push(FaceEntry::load(NOTO_SANS, 0, "bundled Noto Sans font")?);
@@ -261,7 +427,7 @@ fn font_chain() -> Result<&'static [FaceEntry], String> {
     }
 }
 
-fn render_text(pixmap: &mut Pixmap, annotation: &Annotation, scale: f64) -> Result<(), String> {
+fn render_text(pixmap: &mut Pixmap, annotation: &Annotation, scale: f64) -> Result<(), RenderError> {
     let Some(text) = annotation.text.as_deref().filter(|text| !text.is_empty()) else {
         return Ok(());
     };
@@ -285,7 +451,7 @@ fn draw_shaped_text(
     text: &str,
     mut origin: (f32, f32),
     clip: Rect,
-) -> Result<(), String> {
+) -> Result<(), RenderError> {
     let chain = font_chain()?;
     let primary = &chain[0];
     let font_size = annotation
@@ -439,11 +605,11 @@ fn blend_pixmap_pixel(pixmap: &mut Pixmap, x: i32, y: i32, source: Rgba<u8>) {
     let destination_channels = [destination.red(), destination.green(), destination.blue()];
     let mut output = [0u8; 4];
     for channel in 0..3 {
-        let source_linear = stitch_core::color::srgb_to_linear(source[channel]);
-        let destination_linear = stitch_core::color::srgb_to_linear(destination_channels[channel]);
+        let source_linear = stitch_formats::srgb_to_linear(source[channel]);
+        let destination_linear = stitch_formats::srgb_to_linear(destination_channels[channel]);
         let premultiplied = source_linear * source_alpha
             + destination_linear * destination_alpha * (1.0 - source_alpha);
-        output[channel] = stitch_core::color::linear_to_srgb(premultiplied / out_alpha);
+        output[channel] = stitch_formats::linear_to_srgb(premultiplied / out_alpha);
     }
     output[3] = output_alpha as u8;
     pixmap.pixels_mut()[index] =
@@ -457,31 +623,53 @@ fn render_image_overlay(
     asset_root: Option<&Path>,
     cache: &mut AnnotationAssetCache,
     watermark: bool,
-) -> Result<(), String> {
+) -> Result<(), RenderError> {
     let raw_path = annotation
         .text
         .as_deref()
-        .ok_or_else(|| "image annotation is missing its project-relative asset path".to_string())?;
+        .ok_or_else(|| RenderError::invalid("image annotation is missing its project-relative asset path"))?;
     let raw_path = raw_path.strip_prefix("image:").unwrap_or(raw_path);
     let path = resolve_asset_path(asset_root, raw_path)?;
-    let image = if let Some(image) = cache.get(&path) {
-        image
-    } else {
-        let decoded = stitch_formats::decode_image(&path)?.into_rgba8();
-        cache.insert(path.clone(), decoded);
-        cache
-            .get(&path)
-            .expect("inserted annotation asset must be retrievable")
-    };
     let Some(rect) = annotation_rect(annotation, scale) else {
         return Ok(());
     };
+    if let Some(image) = cache.get(&path) {
+        return draw_image_overlay(pixmap, annotation, scale, rect, image, watermark);
+    }
+    let decoded = stitch_formats::decode_image(&path)
+        .map_err(|error| RenderError::SourceDecodeFailed {
+            path: path.display().to_string(),
+            detail: error.to_string(),
+        })?
+        .into_rgba8();
+    let image = match cache.insert(path.clone(), decoded) {
+        Ok(()) => cache
+            .get(&path)
+            .ok_or_else(|| RenderError::invalid("inserted annotation asset must be retrievable"))?,
+        Err(_) => {
+            return Err(RenderError::MemoryBudgetExceeded(format!(
+                "image annotation exceeds the shared render budget: {}",
+                path.display()
+            )))
+        }
+    };
+    draw_image_overlay(pixmap, annotation, scale, rect, image, watermark)
+}
+
+fn draw_image_overlay(
+    pixmap: &mut Pixmap,
+    annotation: &Annotation,
+    scale: f64,
+    rect: Rect,
+    image: &RgbaImage,
+    watermark: bool,
+) -> Result<(), RenderError> {
     let width = rect.width().round().max(1.0) as u32;
     let height = rect.height().round().max(1.0) as u32;
     let resized =
         image::imageops::resize(image, width, height, image::imageops::FilterType::Lanczos3);
     let Some(mut overlay) = Pixmap::new(width, height) else {
-        return Err("image annotation dimensions are unsupported".into());
+        return Err(RenderError::invalid("image annotation dimensions are unsupported"));
     };
     copy_image_to_pixmap(&resized, &mut overlay);
     let paint = PixmapPaint {
@@ -510,7 +698,7 @@ fn render_watermark(
     scale: f64,
     asset_root: Option<&Path>,
     cache: &mut AnnotationAssetCache,
-) -> Result<(), String> {
+) -> Result<(), RenderError> {
     let Some(text) = annotation.text.as_deref().filter(|text| !text.is_empty()) else {
         return Ok(());
     };
@@ -542,26 +730,28 @@ fn render_watermark(
     Ok(())
 }
 
-fn resolve_asset_path(asset_root: Option<&Path>, raw_path: &str) -> Result<PathBuf, String> {
+fn resolve_asset_path(asset_root: Option<&Path>, raw_path: &str) -> Result<PathBuf, RenderError> {
     let root = asset_root.ok_or_else(|| {
-        "image annotations require a project asset root during authoritative rendering".to_string()
+        RenderError::invalid(
+            "image annotations require a project asset root during authoritative rendering",
+        )
     })?;
     let relative = Path::new(raw_path);
     if relative.is_absolute() {
-        return Err("image annotation asset paths must be project-relative".into());
+        return Err(RenderError::invalid("image annotation asset paths must be project-relative"));
     }
     let canonical_root = root
         .canonicalize()
-        .map_err(|error| format!("resolve project asset root {}: {error}", root.display()))?;
+        .map_err(|error| RenderError::io(root, format!("resolve project asset root: {error}")))?;
     let candidate = canonical_root.join(relative);
     let canonical = candidate
         .canonicalize()
-        .map_err(|error| format!("resolve annotation asset {}: {error}", candidate.display()))?;
+        .map_err(|error| RenderError::io(candidate, format!("resolve annotation asset: {error}")))?;
     if !canonical.starts_with(&canonical_root) {
-        return Err(format!(
+        return Err(RenderError::invalid(format!(
             "annotation asset {} escapes the project directory",
             relative.display()
-        ));
+        )));
     }
     Ok(canonical)
 }
@@ -583,6 +773,212 @@ fn annotation_rect(annotation: &Annotation, scale: f64) -> Option<Rect> {
         (geometry.width * scale) as f32,
         (geometry.height * scale) as f32,
     )
+}
+
+/// Returns conservative document-space bounds for every pixel an annotation
+/// can affect. These bounds are used before a document annotation is shifted
+/// into a stripe-local canvas, so stroke widths, arrow heads, rotations, and
+/// effect halos cannot make an annotation disappear at a stripe edge.
+pub(crate) fn authoritative_annotation_bounds(
+    annotation: &Annotation,
+    scale: f64,
+) -> Option<(f64, f64, f64, f64)> {
+    if !scale.is_finite() || scale <= 0.0 {
+        return None;
+    }
+    let points = annotation_geometry_points(annotation, scale)?;
+    let center = (
+        annotation.geometry.x + annotation.geometry.width / 2.0,
+        annotation.geometry.y + annotation.geometry.height / 2.0,
+    );
+    let angle = annotation.geometry.rotation.to_radians();
+    let transformed = points
+        .iter()
+        .map(|&point| rotate_point(point, center, angle))
+        .collect::<Vec<_>>();
+    let mut left = transformed
+        .iter()
+        .map(|(x, _)| *x)
+        .fold(f64::INFINITY, f64::min);
+    let mut top = transformed
+        .iter()
+        .map(|(_, y)| *y)
+        .fold(f64::INFINITY, f64::min);
+    let mut right = transformed
+        .iter()
+        .map(|(x, _)| *x)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let mut bottom = transformed
+        .iter()
+        .map(|(_, y)| *y)
+        .fold(f64::NEG_INFINITY, f64::max);
+
+    let stroked = matches!(
+        annotation.annotation_type,
+        AnnotationType::Line
+            | AnnotationType::Arrow
+            | AnnotationType::FreehandPath
+            | AnnotationType::Rectangle
+            | AnnotationType::Ellipse
+    );
+    if stroked {
+        let stroke = effective_stroke_width(annotation, scale)? / 2.0;
+        left -= stroke;
+        top -= stroke;
+        right += stroke;
+        bottom += stroke;
+    }
+    let effect_halo = match annotation.annotation_type {
+        AnnotationType::BlurRegion => {
+            (annotation.style.blur_radius.max(0.0) * scale)
+                .round()
+                .max(1.0)
+                / scale
+        }
+        AnnotationType::PixelateRegion => {
+            (annotation.style.pixelate_block_size.max(0.0) * scale)
+                .round()
+                .max(1.0)
+                / scale
+        }
+        _ => 0.0,
+    };
+    left -= effect_halo;
+    top -= effect_halo;
+    right += effect_halo;
+    bottom += effect_halo;
+    (left.is_finite() && top.is_finite() && right.is_finite() && bottom.is_finite())
+        .then_some((left, top, right, bottom))
+}
+
+/// Returns the vertical source padding needed to render an annotation without
+/// changing its result when a document is split into horizontal stripes.
+pub(crate) fn annotation_stripe_padding(annotation: &Annotation, scale: f64) -> u32 {
+    let Some(points) = annotation_geometry_points(annotation, scale) else {
+        return 0;
+    };
+    let center = (
+        annotation.geometry.x + annotation.geometry.width / 2.0,
+        annotation.geometry.y + annotation.geometry.height / 2.0,
+    );
+    let angle = annotation.geometry.rotation.to_radians();
+    let rotation_padding = points
+        .iter()
+        .map(|&point| (rotate_point(point, center, angle).1 - point.1).abs())
+        .fold(0.0, f64::max);
+    let effect_padding = match annotation.annotation_type {
+        AnnotationType::BlurRegion => {
+            (annotation.style.blur_radius.max(0.0) * scale)
+                .round()
+                .max(1.0)
+                / scale
+        }
+        AnnotationType::PixelateRegion => {
+            (annotation.style.pixelate_block_size.max(0.0) * scale)
+                .round()
+                .max(1.0)
+                / scale
+        }
+        _ => 0.0,
+    };
+    ((rotation_padding + effect_padding) * scale)
+        .ceil()
+        .min(f64::from(u32::MAX)) as u32
+}
+
+fn annotation_geometry_points(annotation: &Annotation, scale: f64) -> Option<Vec<(f64, f64)>> {
+    let geometry = &annotation.geometry;
+    if !geometry.x.is_finite()
+        || !geometry.y.is_finite()
+        || !geometry.width.is_finite()
+        || !geometry.height.is_finite()
+        || !geometry.rotation.is_finite()
+        || !annotation.style.stroke_width.is_finite()
+    {
+        return None;
+    }
+    let mut points = match annotation.annotation_type {
+        AnnotationType::Line | AnnotationType::Arrow | AnnotationType::FreehandPath => {
+            let points = geometry.points.as_ref()?;
+            if points.len() < 2 || points.iter().any(|(x, y)| !x.is_finite() || !y.is_finite()) {
+                return None;
+            }
+            points.clone()
+        }
+        _ => {
+            if geometry.width <= 0.0 || geometry.height <= 0.0 {
+                return None;
+            }
+            vec![
+                (geometry.x, geometry.y),
+                (geometry.x + geometry.width, geometry.y),
+                (geometry.x + geometry.width, geometry.y + geometry.height),
+                (geometry.x, geometry.y + geometry.height),
+            ]
+        }
+    };
+    if annotation.annotation_type == AnnotationType::Arrow {
+        let end = *points.last()?;
+        let previous = points[points.len() - 2];
+        let angle = (end.1 - previous.1).atan2(end.0 - previous.0);
+        let size = (annotation.style.stroke_width.max(0.0) * scale * 4.0).clamp(6.0, 48.0) / scale;
+        let wing = 0.55;
+        points.push((
+            end.0 - size * (angle - wing).cos(),
+            end.1 - size * (angle - wing).sin(),
+        ));
+        points.push((
+            end.0 - size * (angle + wing).cos(),
+            end.1 - size * (angle + wing).sin(),
+        ));
+    }
+    Some(points)
+}
+
+fn effective_stroke_width(annotation: &Annotation, scale: f64) -> Option<f64> {
+    annotation
+        .style
+        .stroke_width
+        .is_finite()
+        .then_some((annotation.style.stroke_width * scale).max(0.5) / scale)
+}
+
+fn rotate_point(point: (f64, f64), center: (f64, f64), angle: f64) -> (f64, f64) {
+    let (sin, cos) = angle.sin_cos();
+    let dx = point.0 - center.0;
+    let dy = point.1 - center.1;
+    (
+        center.0 + dx * cos - dy * sin,
+        center.1 + dx * sin + dy * cos,
+    )
+}
+
+fn validate_annotation_for_render(annotation: &Annotation) -> Result<(), RenderError> {
+    if !annotation.geometry.rotation.is_finite() {
+        return Err(RenderError::invalid(format!(
+            "annotation {} has a non-finite rotation",
+            annotation.id
+        )));
+    }
+    if annotation.geometry.rotation != 0.0
+        && matches!(
+            annotation.annotation_type,
+            AnnotationType::BlurRegion | AnnotationType::PixelateRegion
+        )
+    {
+        return Err(RenderError::invalid(format!(
+            "annotation {} uses rotation for an effect that only supports axis-aligned geometry",
+            annotation.id
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_annotations_for_render(annotations: &[Annotation]) -> Result<(), RenderError> {
+    annotations
+        .iter()
+        .filter(|annotation| annotation.visible)
+        .try_for_each(validate_annotation_for_render)
 }
 
 fn annotation_transform(annotation: &Annotation, scale: f64) -> Transform {
@@ -732,7 +1128,12 @@ fn clipped_bounds(rect: Rect, width: u32, height: u32) -> (u32, u32, u32, u32) {
 /// kernel samples the original pixels (clamped only by the pixmap bounds), so
 /// content outside the region contributes to pixels inside it and the blur
 /// visibly extends beyond the region edge.
-fn apply_box_blur(pixmap: &mut Pixmap, rect: Rect, radius: u32) {
+fn apply_box_blur(
+    pixmap: &mut Pixmap,
+    rect: Rect,
+    radius: u32,
+    cache: &mut AnnotationAssetCache,
+) -> Result<(), RenderError> {
     let width = pixmap.width();
     let height = pixmap.height();
     let radius = radius.max(1);
@@ -742,76 +1143,129 @@ fn apply_box_blur(pixmap: &mut Pixmap, rect: Rect, radius: u32) {
         rect.width() + 2.0 * radius as f32,
         rect.height() + 2.0 * radius as f32,
     ) else {
-        return;
+        return Ok(());
     };
     let (left, top, right, bottom) = clipped_bounds(halo_rect, width, height);
     if left >= right || top >= bottom {
-        return;
+        return Ok(());
     }
 
-    let source: Vec<[u8; 4]> = pixmap
-        .pixels()
-        .iter()
-        .map(|pixel| {
-            let color = pixel.demultiply();
-            [color.red(), color.green(), color.blue(), color.alpha()]
-        })
-        .collect();
+    // Keep scratch storage to the blur halo instead of copying the whole
+    // canvas. Two one-dimensional passes avoid the square-kernel cost.
+    let expanded_left = left.saturating_sub(radius);
+    let expanded_top = top.saturating_sub(radius);
+    let expanded_right = right.saturating_add(radius).min(width);
+    let expanded_bottom = bottom.saturating_add(radius).min(height);
+    let expanded_width = expanded_right.saturating_sub(expanded_left) as usize;
+    let expanded_height = expanded_bottom.saturating_sub(expanded_top) as usize;
+    let Some(intermediate_len) = expanded_width.checked_mul(expanded_height) else {
+        return Ok(());
+    };
+    let scratch_bytes = intermediate_len
+        .checked_mul(4)
+        .ok_or_else(|| RenderError::invalid("blur scratch memory estimate overflows this platform"))?;
+    let _scratch_reservation = cache.reserve_scratch(scratch_bytes)?;
+    let mut horizontal = vec![[0u8; 4]; intermediate_len];
 
-    for y in top..bottom {
-        for x in left..right {
-            let sample_left = x.saturating_sub(radius);
-            let sample_top = y.saturating_sub(radius);
-            let sample_right = x.saturating_add(radius).min(width - 1);
-            let sample_bottom = y.saturating_add(radius).min(height - 1);
-            let mut totals = [0u64; 4];
-            let mut count = 0u64;
-            for sample_y in sample_top..=sample_bottom {
+    {
+        let source = pixmap.pixels();
+        for y in expanded_top..expanded_bottom {
+            for x in expanded_left..expanded_right {
+                let sample_left = x.saturating_sub(radius);
+                let sample_right = x.saturating_add(radius).min(width - 1);
+                let mut totals = [0u64; 4];
                 for sample_x in sample_left..=sample_right {
-                    let color = source[(sample_y * width + sample_x) as usize];
-                    for (total, channel) in totals.iter_mut().zip(color) {
+                    let color = source[(y * width + sample_x) as usize].demultiply();
+                    for (total, channel) in totals.iter_mut().zip([
+                        color.red(),
+                        color.green(),
+                        color.blue(),
+                        color.alpha(),
+                    ]) {
                         *total += u64::from(channel);
                     }
-                    count += 1;
+                }
+                let count = u64::from(sample_right - sample_left + 1);
+                let averaged = totals.map(|total| (total / count) as u8);
+                let index =
+                    ((y - expanded_top) as usize * expanded_width) + (x - expanded_left) as usize;
+                horizontal[index] = averaged;
+            }
+        }
+    }
+
+    for y in top..bottom {
+        let sample_top = y.saturating_sub(radius).max(expanded_top);
+        let sample_bottom = y.saturating_add(radius).min(expanded_bottom - 1);
+        for x in left..right {
+            let mut totals = [0u64; 4];
+            for sample_y in sample_top..=sample_bottom {
+                let index = ((sample_y - expanded_top) as usize * expanded_width)
+                    + (x - expanded_left) as usize;
+                for (total, channel) in totals.iter_mut().zip(horizontal[index]) {
+                    *total += u64::from(channel);
                 }
             }
+            let count = u64::from(sample_bottom - sample_top + 1);
             let averaged = totals.map(|total| (total / count) as u8);
             pixmap.pixels_mut()[(y * width + x) as usize] =
                 ColorU8::from_rgba(averaged[0], averaged[1], averaged[2], averaged[3])
                     .premultiply();
         }
     }
+    Ok(())
 }
 
 /// Pixelates the region plus a halo of one block around it: blocks that
 /// straddle the region edge are averaged over the pixels they overlap in the
-/// expanded footprint, so the effect bleeds out to the block grid.
-fn apply_pixelate(pixmap: &mut Pixmap, rect: Rect, block_size: u32) {
+/// expanded footprint, so the effect bleeds out to the document-anchored block
+/// grid instead of restarting at each stripe's top-left corner.
+fn apply_pixelate(pixmap: &mut Pixmap, rect: Rect, block_size: u32, anchor_x: f32, anchor_y: f32) {
     let width = pixmap.width();
     let height = pixmap.height();
     let block_size = block_size.max(1);
-    let Some(halo_rect) = Rect::from_xywh(
-        rect.left() - block_size as f32,
-        rect.top() - block_size as f32,
-        rect.width() + 2.0 * block_size as f32,
-        rect.height() + 2.0 * block_size as f32,
-    ) else {
+    if !anchor_x.is_finite() || !anchor_y.is_finite() {
         return;
-    };
-    let (left, top, right, bottom) = clipped_bounds(halo_rect, width, height);
-    if left >= right || top >= bottom {
+    }
+    let block = i64::from(block_size);
+    let halo_left = f64::from(rect.left()) - f64::from(block_size);
+    let halo_top = f64::from(rect.top()) - f64::from(block_size);
+    let halo_right = f64::from(rect.right()) + f64::from(block_size);
+    let halo_bottom = f64::from(rect.bottom()) + f64::from(block_size);
+    let first_x = floor_div((halo_left + f64::from(anchor_x)).floor() as i64, block) * block;
+    let first_y = floor_div((halo_top + f64::from(anchor_y)).floor() as i64, block) * block;
+    let last_x = floor_div((halo_right + f64::from(anchor_x)).ceil() as i64 - 1, block) * block;
+    let last_y = floor_div((halo_bottom + f64::from(anchor_y)).ceil() as i64 - 1, block) * block;
+    if first_x > last_x || first_y > last_y {
         return;
     }
 
-    let block_size = block_size as usize;
-    for block_y in (top..bottom).step_by(block_size) {
-        for block_x in (left..right).step_by(block_size) {
-            let block_right = block_x.saturating_add(block_size as u32).min(right);
-            let block_bottom = block_y.saturating_add(block_size as u32).min(bottom);
+    let mut block_y = first_y;
+    while block_y <= last_y {
+        let Some(block_bottom) = block_y.checked_add(block) else {
+            break;
+        };
+        let local_top = ((block_y as f64 - f64::from(anchor_y)).floor() as i64)
+            .clamp(0, i64::from(height)) as u32;
+        let local_bottom = ((block_bottom as f64 - f64::from(anchor_y)).ceil() as i64)
+            .clamp(0, i64::from(height)) as u32;
+        let mut block_x = first_x;
+        while block_x <= last_x {
+            let Some(block_right) = block_x.checked_add(block) else {
+                break;
+            };
+            let local_left = ((block_x as f64 - f64::from(anchor_x)).floor() as i64)
+                .clamp(0, i64::from(width)) as u32;
+            let local_right = ((block_right as f64 - f64::from(anchor_x)).ceil() as i64)
+                .clamp(0, i64::from(width)) as u32;
+            if local_left >= local_right || local_top >= local_bottom {
+                block_x = block_right;
+                continue;
+            }
             let mut totals = [0u64; 4];
             let mut count = 0u64;
-            for y in block_y..block_bottom {
-                for x in block_x..block_right {
+            for y in local_top..local_bottom {
+                for x in local_left..local_right {
                     let color = pixmap.pixels()[(y * width + x) as usize].demultiply();
                     for (total, channel) in totals.iter_mut().zip([
                         color.red(),
@@ -828,13 +1282,19 @@ fn apply_pixelate(pixmap: &mut Pixmap, rect: Rect, block_size: u32) {
             let replacement =
                 ColorU8::from_rgba(averaged[0], averaged[1], averaged[2], averaged[3])
                     .premultiply();
-            for y in block_y..block_bottom {
-                for x in block_x..block_right {
+            for y in local_top..local_bottom {
+                for x in local_left..local_right {
                     pixmap.pixels_mut()[(y * width + x) as usize] = replacement;
                 }
             }
+            block_x = block_right;
         }
+        block_y = block_bottom;
     }
+}
+
+fn floor_div(value: i64, divisor: i64) -> i64 {
+    value.div_euclid(divisor)
 }
 
 #[cfg(test)]
@@ -1166,6 +1626,10 @@ mod tests {
         )
         .expect_err("escaping image asset should fail closed");
 
-        assert!(error.contains("resolve annotation asset") || error.contains("escapes"));
+        assert!(matches!(error, RenderError::Io { .. } | RenderError::Invalid(_)));
+        assert!(
+            error.to_string().contains("resolve annotation asset")
+                || error.to_string().contains("escapes")
+        );
     }
 }

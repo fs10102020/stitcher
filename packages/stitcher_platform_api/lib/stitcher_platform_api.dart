@@ -107,9 +107,37 @@ class PlatformServiceException implements Exception {
 }
 
 abstract interface class MediaDiscoveryService {
-  Future<List<PlatformAsset>> discoverRecentScreenshots({
+  Future<ScreenshotDiscoveryResult> discoverRecentScreenshots({
     int limit = 20,
     List<String> additionalFolders = const [],
+  });
+}
+
+/// A discovery batch: the assets that normalized successfully plus the
+/// structured per-item failures. Platforms surface partial results instead of
+/// failing the whole batch when one screenshot is unreadable.
+class ScreenshotDiscoveryResult {
+  final List<PlatformAsset> assets;
+  final List<DiscoverySkippedItem> skipped;
+
+  const ScreenshotDiscoveryResult({
+    required this.assets,
+    this.skipped = const [],
+  });
+}
+
+/// One asset that could not be normalized into the managed workspace.
+class DiscoverySkippedItem {
+  final String reference;
+  final String? displayName;
+  final String code;
+  final String message;
+
+  const DiscoverySkippedItem({
+    required this.reference,
+    this.displayName,
+    required this.code,
+    required this.message,
   });
 }
 

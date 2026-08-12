@@ -13,6 +13,7 @@ import 'package:stitcher_widgets/stitcher_widgets.dart';
 
 import '../../application/providers.dart';
 import '../../application/persistence/app_index_repository.dart';
+import '../../application/operation_consumer.dart';
 import '../../design/widgets/app_scaffold.dart';
 import '../annotation_editor/annotation_editor_screen.dart';
 import '../export/export_screen.dart';
@@ -50,7 +51,8 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
   bool _sourceOrderBusy = false;
   String? _sourceOrderError;
   int _previewRevision = 0;
-  StreamSubscription<OperationStatus>? _analysisSubscription;
+  OperationConsumer? _analysisConsumer;
+  bool _disposed = false;
 
   @override
   void initState() {
@@ -63,8 +65,9 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
 
   @override
   void dispose() {
+    _disposed = true;
     _transformController.dispose();
-    _analysisSubscription?.cancel();
+    unawaited(_analysisConsumer?.cancel());
     super.dispose();
   }
 
@@ -139,7 +142,12 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
 
   Future<void> _reorderSources(int oldIndex, int newIndex) async {
     final sources = _descriptor?.sources;
-    if (sources == null || sources.length < 2 || _sourceOrderBusy) return;
+    if (sources == null ||
+        sources.length < 2 ||
+        _sourceOrderBusy ||
+        _dropBusy) {
+      return;
+    }
     if (oldIndex == newIndex ||
         oldIndex < 0 ||
         oldIndex >= sources.length ||
@@ -156,6 +164,7 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
   Future<void> _openSourceOrder() async {
     final strings = AppLocalizations.of(context);
     final descriptor = _descriptor;
+    if (_dropBusy) return;
     if (descriptor == null || descriptor.sources.length < 2) {
       setState(() {
         _sourceOrderError = descriptor == null
@@ -176,112 +185,97 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
     final strings = AppLocalizations.of(context);
     final project = _project;
     final previous = _descriptor;
-    if (project == null || previous == null || _sourceOrderBusy) return;
+    if (project == null || previous == null || _sourceOrderBusy || _dropBusy) {
+      return;
+    }
     setState(() {
       _sourceOrderBusy = true;
       _sourceOrderError = null;
     });
     final operations = ref.read(processingOperationProvider.notifier);
+    final projectList = ref.read(projectListProvider.notifier);
+    final engine = ref.read(stitchEngineProvider);
+    final memoryBudgetMb = ref.read(memoryBudgetMiBProvider);
+    final enableFloatingDetection = ref.read(floatingUiRemovalEnabledProvider);
+    final mode = _mode;
+    OperationConsumer? analysisConsumer;
     try {
-      var descriptor = await ref
-          .read(stitchEngineProvider)
-          .reorderProjectSources(project.id, orderedSourceIds);
-      if (!mounted) return;
-      setState(() {
-        _descriptor = descriptor;
-        _previewRevision += 1;
-      });
-      await ref.read(projectListProvider.notifier).addOrReplace(
-            ProjectSummary(
-              id: project.id,
-              displayName: project.displayName,
-              projectPath: project.projectPath,
-              thumbnailPath: project.thumbnailPath,
-              lastOpenedAtUtc: DateTime.now().toUtc(),
-              sourceCount: descriptor.sourceCount,
-            ),
-            processingState: ProjectProcessingState.analyzing,
-          );
-
-      if (_mode == CompositionMode.smartVertical &&
-          descriptor.sources.length > 1) {
-        final completer = Completer<void>();
-        var reorderAnalysisSucceeded = false;
-        final memoryBudgetMb = ref.read(memoryBudgetMiBProvider);
-        final enableFloatingDetection = ref.read(
-          floatingUiRemovalEnabledProvider,
-        );
-        _analysisSubscription = ref
-            .read(stitchEngineProvider)
-            .analyzeProject(
-              project.id,
-              options: AnalyzeOptions(
-                memoryBudgetMiB: memoryBudgetMb,
-                enableFloatingDetection: enableFloatingDetection,
-              ),
-            )
-            .listen(
-              (status) {
-                operations.update(status);
-                if (status.phase == OperationPhase.succeeded) {
-                  reorderAnalysisSucceeded = true;
-                }
-                if (status.phase == OperationPhase.failed ||
-                    status.phase == OperationPhase.cancelled) {
-                  completer.completeError(
-                    StitchEngineException(
-                      code: status.failureCode ?? 'reorder_analysis_failed',
-                      message: strings.composerReorderAnalysisFailed,
-                      recoverable: true,
-                    ),
-                  );
-                }
-              },
-              onError: (Object error) {
-                if (!completer.isCompleted) completer.completeError(error);
-              },
-              onDone: () {
-                if (!completer.isCompleted) {
-                  if (reorderAnalysisSucceeded) {
-                    completer.complete();
-                  } else {
-                    completer.completeError(
-                      const StitchEngineException(
-                        code: 'reorder_analysis_incomplete',
-                        message:
-                            'Source reorder analysis ended without a result.',
-                        recoverable: true,
-                      ),
-                    );
-                  }
-                }
-              },
-              cancelOnError: true,
-            );
-        try {
-          await completer.future;
-        } finally {
-          _analysisSubscription = null;
-        }
-        descriptor = await ref
-            .read(stitchEngineProvider)
-            .loadProject(project.id);
-        if (!mounted) return;
+      var descriptor = await engine.reorderProjectSources(
+        project.id,
+        orderedSourceIds,
+      );
+      if (mounted) {
         setState(() {
           _descriptor = descriptor;
           _previewRevision += 1;
         });
-        await ref.read(projectListProvider.notifier).addOrReplace(
-              ProjectSummary(
-                id: project.id,
-                displayName: project.displayName,
-                projectPath: project.projectPath,
-                thumbnailPath: project.thumbnailPath,
-                lastOpenedAtUtc: DateTime.now().toUtc(),
-                sourceCount: descriptor.sourceCount,
-              ),
-              processingState: ProjectProcessingState.ready,
-            );
+      }
+      await projectList.addOrReplace(
+        ProjectSummary(
+          id: project.id,
+          displayName: project.displayName,
+          projectPath: project.projectPath,
+          thumbnailPath: project.thumbnailPath,
+          lastOpenedAtUtc: DateTime.now().toUtc(),
+          sourceCount: descriptor.sourceCount,
+        ),
+        processingState: ProjectProcessingState.analyzing,
+      );
+
+      if (mode == CompositionMode.smartVertical &&
+          descriptor.sources.length > 1) {
+        final consumer = analysisConsumer = OperationConsumer(
+          stream: engine.analyzeProject(
+            project.id,
+            options: AnalyzeOptions(
+              memoryBudgetMiB: memoryBudgetMb,
+              enableFloatingDetection: enableFloatingDetection,
+            ),
+          ),
+          cancelOperation: engine.cancelOperation,
+          statusOf: (status) => status,
+          onValue: (_) {},
+          onStatus: operations.update,
+          incompleteCode: 'reorder_analysis_incomplete',
+          incompleteMessage: 'Source reorder analysis ended without a result.',
+        );
+        _analysisConsumer = consumer;
+        if (_disposed) unawaited(consumer.cancel());
+        try {
+          await consumer.future;
+        } finally {
+          if (identical(_analysisConsumer, consumer)) _analysisConsumer = null;
+        }
+        descriptor = await engine.loadProject(project.id);
+        if (mounted) {
+          setState(() {
+            _descriptor = descriptor;
+            _previewRevision += 1;
+          });
+        }
+        await projectList.addOrReplace(
+          ProjectSummary(
+            id: project.id,
+            displayName: project.displayName,
+            projectPath: project.projectPath,
+            thumbnailPath: project.thumbnailPath,
+            lastOpenedAtUtc: DateTime.now().toUtc(),
+            sourceCount: descriptor.sourceCount,
+          ),
+          processingState: ProjectProcessingState.ready,
+        );
+      } else {
+        await projectList.addOrReplace(
+          ProjectSummary(
+            id: project.id,
+            displayName: project.displayName,
+            projectPath: project.projectPath,
+            thumbnailPath: project.thumbnailPath,
+            lastOpenedAtUtc: DateTime.now().toUtc(),
+            sourceCount: descriptor.sourceCount,
+          ),
+          processingState: ProjectProcessingState.ready,
+        );
       }
 
       if (mounted && previous.crop != null && descriptor.crop == null) {
@@ -290,22 +284,51 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
         );
       }
     } on StitchEngineException catch (error) {
+      if (error.code != 'operation_cancelled' &&
+          error.code != 'operationCancelled') {
+        await _markProjectProcessingFailed(project, projectList);
+      }
       if (mounted) {
         setState(
           () => _sourceOrderError = _composerEngineError(strings, error),
         );
       }
     } on EngineUnavailableException {
+      await _markProjectProcessingFailed(project, projectList);
       if (mounted) {
         setState(() => _sourceOrderError = strings.composerEngineUnavailable);
       }
     } catch (_) {
+      await _markProjectProcessingFailed(project, projectList);
       if (mounted) {
         setState(() => _sourceOrderError = strings.composerReorderSaveFailed);
       }
     } finally {
-      operations.reset();
+      operations.resetIf(analysisConsumer?.operationId);
       if (mounted) setState(() => _sourceOrderBusy = false);
+    }
+  }
+
+  Future<void> _markProjectProcessingFailed(
+    ProjectSummary project,
+    ProjectListController projectList,
+  ) async {
+    final descriptor = _descriptor;
+    try {
+      await projectList.addOrReplace(
+        ProjectSummary(
+          id: project.id,
+          displayName: project.displayName,
+          projectPath: project.projectPath,
+          thumbnailPath: project.thumbnailPath,
+          lastOpenedAtUtc: DateTime.now().toUtc(),
+          sourceCount: descriptor?.sourceCount ?? project.sourceCount,
+        ),
+        processingState: ProjectProcessingState.failed,
+      );
+    } catch (_) {
+      // The primary operation error is more useful than a disposable-index
+      // write failure, which bootstrap will reconcile on the next launch.
     }
   }
 
@@ -371,10 +394,17 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
 
   Future<void> _importDroppedPaths(List<String> paths) async {
     final strings = AppLocalizations.of(context);
-    if (_dropBusy || paths.isEmpty) return;
+    if (_dropBusy || _sourceOrderBusy || paths.isEmpty) return;
     final services = ref.read(platformServicesProvider);
     final importer = services.externalFileImportService;
     if (importer == null) return;
+    final operations = ref.read(processingOperationProvider.notifier);
+    final projectList = ref.read(projectListProvider.notifier);
+    final engine = ref.read(stitchEngineProvider);
+    final copySourcesIntoProject = ref.read(copySourcesIntoProjectProvider);
+    final memoryBudgetMb = ref.read(memoryBudgetMiBProvider);
+    final enableFloatingDetection = ref.read(floatingUiRemovalEnabledProvider);
+    OperationConsumer? analysisConsumer;
     setState(() {
       _dropBusy = true;
       _dropError = null;
@@ -389,6 +419,17 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
       }
       final project = _project;
       if (project == null) {
+        if (!mounted) {
+          try {
+            await services.temporaryAssetService?.releaseTemporaryAssets([
+              for (final asset in assets)
+                if (asset.isTemporary) asset.localPath,
+            ]);
+          } catch (_) {
+            // Dropped temporary assets are cache-owned and cleanup is best effort.
+          }
+          return;
+        }
         final merged = <String, PlatformAsset>{
           for (final asset in _draftSources) asset.localPath: asset,
           for (final asset in assets) asset.localPath: asset,
@@ -401,82 +442,42 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
         for (final asset in assets)
           if (asset.isTemporary) asset.localPath,
       ];
-      final copySources =
-          ref.read(copySourcesIntoProjectProvider) || temporaryPaths.isNotEmpty;
-      final engine = ref.read(stitchEngineProvider);
+      final copySources = copySourcesIntoProject || temporaryPaths.isNotEmpty;
       var descriptor = await engine.addProjectSources(project.id, [
         for (final asset in assets) _sourceDraft(asset),
       ], copySourcesIntoProject: copySources);
-      await ref.read(projectListProvider.notifier).addOrReplace(
-            ProjectSummary(
-              id: project.id,
-              displayName: project.displayName,
-              projectPath: project.projectPath,
-              thumbnailPath: project.thumbnailPath,
-              lastOpenedAtUtc: DateTime.now().toUtc(),
-              sourceCount: descriptor.sourceCount,
-            ),
-            processingState: ProjectProcessingState.analyzing,
-          );
-      final operations = ref.read(processingOperationProvider.notifier);
-      final memoryBudgetMb = ref.read(memoryBudgetMiBProvider);
-      final enableFloatingDetection = ref.read(
-        floatingUiRemovalEnabledProvider,
+      await projectList.addOrReplace(
+        ProjectSummary(
+          id: project.id,
+          displayName: project.displayName,
+          projectPath: project.projectPath,
+          thumbnailPath: project.thumbnailPath,
+          lastOpenedAtUtc: DateTime.now().toUtc(),
+          sourceCount: descriptor.sourceCount,
+        ),
+        processingState: ProjectProcessingState.analyzing,
       );
-      final completer = Completer<void>();
-      var analysisSucceeded = false;
-      _analysisSubscription = engine
-          .analyzeProject(
-            project.id,
-            options: AnalyzeOptions(
-              memoryBudgetMiB: memoryBudgetMb,
-              enableFloatingDetection: enableFloatingDetection,
-            ),
-          )
-          .listen(
-            (status) {
-              operations.update(status);
-              if (status.phase == OperationPhase.succeeded) {
-                analysisSucceeded = true;
-              }
-              if (status.phase == OperationPhase.failed ||
-                  status.phase == OperationPhase.cancelled) {
-                if (!completer.isCompleted) {
-                  completer.completeError(
-                    StitchEngineException(
-                      code: status.failureCode ?? 'analysis_failed',
-                      message: strings.composerAddedImagesAnalysisFailed,
-                      recoverable: true,
-                    ),
-                  );
-                }
-              }
-            },
-            onError: (Object error) {
-              if (!completer.isCompleted) completer.completeError(error);
-            },
-            onDone: () {
-              if (!completer.isCompleted) {
-                if (analysisSucceeded) {
-                  completer.complete();
-                } else {
-                  completer.completeError(
-                    const StitchEngineException(
-                      code: 'analysis_incomplete',
-                      message:
-                          'Source analysis ended without a result.',
-                      recoverable: true,
-                    ),
-                  );
-                }
-              }
-            },
-            cancelOnError: true,
-          );
+      final consumer = analysisConsumer = OperationConsumer(
+        stream: engine.analyzeProject(
+          project.id,
+          options: AnalyzeOptions(
+            memoryBudgetMiB: memoryBudgetMb,
+            enableFloatingDetection: enableFloatingDetection,
+          ),
+        ),
+        cancelOperation: engine.cancelOperation,
+        statusOf: (status) => status,
+        onValue: (_) {},
+        onStatus: operations.update,
+        incompleteCode: 'analysis_incomplete',
+        incompleteMessage: 'Source analysis ended without a result.',
+      );
+      _analysisConsumer = consumer;
+      if (_disposed) unawaited(consumer.cancel());
       try {
-        await completer.future;
+        await consumer.future;
       } finally {
-        _analysisSubscription = null;
+        if (identical(_analysisConsumer, consumer)) _analysisConsumer = null;
       }
       descriptor = await engine.loadProject(project.id);
       final updated = ProjectSummary(
@@ -487,11 +488,11 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
         lastOpenedAtUtc: DateTime.now().toUtc(),
         sourceCount: descriptor.sourceCount,
       );
-      await ref.read(projectListProvider.notifier).addOrReplace(
-            updated,
-            processingState: ProjectProcessingState.ready,
-          );
-      ref.read(currentProjectProvider.notifier).state = updated;
+      await projectList.addOrReplace(
+        updated,
+        processingState: ProjectProcessingState.ready,
+      );
+      if (mounted) ref.read(currentProjectProvider.notifier).state = updated;
       if (temporaryPaths.isNotEmpty && services.temporaryAssetService != null) {
         try {
           await services.temporaryAssetService!.releaseTemporaryAssets(
@@ -501,13 +502,14 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
           // Durable project copies exist; cache cleanup is best effort.
         }
       }
-      operations.reset();
-      if (!mounted) return;
-      setState(() {
-        _project = updated;
-        _descriptor = descriptor;
-        _previewRevision += 1;
-      });
+      operations.resetIf(analysisConsumer.operationId);
+      if (mounted) {
+        setState(() {
+          _project = updated;
+          _descriptor = descriptor;
+          _previewRevision += 1;
+        });
+      }
     } on PlatformServiceException catch (error) {
       if (mounted) {
         setState(() => _dropError = _composerPlatformError(strings, error));
@@ -525,7 +527,7 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
         setState(() => _dropError = strings.composerDropImportFailed);
       }
     } finally {
-      ref.read(processingOperationProvider.notifier).reset();
+      operations.resetIf(analysisConsumer?.operationId);
       if (mounted) setState(() => _dropBusy = false);
     }
   }
@@ -539,7 +541,8 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
     return DesktopImageDropRegion(
       enabled:
           services.supports(PlatformCapability.canImportDroppedFiles) &&
-          !_dropBusy,
+          !_dropBusy &&
+          !_sourceOrderBusy,
       dropTargetService: services.fileDropTargetService,
       onPaths: _importDroppedPaths,
       child: Column(
@@ -632,20 +635,24 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
                     title: title,
                     actions: [
                       PopupMenuButton<CompositionMode>(
+                        key: const Key('composer-mode-menu'),
                         tooltip: strings.composerCompositionLayoutTooltip,
                         icon: const Icon(Icons.layers_outlined),
                         initialValue: _mode,
                         onSelected: _setCompositionMode,
                         itemBuilder: (context) => [
                           PopupMenuItem(
+                            key: const Key('composer-mode-smart-vertical'),
                             value: CompositionMode.smartVertical,
                             child: Text(strings.composerModeSmartVertical),
                           ),
                           PopupMenuItem(
+                            key: const Key('composer-mode-vertical'),
                             value: CompositionMode.vertical,
                             child: Text(strings.composerModeVertical),
                           ),
                           PopupMenuItem(
+                            key: const Key('composer-mode-horizontal'),
                             value: CompositionMode.horizontal,
                             child: Text(strings.composerModeHorizontal),
                           ),
@@ -726,8 +733,7 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
                                                   width: 240,
                                                   child: _SourceRail(
                                                     project: _project,
-                                                    draftSources:
-                                                        _draftSources,
+                                                    draftSources: _draftSources,
                                                     descriptor: _descriptor,
                                                     busy: _sourceOrderBusy,
                                                     onReorder: _reorderSources,
@@ -740,13 +746,10 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
                                                         _transformController,
                                                     engine: engine,
                                                     project: _project,
-                                                    revision:
-                                                        _previewRevision,
+                                                    revision: _previewRevision,
                                                   ),
                                                 ),
-                                                const VerticalDivider(
-                                                  width: 1,
-                                                ),
+                                                const VerticalDivider(width: 1),
                                                 SizedBox(
                                                   width: 300,
                                                   child: _PropertiesPanel(
@@ -929,10 +932,10 @@ class _CropDialogState extends State<_CropDialog> {
   Widget build(BuildContext context) {
     final strings = AppLocalizations.of(context);
     final fields = [
-      (strings.composerCropXLabel, _x),
-      (strings.composerCropYLabel, _y),
-      (strings.composerCropWidthLabel, _width),
-      (strings.composerCropHeightLabel, _height),
+      (const Key('crop-x'), strings.composerCropXLabel, _x),
+      (const Key('crop-y'), strings.composerCropYLabel, _y),
+      (const Key('crop-width'), strings.composerCropWidthLabel, _width),
+      (const Key('crop-height'), strings.composerCropHeightLabel, _height),
     ];
     return AlertDialog(
       title: Text(strings.composerCropDocumentTitle),
@@ -952,10 +955,11 @@ class _CropDialogState extends State<_CropDialog> {
               spacing: 12,
               runSpacing: 12,
               children: [
-                for (final (label, controller) in fields)
+                for (final (key, label, controller) in fields)
                   SizedBox(
                     width: 180,
                     child: TextField(
+                      key: key,
                       controller: controller,
                       keyboardType: TextInputType.number,
                       decoration: InputDecoration(labelText: label),
@@ -982,7 +986,11 @@ class _CropDialogState extends State<_CropDialog> {
           onPressed: () => Navigator.of(context).pop(),
           child: Text(strings.commonCancel),
         ),
-        FilledButton(onPressed: _apply, child: Text(strings.composerApplyCrop)),
+        FilledButton(
+          key: const Key('crop-apply'),
+          onPressed: _apply,
+          child: Text(strings.composerApplyCrop),
+        ),
       ],
     );
   }
@@ -1092,6 +1100,7 @@ class _CompactSourceOrder extends StatelessWidget {
     return Material(
       color: Theme.of(context).colorScheme.surfaceContainerLow,
       child: ListTile(
+        key: const Key('composer-source-order'),
         dense: true,
         leading: const Icon(Icons.photo_library_outlined),
         title: Text(strings.composerSourcesCount(count)),
@@ -1152,6 +1161,7 @@ class _SourceOrderDialogState extends State<_SourceOrderDialog> {
           child: Text(strings.commonCancel),
         ),
         FilledButton(
+          key: const Key('source-order-save'),
           onPressed: () => Navigator.of(
             context,
           ).pop([for (final source in _sources) source.sourceId]),
@@ -1392,7 +1402,6 @@ class _PreviewCanvasState extends State<_PreviewCanvas> {
           : EngineStatusLabel.localized(
               widget.engine.availability,
               () => strings.composerEngineReady,
-              () => strings.composerEngineConnecting,
               () => strings.composerEngineUnavailable,
             );
       return PreviewMessage(
@@ -1529,7 +1538,6 @@ class _PropertiesPanel extends StatelessWidget {
           message: EngineStatusLabel.localized(
             engine.availability,
             () => strings.composerEngineReady,
-            () => strings.composerEngineConnecting,
             () => strings.composerEngineUnavailable,
           ),
           icon: Icons.build_circle_outlined,
@@ -1705,6 +1713,7 @@ class _ComposerToolbar extends StatelessWidget {
             ),
             Expanded(
               child: _ToolbarButton(
+                key: const Key('composer-toolbar-crop'),
                 icon: Icons.crop,
                 label: strings.composerCrop,
                 shortcut: strings.composerCropBoundsShortcut,

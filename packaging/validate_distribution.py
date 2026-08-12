@@ -14,12 +14,18 @@ import tarfile
 import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
+from itertools import pairwise
 from pathlib import Path
 
 from verify_release_assets import manifest_name, payload_names
+from verify_release_version import workspace_version
 
 ROOT = Path(__file__).resolve().parent.parent
+CANONICAL_REPOSITORY_URL = "https://github.com/fs10102020/stitcher"
 MAX_ANDROID_VERSION_CODE = 2_100_000_000
+ANDROID_PACKAGE_ID = "com.stitcher.stitcher"
+FLATPAK_APP_ID = "com.crossplatformstitch.Stitcher"
+WINDOWS_PACKAGE_IDENTITY = "CrossPlatformStitch.Stitcher"
 FLUTTER_PRODUCT_VERSION = re.compile(
     r"(?P<name>(?:0|[1-9][0-9]*)\."
     r"(?:0|[1-9][0-9]*)\."
@@ -32,6 +38,100 @@ FLUTTER_PRODUCT_VERSION = re.compile(
 def require(condition: bool, message: str, errors: list[str]) -> None:
     if not condition:
         errors.append(message)
+
+
+def cargo_repository_url(cargo_toml: str) -> str | None:
+    section = re.search(
+        r"(?ms)^\[workspace\.package\]\s*$\n(.*?)(?=^\[|\Z)", cargo_toml
+    )
+    if section is None:
+        return None
+    match = re.search(r'(?m)^repository\s*=\s*"([^"]+)"\s*$', section.group(1))
+    return match.group(1) if match is not None else None
+
+
+def normalize_repository_url(url: str) -> str:
+    if url.startswith("git@github.com:"):
+        url = "https://github.com/" + url.removeprefix("git@github.com:")
+    return url.removesuffix(".git").removesuffix("/")
+
+
+def validate_repository_urls(root: Path, errors: list[str]) -> None:
+    origin = subprocess.run(
+        ["git", "config", "--get", "remote.origin.url"],
+        cwd=root,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if origin.returncode == 0 and origin.stdout.strip():
+        require(
+            normalize_repository_url(origin.stdout.strip())
+            == CANONICAL_REPOSITORY_URL,
+            "git origin URL must match the canonical repository",
+            errors,
+        )
+
+    cargo = root / "Cargo.toml"
+    cargo_url = cargo_repository_url(cargo.read_text(encoding="utf-8"))
+    require(
+        cargo_url == CANONICAL_REPOSITORY_URL,
+        "Cargo workspace repository URL must be the canonical current origin",
+        errors,
+    )
+
+    fdroid = root / "packaging" / "fdroid" / "com.stitcher.stitcher.yml"
+    fdroid_text = fdroid.read_text(encoding="utf-8") if fdroid.is_file() else ""
+    for key in ("WebSite", "SourceCode", "IssueTracker", "Changelog"):
+        match = re.search(rf"(?m)^{key}:\s*(\S+)\s*$", fdroid_text)
+        require(
+            match is not None and match.group(1) == {
+                "WebSite": CANONICAL_REPOSITORY_URL,
+                "SourceCode": CANONICAL_REPOSITORY_URL,
+                "IssueTracker": f"{CANONICAL_REPOSITORY_URL}/issues",
+                "Changelog": f"{CANONICAL_REPOSITORY_URL}/releases",
+            }[key],
+            f"F-Droid {key} URL has drifted from the canonical repository",
+            errors,
+        )
+    repo_match = re.search(r"(?m)^Repo:\s*(\S+)\s*$", fdroid_text)
+    require(
+        repo_match is not None and repo_match.group(1) == CANONICAL_REPOSITORY_URL,
+        "F-Droid Repo URL has drifted from the canonical repository",
+        errors,
+    )
+
+    aur = root / "packaging" / "linux" / "aur" / "PKGBUILD"
+    aur_text = aur.read_text(encoding="utf-8") if aur.is_file() else ""
+    raw_repository_url = CANONICAL_REPOSITORY_URL.replace(
+        "https://github.com/", "https://raw.githubusercontent.com/", 1
+    )
+    require(
+        f"url='{CANONICAL_REPOSITORY_URL}'" in aur_text
+        and f"{CANONICAL_REPOSITORY_URL}/releases/download/" in aur_text
+        and f"{raw_repository_url}/" in aur_text,
+        "AUR repository and source URLs have drifted from the canonical repository",
+        errors,
+    )
+
+    metainfo = root / "packaging" / "linux" / "com.crossplatformstitch.Stitcher.metainfo.xml"
+    metainfo_text = metainfo.read_text(encoding="utf-8") if metainfo.is_file() else ""
+    require(
+        f'<url type="homepage">{CANONICAL_REPOSITORY_URL}</url>' in metainfo_text
+        and f'<url type="bugtracker">{CANONICAL_REPOSITORY_URL}/issues</url>'
+        in metainfo_text,
+        "AppStream repository URLs have drifted from the canonical repository",
+        errors,
+    )
+
+    installer = root / "packaging" / "windows" / "installer.iss"
+    installer_text = installer.read_text(encoding="utf-8") if installer.is_file() else ""
+    require(
+        f"AppPublisherURL={CANONICAL_REPOSITORY_URL}" in installer_text
+        and f"AppSupportURL={CANONICAL_REPOSITORY_URL}/issues" in installer_text,
+        "Windows installer URLs have drifted from the canonical repository",
+        errors,
+    )
 
 
 def write_zip(path: Path, entries: dict[str, bytes]) -> None:
@@ -132,7 +232,11 @@ def write_structural_release_fixture(directory: Path, version: str) -> None:
             ("CrossPlatformStitch/stitch-cli", b"ELF CLI fixture", 0o755),
             (
                 "CrossPlatformStitch/BUILD-METADATA.txt",
-                f"Version: {version}\n".encode(),
+                (
+                    "Product: Cross-Platform Stitch\n"
+                    f"Version: {version}\n"
+                    "Platform: linux-x86_64\n"
+                ).encode(),
                 0o644,
             ),
             ("CrossPlatformStitch/data/flutter_assets/fixture", b"data", 0o644),
@@ -166,7 +270,11 @@ def write_structural_release_fixture(directory: Path, version: str) -> None:
     portable_entries = {
         "CrossPlatformStitch/stitcher.exe": b"MZ" + bytes(1024),
         "CrossPlatformStitch/stitch-cli.exe": b"MZ" + bytes(1024),
-        "CrossPlatformStitch/BUILD-METADATA.txt": f"Version: {version}\n".encode(),
+        "CrossPlatformStitch/BUILD-METADATA.txt": (
+            "Product: Cross-Platform Stitch\n"
+            f"Version: {version}\n"
+            "Platform: windows-x86_64\n"
+        ).encode(),
     }
     write_zip(
         directory / f"stitcher-{version}-windows-x86_64.zip",
@@ -184,7 +292,7 @@ def write_structural_release_fixture(directory: Path, version: str) -> None:
  xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
  IgnorableNamespaces="uap uap10 rescap">
- <Identity Name="CrossPlatformStitch.Stitcher" Publisher="CN=Fixture"
+  <Identity Name="{WINDOWS_PACKAGE_IDENTITY}" Publisher="CN=Fixture"
   Version="{core}.{revision}" ProcessorArchitecture="x64" />
  <Properties><DisplayName>Stitcher</DisplayName><PublisherDisplayName>Fixture</PublisherDisplayName>
   <Description>Fixture</Description><Logo>Assets\\StoreLogo.png</Logo></Properties>
@@ -212,6 +320,11 @@ def write_structural_release_fixture(directory: Path, version: str) -> None:
         "AppxManifest.xml": manifest,
         "AppxBlockMap.xml": b"<BlockMap xmlns='http://schemas.microsoft.com/appx/2010/blockmap'/>",
         "AppxSignature.p7x": bytes(256),
+        "BUILD-METADATA.txt": (
+            "Product: Cross-Platform Stitch\n"
+            f"Version: {version}\n"
+            "Platform: windows-x86_64-msix\n"
+        ).encode(),
         "stitcher.exe": b"MZ" + bytes(1024),
         "stitch-cli.exe": b"MZ" + bytes(1024),
         "Assets/StoreLogo.png": png,
@@ -232,6 +345,8 @@ def main() -> int:
     parser.add_argument("version", nargs="?", help="release version to sanity-check")
     args = parser.parse_args()
     errors: list[str] = []
+
+    validate_repository_urls(ROOT, errors)
 
     linux = ROOT / "packaging" / "linux"
     required_linux = [
@@ -306,7 +421,7 @@ def main() -> int:
         else ""
     )
     for key in (
-        "app-id: com.crossplatformstitch.Stitcher",
+        f"app-id: {FLATPAK_APP_ID}",
         "runtime: org.gnome.Platform",
         'runtime-version: "49"',
         "command: stitcher",
@@ -425,7 +540,9 @@ def main() -> int:
         )
     renderer = linux / "aur" / "render_pkgbuild.py"
     if renderer.is_file() and aur:
-        test_version = args.version or "0.1.0"
+        test_version = args.version or workspace_version(
+            (ROOT / "Cargo.toml").read_text(encoding="utf-8")
+        )
         if re.fullmatch(r"\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?", test_version):
             with tempfile.TemporaryDirectory(
                 prefix="stitcher-aur-validator-"
@@ -628,6 +745,7 @@ def main() -> int:
         else ""
     )
     for key in (
+        f'applicationId = "{ANDROID_PACKAGE_ID}"',
         "versionCode = flutter.versionCode",
         "versionName = flutter.versionName",
     ):
@@ -702,12 +820,7 @@ def main() -> int:
             errors,
         )
         require(
-            all(
-                earlier < later
-                for earlier, later in zip(
-                    fdroid_version_codes, fdroid_version_codes[1:]
-                )
-            ),
+            all(earlier < later for earlier, later in pairwise(fdroid_version_codes)),
             "F-Droid Builds versionCodes must increase monotonically",
             errors,
         )
@@ -810,11 +923,11 @@ def main() -> int:
         "windows:",
         "publish:",
         "needs: [android, linux, windows]",
-        "stitcher-${{ env.RELEASE_VERSION }}-android",
+        "stitcher-${{ steps.release_metadata.outputs.release_version }}-android",
         "android-universal.apk.sha256",
         "android.aab.sha256",
         "ANDROID_RELEASE_CERT_SHA256",
-        "stitcher-${{ env.RELEASE_VERSION }}-linux-x86_64",
+        "stitcher-${{ steps.release_metadata.outputs.release_version }}-linux-x86_64",
         "linux-x86_64.tar.xz.sha256",
         "linux-x86_64.PKGBUILD",
         "linux-x86_64.AppImage.sha256",
@@ -823,7 +936,7 @@ def main() -> int:
         "packaging/linux/build_flatpak.sh",
         "LINUXDEPLOY_SHA256",
         "flatpak build-import-bundle",
-        "stitcher-${{ env.RELEASE_VERSION }}-windows-x86_64",
+        "stitcher-${{ steps.release_metadata.outputs.release_version }}-windows-x86_64",
         "windows-x86_64.zip.sha256",
         "windows-x86_64-setup.exe.sha256",
         "windows-x86_64.msix.sha256",
@@ -846,6 +959,13 @@ def main() -> int:
         "cancel-in-progress: false",
         "Quality gates",
         "gh run list",
+        "actions: read",
+        "steps.release_metadata.outputs.release_version",
+        "WINDOWS_SIGNING_MODE=ephemeral-dry-run",
+        "EXPECTED_WINDOWS_SIGNING_MODE",
+        "--windows-package-identity",
+        "toolchain: ${{ env.RUST_VERSION }}",
+        "innosetup --version=6.7.1 --exact",
     )
     require(
         release_workflow.is_file(),
@@ -886,8 +1006,8 @@ def main() -> int:
         errors,
     )
     require(
-        "\n    permissions:\n      contents: write\n" in release_text,
-        "release.yml publish job must declare job-scoped contents: write",
+        "\n    permissions:\n      actions: read\n      contents: write\n" in release_text,
+        "release.yml publish job must declare job-scoped actions: read and contents: write",
         errors,
     )
     # Every artifact the publish job downloads must have been uploaded under
@@ -959,13 +1079,20 @@ def main() -> int:
         errors,
     )
     signer_entries = [
-        line.strip()
+        line.split("#", maxsplit=1)[0].strip()
         for line in signer_allowlist.read_text(encoding="utf-8").splitlines()
-        if line.strip() and not line.strip().startswith("#")
+        if line.split("#", maxsplit=1)[0].strip()
     ]
     require(
-        len(signer_entries) >= 1,
-        "the release signer allowlist must name at least one GitHub user",
+        bool(signer_entries)
+        and all(
+            re.fullmatch(
+                r"email:[^\s@]+@[^\s@]+|fingerprint:[0-9A-Fa-f]{40}(?:[0-9A-Fa-f]{24})?",
+                entry,
+            )
+            for entry in signer_entries
+        ),
+        "the release signer allowlist must contain exact email or full fingerprint entries",
         errors,
     )
 
@@ -984,13 +1111,26 @@ def main() -> int:
             f"quality workflow does not run local package tests: {package_tests}",
             errors,
         )
+    for release_control_test in (
+        "python3 packaging/validate_distribution.py",
+        "python3 -m unittest discover -s packaging/tests",
+        "bash packaging/tests/verify_signed_tag_test.sh",
+    ):
+        require(
+            release_control_test in checks_text,
+            f"quality workflow does not run release-control check: {release_control_test}",
+            errors,
+        )
 
     release_validator = packaging / "verify_release_assets.py"
+    current_workspace_version = workspace_version(
+        (ROOT / "Cargo.toml").read_text(encoding="utf-8")
+    )
     fixture_version = (
         args.version
         if args.version is not None
         and re.fullmatch(r"\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?", args.version)
-        else "0.1.0"
+        else current_workspace_version
     )
     if release_validator.is_file():
         with tempfile.TemporaryDirectory(

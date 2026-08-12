@@ -104,6 +104,12 @@ abstract class AppLocalizations {
   /// **'Stitcher'**
   String get appTitle;
 
+  /// No description provided for @appLogoLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Stitcher'**
+  String get appLogoLabel;
+
   /// No description provided for @projects.
   ///
   /// In en, this message translates to:
@@ -157,6 +163,42 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'No recent screenshots found'**
   String get noRecentScreenshots;
+
+  /// No description provided for @discoverySkippedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} screenshot could not be read'**
+  String discoverySkippedTitle(int count);
+
+  /// No description provided for @discoverySkippedDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'“{name}” was skipped: {reason}'**
+  String discoverySkippedDetail(String name, String reason);
+
+  /// No description provided for @discoverySkippedSemantics.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} screenshots could not be read'**
+  String discoverySkippedSemantics(int count);
+
+  /// No description provided for @discoverySkippedUnsupportedFormat.
+  ///
+  /// In en, this message translates to:
+  /// **'unsupported image format'**
+  String get discoverySkippedUnsupportedFormat;
+
+  /// No description provided for @discoverySkippedTooLarge.
+  ///
+  /// In en, this message translates to:
+  /// **'the image is too large'**
+  String get discoverySkippedTooLarge;
+
+  /// No description provided for @discoverySkippedUnreadable.
+  ///
+  /// In en, this message translates to:
+  /// **'the image could not be decoded'**
+  String get discoverySkippedUnreadable;
 
   /// No description provided for @recentScreenshotCount.
   ///
@@ -301,6 +343,42 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{count, plural, =1{1 source} other{{count} sources}} · {opened}'**
   String projectBrowserProjectMeta(int count, String opened);
+
+  /// No description provided for @projectBrowserDeleteTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete project?'**
+  String get projectBrowserDeleteTitle;
+
+  /// No description provided for @projectBrowserDeleteMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete \"{name}\" and all managed project files? This cannot be undone.'**
+  String projectBrowserDeleteMessage(String name);
+
+  /// No description provided for @projectBrowserDeleteAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete'**
+  String get projectBrowserDeleteAction;
+
+  /// No description provided for @projectBrowserDeleteTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete project'**
+  String get projectBrowserDeleteTooltip;
+
+  /// No description provided for @projectBrowserDeleteFailedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Project deletion failed'**
+  String get projectBrowserDeleteFailedTitle;
+
+  /// No description provided for @projectBrowserDeleteFailedMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'The project could not be deleted.'**
+  String get projectBrowserDeleteFailedMessage;
 
   /// No description provided for @settingsSavedTitle.
   ///
@@ -499,6 +577,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'A settings change could not be saved.'**
   String get settingsSaveFailed;
+
+  /// No description provided for @settingsOperationFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'The settings operation could not be completed.'**
+  String get settingsOperationFailed;
 
   /// No description provided for @importChooseTitle.
   ///
@@ -716,6 +800,12 @@ abstract class AppLocalizations {
   /// **'Project analysis did not complete.'**
   String get importAnalysisFailed;
 
+  /// No description provided for @importOperationFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'The import operation could not be completed.'**
+  String get importOperationFailed;
+
   /// No description provided for @importDropHint.
   ///
   /// In en, this message translates to:
@@ -727,6 +817,66 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Dimensions read during analysis'**
   String get importDimensionsPending;
+
+  /// No description provided for @importSelectingVideo.
+  ///
+  /// In en, this message translates to:
+  /// **'Selecting a screen recording…'**
+  String get importSelectingVideo;
+
+  /// No description provided for @importExtractingVideoFrames.
+  ///
+  /// In en, this message translates to:
+  /// **'Extracting recording frames…'**
+  String get importExtractingVideoFrames;
+
+  /// No description provided for @importVideoCancelled.
+  ///
+  /// In en, this message translates to:
+  /// **'Video frame extraction was cancelled.'**
+  String get importVideoCancelled;
+
+  /// No description provided for @importVideoFramesInsufficient.
+  ///
+  /// In en, this message translates to:
+  /// **'The recording did not contain enough readable frames.'**
+  String get importVideoFramesInsufficient;
+
+  /// No description provided for @importVideoSelectionFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Recording analysis did not complete.'**
+  String get importVideoSelectionFailed;
+
+  /// No description provided for @importVideoSelectionResultMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'Recording analysis returned no selected frames.'**
+  String get importVideoSelectionResultMissing;
+
+  /// No description provided for @importVideoSelectionInsufficient.
+  ///
+  /// In en, this message translates to:
+  /// **'No stitchable scrolling sequence was found.'**
+  String get importVideoSelectionInsufficient;
+
+  /// No description provided for @importVideoImportFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'The screen recording could not be imported.'**
+  String get importVideoImportFailed;
+
+  /// No description provided for @importVideoRunsDetected.
+  ///
+  /// In en, this message translates to:
+  /// **'Detected {count} scroll runs. Added the longest run ({frames} keyframes); direction changes remain separate so unrelated frames are not stitched.'**
+  String importVideoRunsDetected(int count, int frames);
+
+  /// No description provided for @importVideoKeyframesAdded.
+  ///
+  /// In en, this message translates to:
+  /// **'Added {count} stitchable keyframes from the recording.'**
+  String importVideoKeyframesAdded(int count);
 
   /// No description provided for @importAssetMeta.
   ///
@@ -751,6 +901,42 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Recent screenshots could not be loaded.'**
   String get discoveryLoadFailed;
+
+  /// No description provided for @discoveryPermissionRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Photo access is required to discover recent screenshots.'**
+  String get discoveryPermissionRequired;
+
+  /// No description provided for @discoveryPlatformActionFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Recent screenshot discovery could not be completed.'**
+  String get discoveryPlatformActionFailed;
+
+  /// No description provided for @discoveryEngineUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'The image engine is unavailable for screenshot grouping.'**
+  String get discoveryEngineUnavailable;
+
+  /// No description provided for @discoveryGroupingCancelled.
+  ///
+  /// In en, this message translates to:
+  /// **'Screenshot grouping was cancelled.'**
+  String get discoveryGroupingCancelled;
+
+  /// No description provided for @discoveryGroupingIncomplete.
+  ///
+  /// In en, this message translates to:
+  /// **'Recent screenshot grouping did not return a result.'**
+  String get discoveryGroupingIncomplete;
+
+  /// No description provided for @discoveryEngineErrorWithDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'The image engine reported: {detail}'**
+  String discoveryEngineErrorWithDetail(String detail);
 
   /// No description provided for @discoveryRetry.
   ///
@@ -794,6 +980,42 @@ abstract class AppLocalizations {
   /// **'The platform action could not be completed.'**
   String get homePlatformActionFailed;
 
+  /// No description provided for @sharedImagesPartial.
+  ///
+  /// In en, this message translates to:
+  /// **'Some shared images could not be imported ({rejected} rejected, {overflow} over the native limit).'**
+  String sharedImagesPartial(int rejected, int overflow);
+
+  /// No description provided for @sharedImagesRejectedOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'Some shared images could not be imported ({count} rejected).'**
+  String sharedImagesRejectedOnly(int count);
+
+  /// No description provided for @sharedImagesOverflowOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'Some shared images could not be imported ({count} over the native limit).'**
+  String sharedImagesOverflowOnly(int count);
+
+  /// No description provided for @sharedImagesReceiveFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Shared images could not be imported.'**
+  String get sharedImagesReceiveFailed;
+
+  /// No description provided for @sharedImagesEventFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Shared-image notifications could not be read.'**
+  String get sharedImagesEventFailed;
+
+  /// No description provided for @sharedImagesCouldNotImport.
+  ///
+  /// In en, this message translates to:
+  /// **'Shared images could not be imported.'**
+  String get sharedImagesCouldNotImport;
+
   /// No description provided for @commonCancel.
   ///
   /// In en, this message translates to:
@@ -817,6 +1039,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{value} percent'**
   String commonPercentSemantics(int value);
+
+  /// No description provided for @commonPixelsSemantics.
+  ///
+  /// In en, this message translates to:
+  /// **'{value} pixels'**
+  String commonPixelsSemantics(int value);
 
   /// No description provided for @commonPixelValue.
   ///
@@ -1190,12 +1418,6 @@ abstract class AppLocalizations {
   /// **'Image engine ready.'**
   String get composerEngineReady;
 
-  /// No description provided for @composerEngineConnecting.
-  ///
-  /// In en, this message translates to:
-  /// **'Connecting to the image engine…'**
-  String get composerEngineConnecting;
-
   /// No description provided for @composerEngineUnavailable.
   ///
   /// In en, this message translates to:
@@ -1537,6 +1759,42 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'JPEG quality: {quality}%'**
   String exportJpegQuality(int quality);
+
+  /// No description provided for @exportJpegDimensionLimitTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Too wide for JPEG'**
+  String get exportJpegDimensionLimitTitle;
+
+  /// No description provided for @exportJpegDimensionLimitMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'JPEG supports at most 65,535 pixels per side, and this project is {width} × {height} px. Choose a different format or scale the export down.'**
+  String exportJpegDimensionLimitMessage(int width, int height);
+
+  /// No description provided for @exportJpegRecommendSlices.
+  ///
+  /// In en, this message translates to:
+  /// **'Export as sliced PNGs'**
+  String get exportJpegRecommendSlices;
+
+  /// No description provided for @exportJpegRecommendPdf.
+  ///
+  /// In en, this message translates to:
+  /// **'Export as PDF pages'**
+  String get exportJpegRecommendPdf;
+
+  /// No description provided for @exportJpegRecommendScale.
+  ///
+  /// In en, this message translates to:
+  /// **'Scale to a smaller size'**
+  String get exportJpegRecommendScale;
+
+  /// No description provided for @exportJpegScaledTo.
+  ///
+  /// In en, this message translates to:
+  /// **'Export dimension set to {dimension} px so the JPEG limit is satisfied.'**
+  String exportJpegScaledTo(int dimension);
 
   /// No description provided for @exportPdfDescription.
   ///
@@ -2306,6 +2564,42 @@ abstract class AppLocalizations {
   /// **'{color} fill'**
   String annotationFillColorLabel(String color);
 
+  /// No description provided for @annotationColorRed.
+  ///
+  /// In en, this message translates to:
+  /// **'Red'**
+  String get annotationColorRed;
+
+  /// No description provided for @annotationColorBlue.
+  ///
+  /// In en, this message translates to:
+  /// **'Blue'**
+  String get annotationColorBlue;
+
+  /// No description provided for @annotationColorGreen.
+  ///
+  /// In en, this message translates to:
+  /// **'Green'**
+  String get annotationColorGreen;
+
+  /// No description provided for @annotationColorOrange.
+  ///
+  /// In en, this message translates to:
+  /// **'Orange'**
+  String get annotationColorOrange;
+
+  /// No description provided for @annotationColorBlack.
+  ///
+  /// In en, this message translates to:
+  /// **'Black'**
+  String get annotationColorBlack;
+
+  /// No description provided for @annotationColorWhite.
+  ///
+  /// In en, this message translates to:
+  /// **'White'**
+  String get annotationColorWhite;
+
   /// No description provided for @annotationPropertiesTitle.
   ///
   /// In en, this message translates to:
@@ -2521,6 +2815,30 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Review manually'**
   String get discoveryReviewManually;
+
+  /// No description provided for @discoveryAutomaticSuggestionTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Automatic sequence suggested'**
+  String get discoveryAutomaticSuggestionTitle;
+
+  /// No description provided for @discoveryAutomaticSuggestionMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'This sequence meets the confidence threshold. Create a project to keep the detected order, or review it first.'**
+  String get discoveryAutomaticSuggestionMessage;
+
+  /// No description provided for @discoverySequenceSemantics.
+  ///
+  /// In en, this message translates to:
+  /// **'Sequence {number}, {count} screenshots, {confidence} percent confidence'**
+  String discoverySequenceSemantics(int number, int count, int confidence);
+
+  /// No description provided for @discoveryAssetDimensions.
+  ///
+  /// In en, this message translates to:
+  /// **'{width} × {height} px'**
+  String discoveryAssetDimensions(int width, int height);
 
   /// No description provided for @projectBrowserIndexStatusFailedTitle.
   ///

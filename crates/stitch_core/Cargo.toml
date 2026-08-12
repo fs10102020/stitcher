@@ -14,11 +14,9 @@ tracing.workspace = true
 image.workspace = true
 rayon.workspace = true
 rustfft.workspace = true
+stitch_formats = { path = "../stitch_formats" }
 tempfile.workspace = true
 chrono.workspace = true
-png.workspace = true
-tintbox.workspace = true
-flate2.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

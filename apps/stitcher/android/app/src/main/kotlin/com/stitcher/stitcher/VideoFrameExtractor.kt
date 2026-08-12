@@ -8,27 +8,89 @@ import android.net.Uri
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+
+/** Cancellation state is keyed by the caller's unique extraction operation. */
+internal class VideoFrameCancellationRegistry {
+    private val operations = ConcurrentHashMap<String, AtomicBoolean>()
+
+    fun begin(operationId: String): Boolean =
+        operations.putIfAbsent(operationId, AtomicBoolean(false)) == null
+
+    fun isActive(operationId: String): Boolean = operations.containsKey(operationId)
+
+    fun isCancelled(operationId: String): Boolean = operations[operationId]?.get() == true
+
+    fun cancel(operationId: String): Boolean {
+        val cancellation = operations[operationId] ?: return false
+        cancellation.set(true)
+        return true
+    }
+
+    fun end(operationId: String) {
+        operations.remove(operationId)
+    }
+}
 
 /**
  * Uses Android's platform media decoder to normalize a bounded recording sample
  * into full-resolution PNG files. No decoded bitmap crosses the method channel.
- * Extraction polls [cancelRequested] between frames and enforces a cumulative
- * byte quota on the staged frames.
+ * Extraction polls its operation-scoped cancellation state between frames and
+ * enforces a cumulative byte quota on the staged frames.
  */
 internal class VideoFrameExtractor(private val context: Context) {
-    @Volatile
-    var cancelRequested: Boolean = false
-        private set
+    private val cancellationRegistry = VideoFrameCancellationRegistry()
 
-    fun requestCancellation() {
-        cancelRequested = true
+    fun begin(operationId: String) {
+        if (
+            operationId.isBlank() ||
+                !cancellationRegistry.begin(operationId)
+        ) {
+            throw HostBridgeException(
+                code = AndroidMediaErrorCode.INVALID_ARGUMENTS,
+                message = "A unique video extraction operation ID is required.",
+                details = mapOf("field" to "operationId"),
+            )
+        }
+    }
+
+    fun requestCancellation(operationId: String): Boolean =
+        cancellationRegistry.cancel(operationId)
+
+    fun finish(operationId: String) {
+        cancellationRegistry.end(operationId)
     }
 
     fun extract(
+        operationId: String,
         reference: String,
         requestedDisplayName: String,
         requestedMaximumFrames: Int,
         byteQuota: Long = DEFAULT_BYTE_QUOTA,
+        onProgress: (extractedFrames: Int, totalFrames: Int, stagedBytes: Long) -> Unit =
+            { _, _, _ -> },
+    ): Map<String, Any?> =
+        try {
+            extractActive(
+                operationId,
+                reference,
+                requestedDisplayName,
+                requestedMaximumFrames,
+                byteQuota,
+                onProgress,
+            )
+        } finally {
+            cancellationRegistry.end(operationId)
+        }
+
+    private fun extractActive(
+        operationId: String,
+        reference: String,
+        requestedDisplayName: String,
+        requestedMaximumFrames: Int,
+        byteQuota: Long,
+        onProgress: (extractedFrames: Int, totalFrames: Int, stagedBytes: Long) -> Unit,
     ): Map<String, Any?> {
         if (requestedMaximumFrames < 2) {
             throw HostBridgeException(
@@ -37,21 +99,34 @@ internal class VideoFrameExtractor(private val context: Context) {
                 details = mapOf("field" to "maximumFrames"),
             )
         }
+        if (byteQuota <= 0L) {
+            throw HostBridgeException(
+                code = AndroidMediaErrorCode.INVALID_ARGUMENTS,
+                message = "byteQuota must be positive.",
+                details = mapOf("field" to "byteQuota"),
+            )
+        }
+        if (!cancellationRegistry.isActive(operationId)) {
+            throw HostBridgeException(
+                code = AndroidMediaErrorCode.INVALID_ARGUMENTS,
+                message = "The video extraction operation is no longer active.",
+                details = mapOf("field" to "operationId"),
+            )
+        }
         val maximumFrames = requestedMaximumFrames.coerceAtMost(VideoFrameSampling.MAXIMUM_FRAMES)
         val displayName = safeDisplayName(requestedDisplayName)
         val cacheRoot = File(context.cacheDir, "normalized/video-import")
-        if (!cacheRoot.mkdirs() && !cacheRoot.isDirectory) {
-            throw HostBridgeException(
-                code = AndroidMediaErrorCode.CACHE_UNAVAILABLE,
-                message = "The video import cache could not be created.",
-            )
-        }
-
         val importId = UUID.randomUUID().toString()
         val stagingDirectory = File(cacheRoot, ".$importId.tmp")
         val finalDirectory = File(cacheRoot, importId)
         val retriever = MediaMetadataRetriever()
         try {
+            if (!cacheRoot.mkdirs() && !cacheRoot.isDirectory) {
+                throw HostBridgeException(
+                    code = AndroidMediaErrorCode.CACHE_UNAVAILABLE,
+                    message = "The video import cache could not be created.",
+                )
+            }
             if (!stagingDirectory.mkdir()) {
                 throw HostBridgeException(
                     code = AndroidMediaErrorCode.CACHE_UNAVAILABLE,
@@ -59,6 +134,7 @@ internal class VideoFrameExtractor(private val context: Context) {
                 )
             }
             setDataSource(retriever, reference)
+            throwIfCancelled(operationId)
             val durationMillis =
                 retriever
                     .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
@@ -87,13 +163,10 @@ internal class VideoFrameExtractor(private val context: Context) {
 
             val encodedFrames = mutableListOf<EncodedVideoFrame>()
             var stagedBytes = 0L
-            for (timestampMillis in VideoFrameSampling.timestamps(durationMillis, maximumFrames)) {
-                if (cancelRequested) {
-                    throw HostBridgeException(
-                        code = AndroidMediaErrorCode.VIDEO_IMPORT_CANCELLED,
-                        message = "Video frame extraction was cancelled.",
-                    )
-                }
+            val timestamps = VideoFrameSampling.timestamps(durationMillis, maximumFrames)
+            onProgress(0, timestamps.size, 0L)
+            for (timestampMillis in timestamps) {
+                throwIfCancelled(operationId)
                 val bitmap =
                     retriever.getFrameAtTime(
                         timestampMillis * 1_000L,
@@ -115,6 +188,7 @@ internal class VideoFrameExtractor(private val context: Context) {
                         )
                     }
                     encodedFrames += frame
+                    onProgress(encodedFrames.size, timestamps.size, stagedBytes)
                 } finally {
                     bitmap.recycle()
                 }
@@ -125,6 +199,7 @@ internal class VideoFrameExtractor(private val context: Context) {
                     message = "Android could not decode enough distinct recording frames.",
                 )
             }
+            throwIfCancelled(operationId)
             if (!stagingDirectory.renameTo(finalDirectory)) {
                 throw HostBridgeException(
                     code = AndroidMediaErrorCode.CACHE_UNAVAILABLE,
@@ -166,6 +241,15 @@ internal class VideoFrameExtractor(private val context: Context) {
             throw error
         } finally {
             runCatching { retriever.release() }
+        }
+    }
+
+    private fun throwIfCancelled(operationId: String) {
+        if (cancellationRegistry.isCancelled(operationId)) {
+            throw HostBridgeException(
+                code = AndroidMediaErrorCode.VIDEO_IMPORT_CANCELLED,
+                message = "Video frame extraction was cancelled.",
+            )
         }
     }
 
