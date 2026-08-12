@@ -8,4 +8,4 @@ code under `lib/` during Flutter native builds.
 The snapshot includes upstream support for optional signed precompiled binaries,
 but this project does not configure `precompiled_binaries` and builds the Rust
 crate locally. Keep dependency versions pinned and review changes together with
-the Android Gradle/AGP constraints in the repository `AGENTS.md`.
+the Android Gradle/AGP constraints in the repository maintainer instructions.

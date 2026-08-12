@@ -8,4 +8,4 @@ or generated FRB APIs directly.
 
 Do not upgrade Cargokit, Gradle, or Android Gradle Plugin independently. The
 compatible versions and regeneration/build commands are documented in the
-repository `AGENTS.md` and `CONTRIBUTING.md`.
+repository maintainer instructions and `CONTRIBUTING.md`.
