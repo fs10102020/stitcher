@@ -13,7 +13,7 @@ Current evidence is deliberately narrower:
 | --- | --- |
 | Rust engine and CLI | Implemented across the workspace; deterministic fixture contracts are exercised by `stitch-cli benchmark fixtures/`. |
 | Ownership and bounded rendering hardening | Rust-owned annotation assets, staged project creation, strict placement/resource validation, shared render-budget reservations, separable blur, and scaled-PDF page slicing have focused Rust evidence; Flutter validation remains pending in the current environment. |
-| Linux application | Real-engine three-source import, analysis, persisted seam nudge, opaque redaction, crop/reorder, plain composition, durable PNG export, and reopen journey in `apps/stitcher/integration_test/app_journey_test.dart`. |
+| Linux application | Real-engine three-source editing/reopen journey plus independent PNG, JPEG, PDF, and sliced-PNG artifact journeys in `apps/stitcher/integration_test/`. |
 | Android application | MediaStore/import/export adapters and an Android real-engine initialization smoke test in `apps/stitcher/integration_test/android_smoke_test.dart`; this is not a full Android import/export journey. |
 | Windows application | Adapter, debug build, package/signature smoke coverage, and a scheduled real-engine journey exist; hosted journey evidence is still pending. |
 | Shared widgets and adapters | Package tests exist for Android, desktop, platform API, and `stitcher_widgets`; CI runs them from `apps/stitcher/` so the app lockfile is authoritative. |
@@ -639,8 +639,10 @@ Each produces a normal video or frame stream consumed by the shared Rust pipelin
 **Current fixture evidence**
 The checked-in set covers light and dark interfaces, fixed and floating UI,
 translucent controls, repeated content, custom backgrounds, partial overlap,
-status-bar changes, scrollbars, out-of-order sources, and mixed resolutions.
-There are no recording, HDR, iOS, or real-platform image fixtures yet.
+status-bar changes, scrollbars, out-of-order sources, mixed resolutions, and a
+deterministic 5,000-row export source used to validate PNG/JPEG/PDF/sliced
+artifact boundaries. There are no recording, HDR video, iOS, or real-platform
+image fixtures yet.
 
 **Flutter and package evidence**
 * app tests cover responsive layouts, golden captures, project recovery, import/export state, seam editing, and accessibility semantics;
@@ -648,7 +650,7 @@ There are no recording, HDR, iOS, or real-platform image fixtures yet.
 * adapter tests cover Android, desktop, platform API, folder, dialog, storage, clipboard, and video contracts.
 
 **Integration evidence**
-* Linux runs `app_journey_test.dart` with the real Rust engine through three-source import, analysis, persisted seam nudge, opaque redaction, crop/reorder, plain composition, durable PNG export, and reopen;
+* Linux runs `app_journey_test.dart` through three-source editing/reopen and `export_formats_journey_test.dart` as four independent real-engine PNG, JPEG, PDF, and sliced-PNG artifact journeys;
 * Android runs `android_smoke_test.dart`, which verifies engine initialization and the home shell on an emulator;
 * Windows CI now schedules the same real-engine journey on a Windows runner;
   local evidence is unavailable on Linux and the first hosted run remains a

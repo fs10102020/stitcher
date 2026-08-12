@@ -30,6 +30,7 @@ PlatformServiceBundle createDesktopPlatformServices(
   StitchPlatform platform, {
   Future<Directory> Function()? documentsDirectory,
   ExportDestinationService? exportDestinationService,
+  SlicedExportDestinationService? slicedExportDestinationService,
 }) {
   assert(
     platform == StitchPlatform.linux || platform == StitchPlatform.windows,
@@ -84,9 +85,9 @@ PlatformServiceBundle createDesktopPlatformServices(
     exportDestinationService:
         exportDestinationService ??
         DesktopExportDestinationService(portalDialogs: portalDialogs),
-    slicedExportDestinationService: DesktopSlicedExportDestinationService(
-      portalDialogs: portalDialogs,
-    ),
+    slicedExportDestinationService:
+        slicedExportDestinationService ??
+        DesktopSlicedExportDestinationService(portalDialogs: portalDialogs),
     shareService: supportsFileSharing ? DesktopShareService() : null,
     folderWatchService: folderWatchService,
     openLocationService: DesktopOpenLocationService(platform),

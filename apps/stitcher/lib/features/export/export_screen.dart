@@ -379,7 +379,8 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
 
   Future<void> _loadExportPresets() async {
     try {
-      final presets = await ref.read(appIndexRepositoryProvider)
+      final presets = await ref
+          .read(appIndexRepositoryProvider)
           .listExportPresets();
       if (!mounted) return;
       setState(() => _presets = presets);
@@ -391,7 +392,8 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
   Future<void> _applyExportPreset(ExportPreset preset) async {
     ref.read(exportFormatProvider.notifier).state = preset.format;
     if (preset.quality != null) {
-      ref.read(exportQualityProvider.notifier).state = preset.quality!.toDouble();
+      ref.read(exportQualityProvider.notifier).state = preset.quality!
+          .toDouble();
     }
     ref.read(includeBordersProvider.notifier).state = preset.includeBorders;
     ref.read(flattenAnnotationsProvider.notifier).state =
@@ -428,9 +430,9 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
       if (mounted) setState(() => _selectedPresetId = preset.id);
     } catch (_) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(strings.exportPresetSaveFailed)),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(strings.exportPresetSaveFailed)));
     }
   }
 
@@ -830,34 +832,33 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
                   ),
                   const SizedBox(height: 16),
                 ],
-                if (jpegLimitExceeded) _JpegDimensionRecommendations(
-                  width: _descriptor?.documentWidth,
-                  height: _descriptor?.documentHeight,
-                  onSwitchToSlices: () {
-                    ref.read(exportFormatProvider.notifier).state =
-                        ExportFormat.slicedPng;
-                    _persistExportSettings();
-                  },
-                  onSwitchToPdf: () {
-                    ref.read(exportFormatProvider.notifier).state =
-                        ExportFormat.pdf;
-                    _persistExportSettings();
-                  },
-                  onScaleDown: () {
-                    ref.read(exportMaxDimensionProvider.notifier).state =
-                        _jpegSafeMaxDimension;
-                    _persistExportSettings();
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          strings.exportJpegScaledTo(
-                            _jpegSafeMaxDimension,
+                if (jpegLimitExceeded)
+                  _JpegDimensionRecommendations(
+                    width: _descriptor?.documentWidth,
+                    height: _descriptor?.documentHeight,
+                    onSwitchToSlices: () {
+                      ref.read(exportFormatProvider.notifier).state =
+                          ExportFormat.slicedPng;
+                      _persistExportSettings();
+                    },
+                    onSwitchToPdf: () {
+                      ref.read(exportFormatProvider.notifier).state =
+                          ExportFormat.pdf;
+                      _persistExportSettings();
+                    },
+                    onScaleDown: () {
+                      ref.read(exportMaxDimensionProvider.notifier).state =
+                          _jpegSafeMaxDimension;
+                      _persistExportSettings();
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            strings.exportJpegScaledTo(_jpegSafeMaxDimension),
                           ),
                         ),
-                      ),
-                    );
-                  },
-                ),
+                      );
+                    },
+                  ),
                 if (jpegLimitExceeded) const SizedBox(height: 16),
                 if (expanded)
                   Row(
@@ -1193,6 +1194,7 @@ class _ExportOptions extends StatelessWidget {
             const SizedBox(height: 12),
             if (compact)
               DropdownButtonFormField<ExportFormat>(
+                key: const Key('export-format-selector'),
                 initialValue: format,
                 isExpanded: true,
                 onChanged: (value) {
@@ -1205,12 +1207,16 @@ class _ExportOptions extends StatelessWidget {
                   for (final option in supportedFormats)
                     DropdownMenuItem(
                       value: option,
-                      child: Text(_formatLabel(strings, option)),
+                      child: Text(
+                        _formatLabel(strings, option),
+                        key: Key('export-format-option:${option.name}'),
+                      ),
                     ),
                 ],
               )
             else
               SegmentedButton<ExportFormat>(
+                key: const Key('export-format-segments'),
                 segments: [
                   for (final option in supportedFormats)
                     ButtonSegment(
@@ -1226,6 +1232,7 @@ class _ExportOptions extends StatelessWidget {
               const SizedBox(height: 20),
               Text(strings.exportJpegQuality(quality.round())),
               Slider(
+                key: const Key('export-jpeg-quality'),
                 value: quality,
                 min: 10,
                 max: 100,
@@ -1245,6 +1252,7 @@ class _ExportOptions extends StatelessWidget {
             ],
             const SizedBox(height: 16),
             DropdownButtonFormField<int>(
+              key: const Key('export-max-dimension'),
               initialValue: maxDimension,
               isExpanded: true,
               onChanged: (value) {
@@ -1268,6 +1276,7 @@ class _ExportOptions extends StatelessWidget {
             ),
             const SizedBox(height: 12),
             DropdownButtonFormField<int>(
+              key: const Key('export-slice-height'),
               initialValue: sliceHeight,
               isExpanded: true,
               onChanged: (value) {
@@ -1285,7 +1294,10 @@ class _ExportOptions extends StatelessWidget {
                 for (final height in const [2048, 4096, 8192, 16384])
                   DropdownMenuItem(
                     value: height,
-                    child: Text(strings.commonPixelValue(height)),
+                    child: Text(
+                      strings.commonPixelValue(height),
+                      key: Key('export-slice-height-option:$height'),
+                    ),
                   ),
               ],
             ),
@@ -1365,9 +1377,7 @@ class _JpegDimensionRecommendations extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             if (width != null && height != null)
-              Text(
-                strings.exportJpegDimensionLimitMessage(width!, height!),
-              ),
+              Text(strings.exportJpegDimensionLimitMessage(width!, height!)),
             const SizedBox(height: 12),
             Wrap(
               spacing: 8,

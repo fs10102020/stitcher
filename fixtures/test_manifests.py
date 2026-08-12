@@ -1,4 +1,6 @@
+import hashlib
 import json
+import struct
 import unittest
 from pathlib import Path
 
@@ -20,6 +22,9 @@ EXPECTED_FLAG_NAMES = {
     "outOfOrder",
     "mixedResolution",
 }
+EXPORT_FORMAT_FIXTURE_SHA256 = (
+    "78f6b69556433f8a7a940f508a21eaf9680b375b16fc211879c81f3c92699e5d"
+)
 
 
 class FixtureManifestTests(unittest.TestCase):
@@ -79,6 +84,17 @@ class FixtureManifestTests(unittest.TestCase):
                 self.assertTrue((path.parent / expected_output).is_file())
                 for digest in manifest["expectedSeamHashes"]:
                     self.assertRegex(digest, r"sha256:[0-9a-f]{64}")
+
+    def test_export_format_fixture_is_tall_deterministic_rgba(self) -> None:
+        path = ROOT / "export-formats" / "tall-rgba.png"
+        payload = path.read_bytes()
+        self.assertEqual(payload[:8], b"\x89PNG\r\n\x1a\n")
+        width, height, bit_depth, color_type = struct.unpack(
+            ">IIBB", payload[16:26]
+        )
+        self.assertEqual((width, height), (64, 5000))
+        self.assertEqual((bit_depth, color_type), (8, 6))
+        self.assertEqual(hashlib.sha256(payload).hexdigest(), EXPORT_FORMAT_FIXTURE_SHA256)
 
     def test_committed_baseline_describes_the_same_correctness_contract(self) -> None:
         baseline = json.loads(

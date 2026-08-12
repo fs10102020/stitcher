@@ -1,9 +1,10 @@
 # Fixtures
 
 The fixture tree is the deterministic evidence set for the Rust grouping,
-alignment, seam, and render pipeline. It currently contains six categories,
-18 synthetic PNG sources, and one expected PNG output per category. The
-images are generated test data, not screenshots supplied by users.
+alignment, seam, and render pipeline. The grouping benchmark contains six
+categories, 18 synthetic PNG sources, and one expected PNG output per category.
+Standalone color and export-format references live beside that benchmark set.
+The images are generated test data, not screenshots supplied by users.
 
 ## Current Inventory
 
@@ -16,8 +17,9 @@ images are generated test data, not screenshots supplied by users.
 | `repeated-content` | Repeated rows; expected `reviewRecommended` joins |
 | `patterned-backgrounds` | Custom background, out-of-order sources, mixed resolution |
 | `color-reference` | Deterministic color-management references: lcms2 `transicc` ICC grid output, FFmpeg/zimg PQ/HLG EOTF and BT.2087 primaries data (see `color-reference/README.md` and `packaging/generate_color_reference.py`) |
+| `export-formats` | A deterministic 64×5,000 RGBA source used by focused PNG/JPEG/PDF/sliced-PNG real-engine journeys (see `export-formats/README.md` and `packaging/generate_export_format_fixture.py`) |
 
-Each category contains:
+Each grouping benchmark category contains:
 
 - `manifest.json` - the correctness contract
 - `01.png`, `02.png`, and `03.png` - source images
@@ -88,6 +90,6 @@ committed file. Do not use timing values as a cross-machine performance claim.
 
 Do not add personal screenshots, recordings, proprietary app captures, or
 secrets. Do not change timing fields by hand. There is no checked-in recording
-or HDR video fixture yet, and there is no Windows end-to-end fixture journey;
-those are coverage gaps, not passing placeholders. Add them only with real
-inputs, expected outputs, and a runnable test path.
+or HDR video fixture yet; that remains a coverage gap, not a passing
+placeholder. Add such evidence only with real inputs, expected outputs, and a
+runnable test path.

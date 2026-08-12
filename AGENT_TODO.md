@@ -1,40 +1,38 @@
-# Active Phase TODO — Phase 6.1 Desktop Product Journey
+# Active Phase TODO — Phase 6.2 Format Acceptance Journeys
 
-Objective: finish one authoritative Linux real-engine journey proving import,
-analysis, seam persistence, opaque redaction, crop, reorder, durable export, and
-reopen. This file intentionally contains only the current phase; it is cleared
-and replaced at each phase boundary.
+Objective: replace implicit “PNG export means export works” coverage with four
+focused, independently diagnosable real-engine product journeys for PNG, JPEG,
+PDF, and sliced PNG. Keep each test narrow; do not create one stateful mega-test.
 
-## Root-cause investigation
+## Contract discovery
 
-- [x] Reproduce the seam-nudge failure with the existing direct-gateway probe
-      under a generous command timeout and retain the complete diagnostic log.
-- [x] Localize the fault to UI dispatch, gateway/FRB, or persistence by comparing
-      the UI tap result, direct `StitchEngineGateway.updateSeam` result, and
-      `project.json` after each boundary.
-- [x] If the UI path fails, scroll the lazy controls list back to its top and
-      inspect the localized error/live-region banner before changing code.
-      (Not needed: both calls succeeded; the JSON oracle was wrong.)
-- [x] State and verify one root-cause hypothesis with the smallest possible
-      test change; do not patch symptoms.
+- [x] Inventory current export UI keys, format selectors, desktop destination
+      adapters, sliced-directory lifecycle, and Rust artifact contracts.
+- [x] Identify the smallest deterministic fixture/project setup that can be
+      reused as code (not shared mutable test state) across independent tests.
+- [x] Define authoritative artifact checks per format: PNG signature/dimensions,
+      JPEG SOI/EOI and decode, PDF header/page evidence, sliced receipt/files,
+      ordering, and cleanup.
 
-## Journey stabilization
+## Implementation
 
-- [x] Add stable widget keys only where needed for deterministic interaction.
-- [x] Remove every `JOURNEY-PROBE` diagnostic and direct engine bypass once the
-      UI path is proven.
-- [x] Make the seam assertion target the selected join by ID, not list order.
-- [x] Prove redaction type and opacity, crop bounds, exact source order, durable
-      PNG output, project close/reopen, and all persisted mutations.
-- [x] Replace fragile text/icon selectors with semantic keys or localized-safe
-      selectors where practical.
+- [x] Add stable keys to format controls and terminal state only where product
+      semantics need deterministic targeting.
+- [x] Add one focused Linux real-engine journey each for PNG, JPEG, PDF, and
+      sliced PNG; every test must create its own managed project and output area.
+- [x] Exercise export through the visible Flutter screen and destination
+      services; do not call generated FRB APIs or bypass the gateway/controller.
+- [x] Validate actual artifacts rather than merely checking that a success
+      widget appeared.
+- [x] Make failures terminate immediately with wire code, operation state, and
+      visible messages instead of waiting for a success-only timeout.
+- [x] Keep runtime bounded and avoid repeating expensive smart analysis where a
+      plain composition project proves the format contract more directly.
 
 ## Verification and closeout
 
-- [x] Run `flutter analyze --fatal-infos --fatal-warnings` with Flutter 3.44.7.
-- [x] Run the focused Linux journey under Xvfb to green from a clean app state.
-- [x] Inspect and terminate leaked repo-owned Cargo/Rust/Flutter/Dart/Gradle/
-      Chromium/FFmpeg processes without touching unrelated user Chromium.
-- [x] Update `CURRENT_EXECUTION_PLAN_REFERENCE.md` and
-      `AGENT_NOTES_COMPLAINTS.md` with evidence and harsh findings.
-- [x] Commit the completed Phase 6.1 change as a focused commit.
+- [x] Run analyzer and focused export/controller/widget tests with Flutter 3.44.7.
+- [x] Run all four journeys independently under Xvfb, then as one test target.
+- [x] Run the full Flutter suite and inspect for leaked repo-owned processes.
+- [x] Update PLAN, execution plan, and harsh notes with exact evidence/gaps.
+- [x] Commit Phase 6.2 as a focused commit, then replace this file for Phase 6.3.

@@ -139,7 +139,17 @@ Phase 6: Build Evidence
   also exposed and fixed a real annotation-save defect: Flutter emitted null
   values for required Rust `AnnotationStyle` effect scalars. Focused journey:
   57 seconds locally under Xvfb; full Flutter suite: 89 tests passing.
-- [ ] 2. Split format acceptance into focused PNG, JPEG, PDF, and sliced-export journeys rather than one giant flaky test.
+- [x] 2. Split format acceptance into focused PNG, JPEG, PDF, and sliced-export journeys rather than one giant flaky test.
+
+  `export_formats_journey_test.dart` contains four independent real-engine
+  product journeys backed by a deterministic 64×5,000 RGBA fixture. PNG and
+  JPEG are signature-, dimension-, and Flutter-codec validated; PDF is checked
+  for a valid header/EOF plus exactly three page/image objects at the selected
+  2,048-row page height; sliced PNG is finalized through the desktop adapter
+  and proves ordered 2,048/2,048/904-row files with valid signatures and
+  decodes. Each journey passes independently (11–16 seconds locally) and all
+  four pass together in one FRB-initialized process (34 seconds). Linux and
+  Windows quality jobs now run the focused target.
 - [ ] 3. Add an Android emulator journey covering permission, MediaStore/manual import, project creation, durable export, reopen, shared intent, and denial handling.
 - [ ] 4. Add SDR, PQ, and HLG recording fixtures with expected timestamps, selected frames, direction changes, cancellation, quota, and cleanup.
 - [ ] 5. Add Flutter-versus-Rust annotation goldens for text/CJK, shape alpha, blur, pixelate, redaction, watermark, crop offsets, and image overlays.

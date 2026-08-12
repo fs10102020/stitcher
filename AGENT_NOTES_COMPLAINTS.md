@@ -252,3 +252,46 @@ with a banner, the message will name the failing validation.
   focused tests clean, all 89 app tests clean, and the real Linux journey green
   under Xvfb in 57 seconds. No repo-owned Cargo/Rust/Flutter/Dart/Gradle/
   Chromium/FFmpeg process leaked afterward.
+
+## Phase 6.2 — format acceptance
+
+- The old journey checked one PNG path and implicitly treated that as evidence
+  for four materially different formats. That was lazy release reasoning: JPEG
+  has its own encoder and 65,535-axis limit, PDF has page slicing and image
+  object structure, and sliced PNG has a directory commit/finalization contract.
+  They now have separate product journeys and artifact oracles.
+- The focused fixture is 64×5,000, not another tiny 160-row benchmark image.
+  At a selected 2,048-row boundary it forces exactly three PDF pages and PNG
+  slices (2,048 + 2,048 + 904), proving both full boundaries and the partial
+  tail. The generator and SHA/dimension contract are committed; hand-editing a
+  binary can no longer silently mutate this evidence.
+- A first attempt to run all four tests together failed after the first case
+  because `runStitcherApp` initialized FRB on every test. FRB correctly rejects
+  double initialization: native runtime state is process-global. The final
+  target calls `initializeRustBridge` once in `setUpAll` and injects a fresh
+  `FrbStitchEngineGateway`/managed storage/service bundle per independent case.
+  Pretending each test owns the process would have made the suite pass only
+  under four separate CLI invocations and fail under normal grouped execution.
+- `createDesktopPlatformServices` previously allowed overriding only the
+  file-shaped destination, not the sliced destination. That asymmetry forced
+  real sliced tests toward an interactive picker or ad-hoc bundle duplication.
+  A narrow sliced-service injection point now permits the real desktop
+  validator/finalizer with a deterministic picker while keeping production
+  defaults unchanged.
+- Export controls lacked keys, so choosing formats/page heights required
+  English text and brittle dropdown internals. Semantic keys now identify the
+  format selector/options, JPEG quality, max dimension, and page/slice height.
+  This is testability that mirrors actual user concepts, not keys sprayed onto
+  arbitrary layout widgets.
+- Artifact checks are deliberately format-specific: PNG/JPEG signatures,
+  dimensions, and Flutter codec decodes; PDF header/EOF and exact page/image
+  object counts; sliced filename continuity, PNG signatures/decodes, per-slice
+  dimensions, and total reconstructed height. A success icon alone is not an
+  artifact acceptance test.
+- CI previously ran only the editing journey. Linux and Windows quality jobs
+  now run the focused format target as a separate step, so a PDF-only or
+  sliced-only regression cannot hide behind a green PNG export.
+- Local evidence: each case independently green (PNG 11s, JPEG 14s, PDF 16s,
+  sliced PNG 15s), grouped target green in 34s, analyzer clean, 89 app tests
+  green, 37 desktop adapter tests green, fixture/ruff checks green, and the
+  Phase 6.1 journey remains green in 57s.

@@ -175,10 +175,15 @@ jobs:
         working-directory: apps/stitcher
         run: flutter build linux --debug
 
-      - name: Run the real-engine integration journey on Linux
+      - name: Run the real-engine editing journey on Linux
         working-directory: apps/stitcher
         run: |
           xvfb-run -a flutter test integration_test/app_journey_test.dart -d linux
+
+      - name: Run focused real-engine export-format journeys on Linux
+        working-directory: apps/stitcher
+        run: |
+          xvfb-run -a flutter test integration_test/export_formats_journey_test.dart -d linux
 
   android-debug:
     name: Android debug package and Kotlin tests
@@ -354,9 +359,13 @@ jobs:
         working-directory: apps/stitcher
         run: flutter build windows --debug
 
-      - name: Run the real-engine integration journey on Windows
+      - name: Run the real-engine editing journey on Windows
         working-directory: apps/stitcher
         run: flutter test integration_test/app_journey_test.dart -d windows
+
+      - name: Run focused real-engine export-format journeys on Windows
+        working-directory: apps/stitcher
+        run: flutter test integration_test/export_formats_journey_test.dart -d windows
 
       - name: Build the release CLI for the packaging smoke
         working-directory: apps/stitcher
