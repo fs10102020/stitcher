@@ -150,7 +150,9 @@ Phase 6: Build Evidence
   decodes. Each journey passes independently (11–16 seconds locally) and all
   four pass together in one FRB-initialized process (34 seconds). Linux and
   Windows quality jobs now run the focused target.
-- [ ] 3. Add an Android emulator journey covering permission, MediaStore/manual import, project creation, durable export, reopen, shared intent, and denial handling.
+- [x] 3. Add an Android emulator journey covering permission, MediaStore/manual import, project creation, durable export, reopen, shared intent, and denial handling.
+
+  API 34 evidence is split into two host-driven runs. The denial run revokes both Android 14 photo permissions, rejects the real system prompt through UI Automator coordinates, and asserts the localized retry banner. The product run seeds three checked-in PNGs through adb + MediaStore, verifies native contract v2/API 34/full access, creates and analyzes a Rust-owned managed project, checks portable `project.json` managed paths, publishes and queries a non-pending MediaStore export, reopens the same project, and drives genuine `ACTION_SEND` plus `ACTION_SEND_MULTIPLE` (including duplicate URI suppression) through durable queue acknowledgement. The read-only native metadata seam requires a scoped token and returns `notImplemented` in non-debuggable builds. Local runs passed; CI now schedules both journeys and captures logcat/activity/screenshot diagnostics on failure.
 - [ ] 4. Add SDR, PQ, and HLG recording fixtures with expected timestamps, selected frames, direction changes, cancellation, quota, and cleanup.
 - [ ] 5. Add Flutter-versus-Rust annotation goldens for text/CJK, shape alpha, blur, pixelate, redaction, watermark, crop offsets, and image overlays.
 - [ ] 6. Add seam-band and annotation-region fixture assertions instead of relying only on whole-image mean difference.

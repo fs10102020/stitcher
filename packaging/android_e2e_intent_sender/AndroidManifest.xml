@@ -1,0 +1,10 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.stitcher.e2esender">
+    <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="34" />
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <application android:theme="@android:style/Theme.NoDisplay">
+        <activity
+            android:name="com.stitcher.e2esender.ShareIntentSender"
+            android:exported="true" />
+    </application>
+</manifest>

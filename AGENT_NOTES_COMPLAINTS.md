@@ -295,3 +295,61 @@ with a banner, the message will name the failing validation.
   sliced PNG 15s), grouped target green in 34s, analyzer clean, 89 app tests
   green, 37 desktop adapter tests green, fixture/ruff checks green, and the
   Phase 6.1 journey remains green in 57s.
+
+## Phase 6.3 — Android evidence and automation pain
+
+- The old Android “integration test” proved only that FRB initialized and a
+  NavigationBar appeared. It said nothing about the platform contract that is
+  most likely to break: runtime permission UX, provider streams, managed-copy
+  ownership, MediaStore publication, process-retained share queues, or real OS
+  intents. Calling that Android parity evidence was generous to the point of
+  dishonesty.
+- `integration_test` cannot service live FlutterDriver finder commands: its I/O
+  callback deliberately implements only the integration protocol and throws
+  `UnimplementedError: waitFor is not implemented`. The product journey
+  therefore has a dedicated app target using the real FlutterDriver extension;
+  mixing an endless host-coordination test into `android_smoke_test.dart` also
+  double-initialized FRB and was architecturally wrong.
+- Android's `am start` supports one URI extra but has **no URI-array switch**.
+  `--eua` does not exist; repeated `--eu` leaves one Parcelable, and string
+  arrays fail Android 13+'s typed `getParcelableArrayListExtra`. A tiny
+  host-built, temporary APK is required to emit a genuine
+  `ParcelableArrayList<Uri>` plus ClipData. It has no product dependency, asks
+  only for image read access, targets API 34, and is uninstalled after the run.
+- FlutterDriver reports offsets in logical pixels while `adb shell input tap`
+  requires physical pixels. The first shared-project click silently landed in
+  the list because nobody multiplied by the emulator's 2.75 device-pixel
+  ratio. Worse, FlutterDriver's frame-synchronized tap could wait forever on
+  live animation/frame churn even though the button was visibly enabled. The
+  target now returns only devicePixelRatio through its driver data handler and
+  the host taps the semantic button center in physical pixels.
+- Cancelling a shared-image importer correctly leaves its native item pending;
+  the initial test expected cancellation to consume it and then claimed the
+  multiple queue should contain only two items. That expectation contradicted
+  the product's commit-after-durable-project contract. The final journey creates
+  a durable one-image project and observes count 1→0, then sends a multiple
+  intent containing URI B, URI C, and duplicate URI B, observes exactly two
+  pending content hashes, and observes 2→0 only after Rust analysis succeeds.
+- The local AVD was briefly “stuck on splash” because global experimental ANGLE
+  settings had been poisoned by prior manual probing. Clearing those settings
+  restored normal rendering; this was not an app or Impeller defect. However,
+  repeated Android debug builds are brutally expensive in this 8 GiB machine:
+  the emulator uses ~3 GiB RSS and Gradle configured itself for an absurd 8 GiB
+  heap. Runs must stop Gradle between phases and kill the emulator promptly.
+- The denial test uses the real API 34 permission controller, revokes both
+  `READ_MEDIA_IMAGES` and selected-photo access, locates the localized deny
+  control from a UI Automator dump, taps its bounds, and checks the product's
+  localized retry banner. This is authoritative behavior, not a fake adapter
+  throwing `permission_denied` on cue.
+- The native evidence seam is intentionally boring: contract/API/access state,
+  pending local-path count, and metadata for one validated MediaStore item URI.
+  It returns no pixels, cannot mutate state, checks `FLAG_DEBUGGABLE`, and
+  requires a scoped token. A release build gets `notImplemented`; do not let
+  this grow into a second control API.
+- Local evidence: analyzer clean; all 15 Android adapter tests green; Kotlin
+  `testDebugUnitTest` green; Android lint green; API 34 denial journey green;
+  full API 34 MediaStore/project/export/reopen/ACTION_SEND/ACTION_SEND_MULTIPLE
+  journey green. Two later legacy-smoke invocations hit deliberately short
+  host build timeouts before tests launched; the two authoritative targets
+  built the same APK and passed, so this is recorded as tooling cost rather
+  than disguised as a test failure.

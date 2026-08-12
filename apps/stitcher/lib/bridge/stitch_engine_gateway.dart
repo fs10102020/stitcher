@@ -17,7 +17,11 @@ import 'generated/watch.dart' as watch;
 
 /// Initializes the generated Rust runtime without exposing generated bindings
 /// to application bootstrap or feature code.
-Future<void> initializeRustBridge() => RustLib.init();
+Future<void> initializeRustBridge() async {
+  if (!RustLib.instance.initialized) {
+    await RustLib.init();
+  }
+}
 
 class FrbStitchEngineGateway implements StitchEngineGateway {
   static const _pollInterval = Duration(milliseconds: 100);

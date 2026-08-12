@@ -238,9 +238,9 @@ jobs:
         run: ./gradlew :app:lintDebug --no-daemon --stacktrace
 
   android-integration:
-    name: Android emulator boot and real-engine smoke test
+    name: Android API 34 product journeys
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -302,9 +302,50 @@ jobs:
           cat /tmp/emulator.log
           exit 1
 
-      - name: Run the Android real-engine smoke test
+      - name: Prove denied photo-access UX
         working-directory: apps/stitcher
-        run: flutter test integration_test/android_smoke_test.dart -d emulator-5554
+        run: >-
+          flutter drive
+          --driver=test_driver/android_permission_denial_driver.dart
+          --target=integration_test/android_product_journey_test.dart
+          -d emulator-5554 --no-enable-impeller --no-pub
+          --dart-define=STITCHER_ANDROID_FULL_JOURNEY=true
+
+      - name: Reset app data and seeded media
+        run: |
+          adb="${ANDROID_HOME}/platform-tools/adb"
+          "${adb}" shell pm clear com.stitcher.stitcher || true
+          "${adb}" shell content delete --uri content://media/external/images/media \
+            --where "_display_name LIKE 'Screenshot_stitcher_e2e_%'" || true
+
+      - name: Run the full Android product journey
+        working-directory: apps/stitcher
+        run: >-
+          flutter drive
+          --driver=test_driver/android_journey_driver.dart
+          --target=integration_test/android_product_journey_test.dart
+          -d emulator-5554 --no-enable-impeller --no-pub
+          --dart-define=STITCHER_ANDROID_FULL_JOURNEY=true
+
+      - name: Capture Android failure diagnostics
+        if: failure()
+        run: |
+          adb="${ANDROID_HOME}/platform-tools/adb"
+          "${adb}" devices -l || true
+          "${adb}" logcat -d -t 2000 || true
+          "${adb}" shell dumpsys activity activities || true
+          "${adb}" exec-out screencap -p > /tmp/android-failure.png || true
+          cat /tmp/emulator.log || true
+
+      - name: Upload Android failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: android-api34-failure-diagnostics
+          path: |
+            /tmp/android-failure.png
+            /tmp/emulator.log
+          if-no-files-found: ignore
 
       - name: Shut down the emulator
         if: always()

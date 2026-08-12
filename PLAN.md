@@ -651,7 +651,7 @@ image fixtures yet.
 
 **Integration evidence**
 * Linux runs `app_journey_test.dart` through three-source editing/reopen and `export_formats_journey_test.dart` as four independent real-engine PNG, JPEG, PDF, and sliced-PNG artifact journeys;
-* Android runs `android_smoke_test.dart`, which verifies engine initialization and the home shell on an emulator;
+* Android runs two API 34 host-driven journeys: deterministic denial of the real system photo-access prompt with actionable UI evidence, then MediaStore seeding, contract-v2 negotiation, real managed project analysis, durable MediaStore export, reopen, and genuine `ACTION_SEND`/`ACTION_SEND_MULTIPLE` intake with duplicate suppression and post-analysis acknowledgement. The native evidence seam is read-only and disabled for non-debuggable packages;
 * Windows CI now schedules the same real-engine journey on a Windows runner;
   local evidence is unavailable on Linux and the first hosted run remains a
   release-readiness checkpoint.
@@ -671,7 +671,7 @@ require the release workflow's dry-run or signed-tag path.
 | 1. Linux-first engine laboratory | Substantially complete for the current product: workspace, CLI, decoding, matching, portable projects, fixtures, and CI exist. A separate OpenCV research harness and fixture viewer are not current deliverables. |
 | 2. Manual desktop stitcher | Implemented in the Linux application and covered by the real-engine journey; further release evidence remains separate from feature implementation. |
 | 3. Robust multi-image engine | Implemented in the Rust engine with ordering, multiscale matching, confidence gating, floating-overlay handling, tiled rendering, and recovery tests. Performance claims still require controlled evidence. |
-| 4. Android parity | Adapters cover MediaStore discovery/import, share input, save/share, mobile UI, and system-decoded recording import. The smoke test is not a full device workflow and physical-device memory profiling remains open. |
+| 4. Android parity | Adapters cover MediaStore discovery/import, share input, save/share, mobile UI, and system-decoded recording import. API 34 emulator journeys now prove denial UX and the full MediaStore/project/export/reopen/share-intent workflow; physical-device memory profiling remains open. |
 | 5. Windows parity | Adapters, watched folders, file associations, desktop integration, build, package smoke, and a scheduled real-engine journey exist. Hosted journey evidence and a statistically sound Linux comparison remain open. |
 | 6. Product tools | Annotations, redaction/blur/pixelation, borders/watermarks, PDF, sliced export, presets, and source cleanup are implemented in code and tests; release acceptance still depends on the bounded gates. |
 | 7. Recording import | Adapter paths exist. Android requires no external media binary; Linux and Windows require user-installed `ffmpeg` and `ffprobe`. Recording/HDR fixture evidence and a full recording journey are still open. |
@@ -708,10 +708,10 @@ The following are deferred and must not be presented as current capability:
 * an optional OpenCV research harness; and
 * a statistical or one-sided CLI benchmark comparison mode.
 
-Named evidence still needed before making stronger claims includes a full
-Android import/export journey, a Windows end-to-end journey, recording and HDR
-fixtures, and physical-device memory measurements. These are tracked as
-evidence gaps rather than empty fixture or test placeholders.
+Named evidence still needed before making stronger claims includes hosted
+Windows end-to-end results, recording and HDR fixtures, and physical-device
+memory measurements. These are tracked as evidence gaps rather than empty
+fixture or test placeholders.
 
 The primary engineering principle is that every future platform should only
 need to answer three questions: **how assets enter the project, how exports

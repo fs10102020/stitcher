@@ -1,38 +1,51 @@
-# Active Phase TODO — Phase 6.2 Format Acceptance Journeys
+# Active Phase TODO — Phase 6.3 Android Emulator Journey
 
-Objective: replace implicit “PNG export means export works” coverage with four
-focused, independently diagnosable real-engine product journeys for PNG, JPEG,
-PDF, and sliced PNG. Keep each test narrow; do not create one stateful mega-test.
+Objective: replace the Android initialization-only smoke with authoritative API
+34 evidence for native contract negotiation, permission denial, MediaStore
+intake, managed project creation/analysis, durable export, reopen, and real
+share-intent intake.
 
-## Contract discovery
+## Environment and contract discovery
 
-- [x] Inventory current export UI keys, format selectors, desktop destination
-      adapters, sliced-directory lifecycle, and Rust artifact contracts.
-- [x] Identify the smallest deterministic fixture/project setup that can be
-      reused as code (not shared mutable test state) across independent tests.
-- [x] Define authoritative artifact checks per format: PNG signature/dimensions,
-      JPEG SOI/EOI and decode, PDF header/page evidence, sliced receipt/files,
-      ordering, and cleanup.
+- [x] Inventory the old smoke, Kotlin host, method-channel v2, API 34 image,
+      manifest permissions, adapter wiring, and CI emulator startup.
+- [x] Boot the pinned API 34 x86_64 emulator with explicit SDK/JDK paths and
+      verify adb/MediaStore access.
+- [x] Keep Rust authoritative; use adb/system intents plus one read-only,
+      token-gated seam that is unavailable in non-debuggable builds.
+- [x] Define concrete oracles for denial UI, portable project JSON, managed
+      sources, durable MediaStore bytes, reopen identity, queue counts, and
+      acknowledgement.
 
 ## Implementation
 
-- [x] Add stable keys to format controls and terminal state only where product
-      semantics need deterministic targeting.
-- [x] Add one focused Linux real-engine journey each for PNG, JPEG, PDF, and
-      sliced PNG; every test must create its own managed project and output area.
-- [x] Exercise export through the visible Flutter screen and destination
-      services; do not call generated FRB APIs or bypass the gateway/controller.
-- [x] Validate actual artifacts rather than merely checking that a success
-      widget appeared.
-- [x] Make failures terminate immediately with wire code, operation state, and
-      visible messages instead of waiting for a success-only timeout.
-- [x] Keep runtime bounded and avoid repeating expensive smart analysis where a
-      plain composition project proves the format contract more directly.
+- [x] Keep the small initialization smoke independent and add a dedicated
+      host-driven full-journey target.
+- [x] Seed deterministic checked-in PNGs into real MediaStore and discover them
+      through the visible Recent flow.
+- [x] Create/analyze a real managed Android project and assert project JSON.
+- [x] Publish export through MediaStore, query its non-pending row/bytes, and
+      reopen the same project from Projects.
+- [x] Deliver genuine `ACTION_SEND` and `ACTION_SEND_MULTIPLE`; prove single,
+      duplicate-suppressed multiple, and post-analysis queue acknowledgement.
+- [x] Revoke both API 34 photo permissions, deny the actual system prompt, and
+      assert the actionable localized discovery error.
+- [x] Add a tiny test-only intent sender because `am start` cannot encode a
+      `ParcelableArrayList<Uri>`; build/install it only from the host journey.
+- [x] Document the complete method-channel video contract and debug evidence
+      seam.
 
 ## Verification and closeout
 
-- [x] Run analyzer and focused export/controller/widget tests with Flutter 3.44.7.
-- [x] Run all four journeys independently under Xvfb, then as one test target.
-- [x] Run the full Flutter suite and inspect for leaked repo-owned processes.
-- [x] Update PLAN, execution plan, and harsh notes with exact evidence/gaps.
-- [x] Commit Phase 6.2 as a focused commit, then replace this file for Phase 6.3.
+- [x] Flutter analyzer clean; Android adapter package tests pass (15).
+- [x] Kotlin `testDebugUnitTest` and `lintDebug` pass with the repository JDK.
+- [x] API 34 permission-denial journey passes locally.
+- [x] API 34 full MediaStore/project/export/reopen/share journey passes locally.
+- [x] CI runs both authoritative journeys and captures failure diagnostics.
+- [x] Inspect and stop all repo-owned emulator/Gradle/Flutter/Dart/Rust jobs.
+- [x] Update PLAN, execution reference, method-channel docs, and harsh notes.
+- [ ] Commit Phase 6.3, then replace this file for Phase 6.4.
+
+Note: a separate local rerun of the legacy initialization smoke exhausted two
+short command timeouts while rebuilding three Android ABIs; it did not reach a
+test failure. The full and denial targets each built the same APK and passed.

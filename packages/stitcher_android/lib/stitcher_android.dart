@@ -6,6 +6,7 @@ import 'dart:io';
 import 'package:drift/drift.dart' show QueryExecutor;
 import 'package:drift_flutter/drift_flutter.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -183,6 +184,23 @@ class AndroidMediaChannel implements PlatformEventService {
         cause: error,
       );
     }
+  }
+
+  /// Read-only native evidence used by the external API-34 emulator journey.
+  /// The host rejects this method outside debuggable builds and validates the
+  /// build-scoped token before returning metadata.
+  @visibleForTesting
+  Future<Map<String, Object?>> integrationTestState(
+    String operation, {
+    String? uri,
+  }) async {
+    return _objectMap(
+      await invoke<Object?>('getIntegrationTestState', {
+        'token': 'stitcher-android-e2e-v1',
+        'operation': operation,
+        if (uri != null) 'uri': uri,
+      }),
+    );
   }
 
   Future<void> _handleHostCall(MethodCall call) async {

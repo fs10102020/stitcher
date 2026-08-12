@@ -324,6 +324,7 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
         try {
             when (call.method) {
                 "getCapabilities" -> result.success(capabilitiesPayload())
+                "getIntegrationTestState" -> getIntegrationTestState(call, result)
                 "requestPhotoAccess" -> requestPhotoAccess(result)
                 "persistUriPermissions" -> persistUriPermissions(call, result)
                 "getPendingSharedImages" -> getPendingSharedImages(call, result)
@@ -372,6 +373,118 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
             "sdkInt" to Build.VERSION.SDK_INT,
             "requiredPermissions" to requiredPhotoPermissions().toList(),
         )
+
+    /**
+     * Read-only evidence seam for the external emulator journey. It exposes no
+     * image bytes and is unavailable unless both the package is debuggable and
+     * the caller presents the build-scoped token supplied by the test target.
+     */
+    private fun getIntegrationTestState(call: MethodCall, result: MethodChannel.Result) {
+        if (!isDebuggableApp()) {
+            result.notImplemented()
+            return
+        }
+        val token = arguments(call)["token"] as? String
+        if (token != INTEGRATION_TEST_TOKEN) {
+            result.error(
+                AndroidMediaErrorCode.PERMISSION_DENIED,
+                "Android integration-test evidence is not authorized.",
+                errorDetails("getIntegrationTestState", recoverable = false),
+            )
+            return
+        }
+        val operation = arguments(call)["operation"] as? String
+        when (operation) {
+            "contract" ->
+                result.success(
+                    mapOf(
+                        "contractVersion" to CONTRACT_VERSION,
+                        "sdkInt" to Build.VERSION.SDK_INT,
+                        "photoAccess" to photoAccessState(),
+                    ),
+                )
+            "sharedQueue" ->
+                runIo("getIntegrationTestState", result) {
+                    synchronized(pendingSharedAssets) {
+                        mapOf(
+                            "count" to pendingSharedAssets.size,
+                            "localPaths" to
+                                pendingSharedAssets.mapNotNull { it["localPath"] as? String },
+                        )
+                    }
+                }
+            "mediaStore" -> queryIntegrationTestMediaStore(call, result)
+            else ->
+                result.error(
+                    AndroidMediaErrorCode.INVALID_ARGUMENTS,
+                    "A supported integration-test evidence operation is required.",
+                    errorDetails("getIntegrationTestState", recoverable = false),
+                )
+        }
+    }
+
+    private fun queryIntegrationTestMediaStore(call: MethodCall, result: MethodChannel.Result) {
+        val rawUri = arguments(call)["uri"] as? String
+        val uri = rawUri?.let(Uri::parse)
+        if (
+            uri == null ||
+                uri.scheme != ContentResolver.SCHEME_CONTENT ||
+                uri.authority != MediaStore.AUTHORITY ||
+                uri.lastPathSegment?.toLongOrNull() == null
+        ) {
+            result.error(
+                AndroidMediaErrorCode.INVALID_MEDIA_REFERENCE,
+                "A MediaStore item URI is required for integration evidence.",
+                errorDetails("getIntegrationTestState", recoverable = false),
+            )
+            return
+        }
+        runIo("getIntegrationTestState", result) {
+            val projection =
+                buildList {
+                    add(MediaStore.MediaColumns.DISPLAY_NAME)
+                    add(MediaStore.MediaColumns.MIME_TYPE)
+                    add(MediaStore.MediaColumns.SIZE)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        add(MediaStore.MediaColumns.IS_PENDING)
+                    }
+                }.toTypedArray()
+            activity.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
+                if (!cursor.moveToFirst()) return@use null
+                val displayName =
+                    cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                        .takeIf { it >= 0 }
+                        ?.let(cursor::getString)
+                val mimeType =
+                    cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
+                        .takeIf { it >= 0 }
+                        ?.let(cursor::getString)
+                val byteLength =
+                    cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                        .takeIf { it >= 0 }
+                        ?.let(cursor::getLong)
+                val isPending =
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        cursor.getColumnIndex(MediaStore.MediaColumns.IS_PENDING)
+                            .takeIf { it >= 0 }
+                            ?.let(cursor::getInt)
+                    } else {
+                        0
+                    }
+                mapOf(
+                    "exists" to true,
+                    "uri" to uri.toString(),
+                    "displayName" to displayName,
+                    "mimeType" to mimeType,
+                    "byteLength" to byteLength,
+                    "isPending" to isPending,
+                )
+            } ?: mapOf("exists" to false, "uri" to uri.toString())
+        }
+    }
+
+    private fun isDebuggableApp(): Boolean =
+        activity.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
 
     private fun photoAccessState(): String {
         val fullPermission =
@@ -1228,6 +1341,7 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
         private const val REQUEST_DELETE_MEDIA = 7_422
         private const val REQUEST_SLICED_EXPORT_TREE = 7_423
         private const val EXTRA_ALREADY_HANDLED = "com.crossplatformstitch.extra.SHARE_HANDLED"
+        private const val INTEGRATION_TEST_TOKEN = "stitcher-android-e2e-v1"
         private const val PREFERENCE_LEGACY_EXPORT_REQUESTED =
             "legacy_export_permission_requested"
         private const val PREFERENCE_PERMISSION_REQUESTED = "photo_permission_requested"

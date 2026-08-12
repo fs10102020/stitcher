@@ -11,13 +11,15 @@ reference for supported source-management actions.
 | Method | Arguments | Success result |
 | --- | --- | --- |
 | `getCapabilities` | none | Capability map documented below |
+| `getIntegrationTestState` | Debuggable builds only: `{token, operation: "contract"|"sharedQueue"|"mediaStore", uri?}` | Read-only API-34 journey metadata. The host validates the build-scoped token and returns `notImplemented` for non-debuggable packages. This is not a product API. |
 | `requestPhotoAccess` | none | `{state, sdkInt, requiredPermissions}` after the system prompt |
 | `ensureLegacyExportPermission` | none | `{state, sdkInt, requiredPermission}`; API <= 28 requests `WRITE_EXTERNAL_STORAGE` at export destination time (never at startup); state is `notRequired`\|`granted`\|`notDetermined`\|`denied` |
 | `persistUriPermissions` | `{uris: List<String>}`; content URIs returned by the Android picker | `{requestedCount, persistedCount, rejectedCount, warningCode?}` |
 | `getPendingSharedImages` | `{consume?: bool}`; default `false` (peek) | List of normalized asset maps |
 | `acknowledgeSharedImages` | `{localPaths: List<String>}` after durable Rust project creation | `{acknowledgedCount, remainingCount}` |
 | `queryRecentScreenshots` | `{limit?: int, sinceEpochMillis?: int}`; native limit is 1–100 and the default window is 30 days | `{assets: List<normalized asset maps>, skippedCount, skipped: List<{reference, displayName, code, message}>}`; per-item normalization failures are structured, never a silent drop |
-| `extractVideoFrames` | `{reference, displayName, maximumFrames}`; reference is a picker-granted `content://` URI or local path and the native maximum is 120 | `{displayName, originalReference, durationMs, frames: List<{timestampMs, asset}>}`; references returned to Dart are managed local paths |
+| `extractVideoFrames` | `{operationId, reference, displayName, maximumFrames, byteQuota}`; reference is a picker-granted `content://` URI or local path, maximum is 120, and the quota bounds staged PNG bytes | `{displayName, originalReference, durationMs, frames: List<{timestampMs, asset}>}`; references returned to Dart are managed local paths |
+| `cancelVideoFrameExtraction` | `{operationId}` | `{accepted}`; cooperative cancellation for an active extraction |
 | `saveExport` | `{sourcePath, displayName, mimeType?, relativePath?}` | `{uri, displayName, mimeType, relativePath, byteLength}`; API <= 28 fails with `permission_required` until `ensureLegacyExportPermission` reports `granted` |
 | `selectSlicedExportTree` | none | `{treeUri}` after writable SAF folder selection, or `null` when cancelled |
 | `publishSlicedExport` | `{sourceDirectory, treeUri, collectionName}`; source must be app-managed cache output | `{collectionReference, sliceReferences}` in render order |
@@ -67,7 +69,7 @@ Android invokes `hostEvent` with:
 
 ```text
 {
-  type: "mediaStoreChanged" | "sharedImagesAvailable",
+  type: "mediaStoreChanged" | "sharedImagesAvailable" | "videoImportProgress",
   payload: Map<String, Object?>,
   contractVersion: 2
 }
@@ -79,7 +81,8 @@ and `overflowCount`; at most 128 distinct shared URIs are normalized. When
 the limit is exceeded, `errorCode` is `shared_images_limit_exceeded` and the
 overflow items are never copied. Replaced pending cache files are deleted only
 when they are below the normalized cache root and are not the newly accepted
-path.
+path. `videoImportProgress` reports `operationId`, `extractedFrames`,
+`totalFrames`, and `stagedBytes`.
 
 ## Errors
 

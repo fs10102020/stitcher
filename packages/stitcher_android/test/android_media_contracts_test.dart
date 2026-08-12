@@ -10,6 +10,31 @@ import 'package:stitcher_platform_api/stitcher_platform_api.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('debug integration evidence sends a scoped read-only request', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const channel = MethodChannel('test.android.integration.evidence');
+    Map<Object?, Object?>? arguments;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'getIntegrationTestState');
+      arguments = (call.arguments as Map).cast<Object?, Object?>();
+      return <String, Object?>{'contractVersion': 2, 'sdkInt': 34};
+    });
+
+    final result = await AndroidMediaChannel(channel: channel)
+        .integrationTestState(
+          'mediaStore',
+          uri: 'content://media/external/images/media/1',
+        );
+
+    expect(result, {'contractVersion': 2, 'sdkInt': 34});
+    expect(arguments, {
+      'token': 'stitcher-android-e2e-v1',
+      'operation': 'mediaStore',
+      'uri': 'content://media/external/images/media/1',
+    });
+  });
+
   test('maps known and unknown native errors to typed wire codes', () {
     expect(
       AndroidMediaErrorCode.fromWire('permission_required'),

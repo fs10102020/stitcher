@@ -191,6 +191,7 @@ class DiscoveryScreen extends ConsumerWidget {
     final body = result.when(
       loading: () => const _LoadingDiscovery(),
       error: (error, _) => _DiscoveryError(
+        key: const Key('discovery-error'),
         message:
             error is PlatformServiceException &&
                 error.code == 'discovery_unavailable'
@@ -270,7 +271,11 @@ class _DiscoveryError extends StatelessWidget {
   final String message;
   final VoidCallback onRetry;
 
-  const _DiscoveryError({required this.message, required this.onRetry});
+  const _DiscoveryError({
+    super.key,
+    required this.message,
+    required this.onRetry,
+  });
 
   @override
   Widget build(BuildContext context) {
