@@ -635,20 +635,24 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
                     title: title,
                     actions: [
                       PopupMenuButton<CompositionMode>(
+                        key: const Key('composer-mode-menu'),
                         tooltip: strings.composerCompositionLayoutTooltip,
                         icon: const Icon(Icons.layers_outlined),
                         initialValue: _mode,
                         onSelected: _setCompositionMode,
                         itemBuilder: (context) => [
                           PopupMenuItem(
+                            key: const Key('composer-mode-smart-vertical'),
                             value: CompositionMode.smartVertical,
                             child: Text(strings.composerModeSmartVertical),
                           ),
                           PopupMenuItem(
+                            key: const Key('composer-mode-vertical'),
                             value: CompositionMode.vertical,
                             child: Text(strings.composerModeVertical),
                           ),
                           PopupMenuItem(
+                            key: const Key('composer-mode-horizontal'),
                             value: CompositionMode.horizontal,
                             child: Text(strings.composerModeHorizontal),
                           ),
@@ -928,10 +932,10 @@ class _CropDialogState extends State<_CropDialog> {
   Widget build(BuildContext context) {
     final strings = AppLocalizations.of(context);
     final fields = [
-      (strings.composerCropXLabel, _x),
-      (strings.composerCropYLabel, _y),
-      (strings.composerCropWidthLabel, _width),
-      (strings.composerCropHeightLabel, _height),
+      (const Key('crop-x'), strings.composerCropXLabel, _x),
+      (const Key('crop-y'), strings.composerCropYLabel, _y),
+      (const Key('crop-width'), strings.composerCropWidthLabel, _width),
+      (const Key('crop-height'), strings.composerCropHeightLabel, _height),
     ];
     return AlertDialog(
       title: Text(strings.composerCropDocumentTitle),
@@ -951,10 +955,11 @@ class _CropDialogState extends State<_CropDialog> {
               spacing: 12,
               runSpacing: 12,
               children: [
-                for (final (label, controller) in fields)
+                for (final (key, label, controller) in fields)
                   SizedBox(
                     width: 180,
                     child: TextField(
+                      key: key,
                       controller: controller,
                       keyboardType: TextInputType.number,
                       decoration: InputDecoration(labelText: label),
@@ -981,7 +986,11 @@ class _CropDialogState extends State<_CropDialog> {
           onPressed: () => Navigator.of(context).pop(),
           child: Text(strings.commonCancel),
         ),
-        FilledButton(onPressed: _apply, child: Text(strings.composerApplyCrop)),
+        FilledButton(
+          key: const Key('crop-apply'),
+          onPressed: _apply,
+          child: Text(strings.composerApplyCrop),
+        ),
       ],
     );
   }
@@ -1091,6 +1100,7 @@ class _CompactSourceOrder extends StatelessWidget {
     return Material(
       color: Theme.of(context).colorScheme.surfaceContainerLow,
       child: ListTile(
+        key: const Key('composer-source-order'),
         dense: true,
         leading: const Icon(Icons.photo_library_outlined),
         title: Text(strings.composerSourcesCount(count)),
@@ -1151,6 +1161,7 @@ class _SourceOrderDialogState extends State<_SourceOrderDialog> {
           child: Text(strings.commonCancel),
         ),
         FilledButton(
+          key: const Key('source-order-save'),
           onPressed: () => Navigator.of(
             context,
           ).pop([for (final source in _sources) source.sourceId]),
@@ -1702,6 +1713,7 @@ class _ComposerToolbar extends StatelessWidget {
             ),
             Expanded(
               child: _ToolbarButton(
+                key: const Key('composer-toolbar-crop'),
                 icon: Icons.crop,
                 label: strings.composerCrop,
                 shortcut: strings.composerCropBoundsShortcut,

@@ -1,0 +1,254 @@
+# Agent Notes & Complaints
+
+Working ledger for the audit/remediation push. Updated per phase. Harsh, honest,
+useful. Ordered roughly newest-last.
+
+## Phase 0 observations
+
+- The previous session left the ENTIRE audit as uncommitted working-tree changes
+  (103 files). One bad `git reset --hard` would have vaporized weeks of work.
+  Committing incrementally should have happened first, not last. Lesson: branch
+  hygiene is part of the deliverable, not a nicety.
+- `CURRENT_EXECUTION_PLAN_REFERENCE.md` had nine items whose implementation
+  existed in the tree but whose checkboxes were never flipped (P3.4/3.5/3.8/3.9/
+  3.10, P4.3, P5.6/5.7/5.9). Either the checkboxes are maintained by hand at the
+  end (fragile), or nobody re-read the plan against the code. A generated
+  "plan vs. code" verification would be better, but plan items are prose — so at
+  minimum, flip checkboxes in the same commit as the implementation.
+- `render_bridge_error` still maps render failures by SUBSTRING matching
+  (`message.starts_with("joinRequiresReview:")`, `message.contains("memory
+  budget")`). That is stringly-typed error handling at the exact boundary the
+  plan says must be typed. A render error that contains the word "memory" but
+  isn't a budget error gets misclassified. This is Phase 4.7 and it's overdue.
+- `AnnotationStyle`/`AnnotationGeometry` `PartialEq` compare floats with
+  `f64::EPSILON` tolerance, then claim `Eq`. NaN breaks Eq's reflexivity; the
+  epsilon tolerance is undocumented magic. Exact `==` after canonicalization is
+  the honest implementation (serde_json round-trips f64 exactly).
+- The CI workflows were clearly patched many times (commit subjects like
+  "temp: env round-trip probe", "temp: cert round-trip diagnostic", "temp:
+  7zip layout diagnostic"). Those probe commits are noise in history; the
+  workflow files have grown long. Consider splitting into `windows-signing.yml`
+  include or a composite action. Not doing it now — risk/benefit is bad.
+- `METHOD_CHANNEL.md` documents `extractVideoFrames` WITHOUT the `operationId`
+  and `byteQuota` arguments that the Kotlin host actually requires, and the
+  `cancelVideoFrameExtraction` method and `videoImportProgress` host event are
+  missing from the doc entirely. The doc was bumped to v2 but is already
+  drifting from the code. Docs that lag the code are worse than no docs.
+- The `HomeShell` discovery auto-select logic (`hasConfidentDiscovery` +
+  `_destinationSelectedByUser`) is the kind of heuristic UX that will annoy
+  power users; there is no test pinning the auto-select behavior. If the user
+  navigates away, the flag sticks for the session — acceptable, but untested.
+- `git log` shows the branch is full of "temp:" diagnostic commits; those
+  should have been squashed before this audit branch was shared. History
+  hygiene matters for a release audit trail.
+
+## Codebase complaints (general)
+
+- `stitch_render` returns `Result<_, String>` in most places; error strings are
+  used for control flow in the bridge. Stringly errors make it impossible to
+  match exhaustively, and they cross an FFI boundary where codes matter.
+- Duplicate `_VideoImportProgressReporter` classes exist in both
+  `stitcher_android` and `stitcher_desktop` with subtly different semantics
+  (Android tracks total frames as nullable, desktop clamps differently). This
+  is exactly the drift the modular boundaries were meant to prevent. The
+  reporter belongs in one shared package.
+- `ExportPresets.createdAtUtc` is written on every insert and never read by
+  anything. Dead column kept alive by "schema stability" fear; the Drift DB is
+  disposable by design, so removing it is free.
+- Theme construction duplicates ~40 lines between light/dark with only
+  brightness/seed differing; when a theme property changes it has to be edited
+  twice. Collapse into a shared builder.
+- The `stitch_cli` package has a `lib.rs` whose only consumer is its own
+  `main.rs`. It exists "for integration tests" that don't exist. Delete it.
+- `pairEvidence`/`rejectedAlternatives` cross FRB into Dart but the only
+  consumer is a gateway-side sanity assertion. If the assertion is valuable it
+  should live in Rust; if it's not, the payloads should not cross the bridge.
+- The Android adapter's `requestPhotoAccess` is only invoked from the
+  discovery flow; there is no destination-time legacy write-permission path
+  for API <= 28 even though `saveExport` needs it. The manifest caps the
+  permission to SDK 28 but nothing requests it when the user exports.
+- Normalization failures on Android discovery are silently skipped (counts
+  only); there is no structured per-item error surfaced to the user.
+- The desktop journey test still does not nudge a seam, annotate, crop, or
+  reorder — it *opens* the seam editor and exports. That is a smoke test
+  wearing a journey's clothes.
+- No recording fixtures exist anywhere; the video pipeline (staging quotas,
+  keyframe selection, direction changes) is exercised only through synthetic
+  unit data. FFmpeg is installed in this environment — there is no excuse.
+
+## Phase 3-4 progress notes
+
+- The render crate was ~1 800 lines of `Result<_, String>` with the BRIDGE
+  substring-matching error messages ("memory budget", "jpegDimensionLimit:")
+  to decide wire codes. A render error containing the word "memory" that was
+  NOT a budget error would be misclassified. Now `RenderError` is typed end to
+  end and the bridge match is exhaustive. This was the highest-value cleanup
+  so far; it also caught two pre-existing soft spots: `image.take_error()`
+  returned a raw String into the error path, and the PDF spool closure leaked
+  `FormatError` across the boundary.
+- Converting error types mechanically via regex + compiler iteration worked
+  well; the compiler caught every missed site. But the regex pass also
+  introduced two classes of bugs: dropping `Err()` wrappers and missing
+  closing parens. Lesson: for bulk mechanical refactors, prefer a script that
+  emits + recompiles per file, or do it in smaller per-function chunks.
+- zimg (via FFmpeg zscale) DOES implement the PQ EOTF but normalizes PQ to a
+  100-nit peak and applies the HLG display OOTF (gamma 1.2) — both must be
+  inverted in the reference tests. zimg's `transferin=`/`primariesin=` options
+  refuse HDR transfers ("no path between colorspaces"); `setparams` before
+  `zscale` is the only reliable way to attach input properties. Documented in
+  packaging/generate_color_reference.py.
+- transicc reports raw unclipped values (negative / >255) for out-of-gamut
+  colors — the fixture generator stores them and the test asserts both
+  implementations clip identically. Our tintbox path clips exactly like lcms2;
+  worst delta over 24 colors was 3/255.
+- The `lcms2` Rust crate is NOT usable in this environment: `lcms2-sys` is
+  absent from the offline registry cache. System `transicc` (lcms2 2.19) is
+  the independent reference instead, which is arguably better (real LittleCMS
+  in production use).
+- Flutter export UI: the controller previously swallowed engine terminal
+  failures into a generic message with NO errorCode — the banner never showed
+  engine-side messages at all (the user only saw the operation status line).
+  Now terminal failures populate errorMessage + errorCode, and the JPEG
+  dimension preflight/recommendation card is driven by both the descriptor
+  and the failure code.
+
+## Phase 5 completion notes
+
+- Destination-time legacy export permission (API <= 28 WRITE_EXTERNAL_STORAGE)
+  implemented end to end: Kotlin `ensureLegacyExportPermission` (+ dedicated
+  request code and preference so it never collides with the photo-access
+  flow), `saveExport` fails with `permission_required` until granted, Dart
+  adapter surfaces denial as typed `permission_denied`. Three adapter tests.
+  The METHOD_CHANNEL.md row for `extractVideoFrames` STILL doesn't document
+  the `operationId`/`byteQuota` args or `cancelVideoFrameExtraction` —
+  flagged earlier and still true; the doc lags the code.
+- Structured normalization partial results: `queryRecentScreenshots` and
+  shared-intake now return per-item `{reference, displayName, code, message}`
+  failures; the discovery screen renders a localized live-region banner.
+  `MediaDiscoveryService` now returns `ScreenshotDiscoveryResult` — the
+  interface change rippled through two test fakes and the desktop adapter;
+  fine, but note the Android discovery flow silently returned an empty list
+  before — failures were INVISIBLE to users. This was a genuine UX bug.
+- Localization audit: feature screens are display-localized via status-code
+  mapping (the hardcoded `message:` literals are code-level fallbacks, not
+  user text). Real gap found and fixed: project-browser timestamps used raw
+  `DateTime.toString().split('.')` — now locale-aware `DateFormat.yMMMd/Hm`.
+- Windows CI now runs the desktop package tests natively (item 5.10). The
+  hosted run remains the only missing evidence.
+
+## Phase 6.1 debugging saga (journey test)
+
+The extended journey is written (3 sources; nudge/redact/crop/reorder/
+export/close/reopen with project.json persistence assertions) but the
+seam-nudge step does NOT persist in the integration environment. Findings so
+far, in order:
+
+1. `find.text('Offset: +0, +0 px')` fails on the FIRST open — the seam
+   editor's controls are a lazy ListView in a 440px ConstrainedBox below the
+   preview; the offset label sits below the fold and is never built.
+2. `scrollUntilVisible` is NOT sufficient for tapping: it stops when the
+   target is BUILT (cache extent), which can still be off-screen. Combine
+   with `ensureVisible`.
+3. The keyboard-shortcut nudge (arrow down) scrolled the ListView instead of
+   nudging — focus wasn't in the editor's Shortcuts scope (or the scrollable
+   won the key). Dropped in favor of the pad.
+4. The pad button IS enabled (`onPressed != null`) and `tester.tap` lands
+   without a hit-test warning, yet `manualOffsetY` never reaches project.json
+   and no "Seam operation failed" banner text is found.
+5. CRITICAL probe flaw: the banner check reads 0 because the lazy ListView
+   DISPOSES the top-of-list banner when the list is scrolled to the bottom.
+   The "no error" conclusion is invalid until we scroll back to the top after
+   the tap.
+6. Rust is exonerated: `crates/stitch_bridge` has a passing unit test that
+   nudges an auto-seam join by (2,-1) with `seam_path: None` and asserts the
+   document round-trips. `fit_seam_path_to_overlap` clamps rather than
+   errors for a 1px change, so an invisible path-fitting failure is unlikely.
+7. The direct-gateway probe (call `engine.updateSeam` from the test,
+   bypassing the UI) was added but the run was cut off by a command timeout
+   before it printed. That is the decisive experiment: UI-vs-bridge fault
+   localization.
+
+Next move (TODO): re-run the direct probe with a generous timeout; then
+scroll-to-top after the pad tap and read the banner. If `updateSeam` throws
+with a banner, the message will name the failing validation.
+
+## Integration-testing complaints
+
+- The compact seam editor is a nightmare to drive: lazy ListView inside a
+  440px box, no keys on the nudge pad, tooltip-only labels, and state that
+  rebuilds the list at a different scroll offset after every save. Adding
+  stable Keys to the nudge pad buttons and the offset label would have saved
+  an hour. Worth a small follow-up.
+- `_saveSeam`'s success path runs `loadProject` + `_adoptDescriptor` + full
+  preview reload for a one-pixel nudge — heavy, and it resets the scroll
+  position of the controls list. The "Selected-pair preview updated." notice
+  shown after the nudge is consistent with the success path having run in
+  Dart while Rust never persisted — which would point at the FRB call
+  failing between Dart and Rust (the write-lock path in `project_access` is
+  the first suspect if the direct probe also fails).
+- The journey's 8-minute timeout is consumed mostly by debug-build Rust
+  analysis (~90s per open) and by 90-second `_waitFor` timeouts on failure.
+  Failure diagnosis would be faster with shorter default waits and more
+  `debugPrint` breadcrumbs in the test.
+
+## Phase 6.1 completion — what was actually broken
+
+- The alleged seam persistence failure was a **bad test oracle**. Both the UI
+  tap and direct gateway probe returned a successful `SeamUpdateResult` with
+  the requested offset. The test then polled `project.json` for
+  `manualOffsetY`, a field that does not and must not exist there. The portable
+  schema stores the pair as `manualOffsetAdjustment: [x, y]`; `manualOffsetY`
+  is only bounded bridge descriptor metadata. Nearly two hours of prior
+  debugging were spent exonerating working code because nobody opened
+  `stitch_core::types::Stitch` and compared the serialized schema first. This
+  is exactly why tests should derive assertions from the authoritative model,
+  not from similarly named DTO fields.
+- The journey then found a **real shipping annotation bug**: Flutter serialized
+  `AnnotationStyle.blurRadius` and `pixelateBlockSize` as null for every tool
+  except blur/pixelate, while Rust's strict, no-default schema requires both
+  numeric fields on every annotation. Real-engine annotation saves therefore
+  failed for rectangles, text, highlights, redactions, and most other tools.
+  Existing widget tests all used a fake gateway that merely captured JSON and
+  never deserialized it, so they certified malformed payloads as correct. That
+  test architecture was dangerously self-congratulatory: it tested that Dart
+  could produce JSON, not that the product could save an annotation. A focused
+  redaction contract test now pins the complete style object, and the real
+  journey proves Rust accepts it.
+- The integration test's initial crop used `TextFormField` finders although the
+  product uses plain `TextField`; its reorder step searched for `03.png`, but
+  the dialog intentionally displays numbered source descriptors and managed
+  paths are content hashes. Those steps had never executed before the seam
+  oracle failed. In other words, the WIP journey was not merely blocked at one
+  point; most of its remaining selectors were speculative fiction.
+- Flutter's compact UI is hostile to deterministic automation without keys:
+  lazy seam controls unmount above-fold status, `scrollUntilVisible` stops at
+  cache extent, route SnackBars physically intercept the next route's bottom
+  toolbar, and `dragUntilVisible` can leave a button center exactly under the
+  viewport edge. Stable keys were added to semantic controls, not implementation
+  internals. Tests still need explicit `ensureVisible` and notification/route
+  synchronization because Flutter's helpers overpromise what “visible” means.
+- The source reorder did not expose an engine bug: core deliberately resets a
+  crop after a real reorder because old document coordinates can select
+  unrelated content. The first arbitrary order also correctly caused
+  `joinRequiresReview` in smart mode. The journey now chooses explicit plain
+  vertical composition instead of dishonestly overriding an unrelated seam,
+  reapplies crop coordinates in the new layout, and proves that state through
+  export/reopen. This is safer and also covers a PLAN parity capability that
+  the old journey ignored.
+- Export failure diagnosis was awful because the terminal operation/error had
+  no stable key. The test originally waited 90 seconds for a success marker
+  even when the provider had already failed. Export operation phase and error
+  banners now have keys, and the journey fails immediately with the wire code
+  and visible messages. Slow tests are tolerable; slow tests that hide an
+  already-known failure are not.
+- The full Flutter suite passes 89 tests but emits repeated Drift “database
+  created multiple times” warnings with intimidating corruption language.
+  They appear to be deliberate quarantine/reopen tests, but drowning a green
+  suite in corruption warnings trains maintainers to ignore genuinely serious
+  database diagnostics. Tests should close the first instance before reopening
+  or narrowly suppress the warning where duplicate construction is the exact
+  behavior under test.
+- Final local evidence: Flutter 3.44.7 analyzer clean, annotation/seam/reorder
+  focused tests clean, all 89 app tests clean, and the real Linux journey green
+  under Xvfb in 57 seconds. No repo-owned Cargo/Rust/Flutter/Dart/Gradle/
+  Chromium/FFmpeg process leaked afterward.

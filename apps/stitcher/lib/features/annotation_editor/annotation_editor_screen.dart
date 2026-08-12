@@ -302,6 +302,7 @@ class _AnnotationEditorScreenState
           icon: const Icon(Icons.redo),
         ),
         IconButton(
+          key: const Key('annotation-save'),
           tooltip: strings.annotationSave,
           onPressed: enabled && !_saving ? () => _save(engine) : null,
           icon: _saving
@@ -549,6 +550,7 @@ class _ToolButton extends StatelessWidget {
           enabled: enabled,
           label: label,
           child: InkWell(
+            key: Key('annotation-tool:${tool.name}'),
             onTap: enabled ? onPressed : null,
             borderRadius: BorderRadius.circular(8),
             child: ConstrainedBox(
@@ -1921,10 +1923,12 @@ class _EditorAnnotation {
           tool == AnnotationTool.text || tool == AnnotationTool.watermark
           ? fontSize
           : null,
-      'blurRadius': tool == AnnotationTool.blur ? blurRadius : null,
-      'pixelateBlockSize': tool == AnnotationTool.pixelate
-          ? pixelateBlockSize
-          : null,
+      // Rust's authoritative AnnotationStyle schema requires both effect
+      // scalars for every annotation. They are ignored by unrelated tools,
+      // but must remain numeric so the strict bridge decoder can deserialize
+      // the complete style object.
+      'blurRadius': blurRadius,
+      'pixelateBlockSize': pixelateBlockSize,
       'opacity': opacity,
     },
     'text': text.isEmpty ? null : text,

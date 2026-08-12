@@ -124,19 +124,21 @@ Phase 5: Close Parity
   evidence remains pending (local environment is Linux).
 Acceptance: every advertised capability has an installed service, a platform-native test, and a localized actionable failure path.
 Phase 6: Build Evidence
-- [ ] 1. Extend desktop journeys to actually nudge or redraw a seam, persist it, annotate/redact, crop/reorder, export, close, and reopen.
+- [x] 1. Extend desktop journeys to actually nudge or redraw a seam, persist it, annotate/redact, crop/reorder, export, close, and reopen.
 
-  IN PROGRESS (blocked): the journey was extended to 3 sources with seam nudge
-  (keyboard and pad), redaction, crop, reorder, export, close and reopen steps,
-  all with project.json persistence assertions. The seam-nudge step does not
-  persist in the integration environment: the pad button is enabled and the
-  tap lands, but `manualOffsetY` never reaches the document and no error
-  banner is visible. The Rust `update_seam_confirmed` path is proven by a
-  passing unit test (auto seam + offset (2,-1) persists), so the fault is in
-  the Flutter path. Next debugging steps: scroll to the top of the controls
-  list after the tap to read the error banner (the lazy ListView disposes it
-  when scrolled down), and run the direct-gateway probe that was cut off by a
-  command timeout.
+  The Linux real-engine journey now imports three managed sources, nudges a
+  specific join through the visible seam controls, verifies the authoritative
+  `manualOffsetAdjustment` tuple before and after route re-entry, saves a
+  fully opaque solid redaction, applies a crop, performs a real desktop drag
+  reorder, observes the safety-driven stale-crop reset, switches the arbitrary
+  order to explicit plain-vertical composition, reapplies a crop, exports and
+  validates a durable PNG signature, closes, reopens, and reasserts annotation,
+  crop, source order, composition mode, and seam state. The interrupted probe
+  was chasing a nonexistent JSON field (`manualOffsetY` is bridge metadata,
+  while project JSON stores `manualOffsetAdjustment`). The expanded journey
+  also exposed and fixed a real annotation-save defect: Flutter emitted null
+  values for required Rust `AnnotationStyle` effect scalars. Focused journey:
+  57 seconds locally under Xvfb; full Flutter suite: 89 tests passing.
 - [ ] 2. Split format acceptance into focused PNG, JPEG, PDF, and sliced-export journeys rather than one giant flaky test.
 - [ ] 3. Add an Android emulator journey covering permission, MediaStore/manual import, project creation, durable export, reopen, shared intent, and denial handling.
 - [ ] 4. Add SDR, PQ, and HLG recording fixtures with expected timestamps, selected frames, direction changes, cancellation, quota, and cleanup.

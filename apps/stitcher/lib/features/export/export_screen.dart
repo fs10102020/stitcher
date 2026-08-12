@@ -822,6 +822,7 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
                 ],
                 if (exportState.errorMessage case final String message) ...[
                   StatusBanner(
+                    key: const Key('export-error'),
                     title: strings.exportProblemTitle,
                     message: message,
                     icon: Icons.error_outline,
@@ -1410,6 +1411,7 @@ class _OperationProgress extends StatelessWidget {
         status.phase == OperationPhase.failed ||
         status.phase == OperationPhase.cancelled;
     return Semantics(
+      key: Key('export-operation:${status.phase.name}'),
       liveRegion: true,
       label: _localizedOperationMessage(strings, status.phase),
       value: status.progress == null

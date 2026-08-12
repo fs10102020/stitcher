@@ -846,6 +846,7 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
         widget.project == null;
     final canEdit = !unavailable && join != null && !_busy;
     return ListView(
+      key: const Key('seam-controls-scroll'),
       padding: const EdgeInsets.all(16),
       children: [
         Text(
@@ -855,6 +856,7 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
         const SizedBox(height: 8),
         if (descriptor != null && descriptor.joins.isNotEmpty)
           DropdownButtonFormField<String>(
+            key: const Key('seam-join-selector'),
             initialValue: _selectedJoinId,
             isExpanded: true,
             onChanged: canEdit ? _selectJoin : null,
@@ -869,6 +871,9 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
                     strings.seamEditorJoinDropdownItem(
                       index + 1,
                       _joinStatusLabel(descriptor.joins[index].status, strings),
+                    ),
+                    key: Key(
+                      'seam-join-option:${descriptor.joins[index].joinId}',
                     ),
                   ),
                 ),
@@ -995,6 +1000,7 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
             '${_manualOffsetX >= 0 ? '+' : ''}$_manualOffsetX',
             '${_manualOffsetY >= 0 ? '+' : ''}$_manualOffsetY',
           ),
+          key: const Key('seam-offset-label'),
         ),
         const SizedBox(height: 8),
         _NudgePad(onNudge: canEdit ? _nudge : null),
@@ -1348,6 +1354,7 @@ class _NudgePad extends StatelessWidget {
     final strings = AppLocalizations.of(context);
     Widget button(IconData icon, String label, int dx, int dy, int amount) {
       return IconButton.filledTonal(
+        key: Key('seam-nudge:$dx:$dy:$amount'),
         tooltip: strings.seamEditorNudgeBy(label, amount),
         onPressed: onNudge == null ? null : () => onNudge!(dx, dy, amount),
         icon: Icon(icon),

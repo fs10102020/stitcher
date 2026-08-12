@@ -242,6 +242,27 @@ void main() {
     expect(temporaryAssets.released, [sourcePath]);
   });
 
+  testWidgets('solid redaction emits the complete Rust style contract', (
+    tester,
+  ) async {
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.binding.setSurfaceSize(const Size(1280, 900));
+    final gateway = _AnnotationGateway();
+    await _pumpEditor(tester, project: project, gateway: gateway);
+
+    await tester.tap(find.byKey(const Key('annotation-tool:solidRedaction')));
+    await _drawAnnotation(tester, const Offset(80, 80), const Offset(180, 120));
+    await _save(tester);
+
+    final saved = jsonDecode(gateway.savedJson!) as List<dynamic>;
+    final redaction = saved.single as Map<String, dynamic>;
+    expect(redaction['annotationType'], 'solidRedaction');
+    final style = redaction['style'] as Map<String, dynamic>;
+    expect(style['opacity'], 1.0);
+    expect(style['blurRadius'], isA<num>());
+    expect(style['pixelateBlockSize'], isA<num>());
+  });
+
   testWidgets('blur and pixelate expose style-driven radius and block size', (
     tester,
   ) async {
@@ -265,7 +286,7 @@ void main() {
     final saved = jsonDecode(gateway.savedJson!) as List<dynamic>;
     expect(saved.single['annotationType'], 'blurRegion');
     expect(saved.single['style']['blurRadius'], 12);
-    expect(saved.single['style']['pixelateBlockSize'], isNull);
+    expect(saved.single['style']['pixelateBlockSize'], isA<num>());
 
     await tester.tap(find.byTooltip('Pixelate'));
     await tester.pump();
