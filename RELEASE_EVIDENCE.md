@@ -41,4 +41,7 @@ the evidence does not exist yet; it must not be replaced with an assertion.
 
 - No hosted Quality gates run currently validates the `audit/remediation` work.
 - No signed release candidate, tag, or published release exists.
-- Windows runner and Android release-signing evidence remain pending; the local Android API 34 smoke journey passes.
+- Windows runner and Android release-signing evidence remain pending.
+- Local Android API 34 permission-denial and full MediaStore/project/export/
+  reopen/share-intent journeys passed at `d3f47e5`; this is source-level
+  evidence, not signed-artifact or hosted final-SHA evidence.

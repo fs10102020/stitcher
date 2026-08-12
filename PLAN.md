@@ -12,9 +12,9 @@ Current evidence is deliberately narrower:
 | Area | Current status and evidence |
 | --- | --- |
 | Rust engine and CLI | Implemented across the workspace; deterministic fixture contracts are exercised by `stitch-cli benchmark fixtures/`. |
-| Ownership and bounded rendering hardening | Rust-owned annotation assets, staged project creation, strict placement/resource validation, shared render-budget reservations, separable blur, and scaled-PDF page slicing have focused Rust evidence; Flutter validation remains pending in the current environment. |
+| Ownership and bounded rendering hardening | Rust-owned annotation assets, staged project creation, strict placement/resource validation, shared render-budget reservations, separable blur, and scaled-PDF page slicing have focused Rust evidence plus passing Flutter analysis, app/package tests, and Linux real-engine journeys. |
 | Linux application | Real-engine three-source editing/reopen journey plus independent PNG, JPEG, PDF, and sliced-PNG artifact journeys in `apps/stitcher/integration_test/`. |
-| Android application | MediaStore/import/export adapters and an Android real-engine initialization smoke test in `apps/stitcher/integration_test/android_smoke_test.dart`; this is not a full Android import/export journey. |
+| Android application | Two host-driven API 34 journeys prove real permission denial, MediaStore discovery/import, managed Rust project creation/analysis, durable MediaStore export, reopen, and `ACTION_SEND`/`ACTION_SEND_MULTIPLE`; `android_smoke_test.dart` remains an independent initialization diagnostic. |
 | Windows application | Adapter, debug build, package/signature smoke coverage, and a scheduled real-engine journey exist; hosted journey evidence is still pending. |
 | Shared widgets and adapters | Package tests exist for Android, desktop, platform API, and `stitcher_widgets`; CI runs them from `apps/stitcher/` so the app lockfile is authoritative. |
 | Recording import | Android uses the system decoder. Linux and Windows require user-installed `ffmpeg` and `ffprobe`; neither is bundled. No recording or HDR fixture is checked in. |
@@ -149,9 +149,8 @@ stitcher/
 │
 └── .github/workflows/
     ├── checks.yml
-    ├── android.yml
-    ├── linux.yml
-    └── windows.yml
+    ├── benchmark.yml
+    └── release.yml
 
 ```
 The CLI is a first-class application, not a disposable debugging script:  
@@ -250,7 +249,7 @@ Representative operations:
 createProject(sourcePaths, metadata) → ProjectSummary
 analyzeProject(projectId, options) → analysis progress stream
 requestPreview(projectId, maxSize) → preview path
-requestSeamPreview(projectId, seamId, viewport) → preview path
+requestSelectedSeamPreview(projectId, seamId) → bounded seam preview
 updateSeam(projectId, seamId, adjustment) → SeamResult
 updateAnnotations(projectId, annotations) → revision
 exportProject(projectId, destination, options) → progress stream
@@ -457,7 +456,7 @@ The renderer should:
 * apply seams, masks and annotations per stripe;  
 * stream output to a temporary file;  
 * atomically move it to the destination after successful completion.  
-PNG should be the default because screenshot text benefits from lossless encoding. JPEG and WebP are optional. HEIF should wait because support and encoding differ significantly across Android, Windows and Linux.  
+PNG should be the default because screenshot text benefits from lossless encoding. JPEG is the lossy option in the current release contract. WebP and HEIF remain deferred because codec and encoder support differs across Android, Windows, and Linux.
 For outputs exceeding practical image-viewer limits, recommend:  
 * image slices;  
 * multipage PDF;  
@@ -549,7 +548,6 @@ canDiscoverScreenshots
 canWatchFolders
 canReceiveSharedImages
 canShareFiles
-canOpenContainingFolder
 canOpenContainingFolder
 canDeleteOriginalAssets
 
@@ -660,8 +658,9 @@ image fixtures yet.
 Pull requests run bounded Rust gates, static package/release validation,
 fixture correctness, Flutter analysis/tests, all local adapter and widget
 package tests, Linux build/integration, Android host/lint and debug package
-checks, Android emulator smoke, and Windows build/package/integration smoke. Release
-artifact builds and publication are separate from pull-request validation and
+checks, Android API 34 permission/product journeys, and Windows build/package/
+integration smoke. Release artifact builds and publication are separate from
+pull-request validation and
 require the release workflow's dry-run or signed-tag path.
 
 ## 21. Delivery Sequence and Status

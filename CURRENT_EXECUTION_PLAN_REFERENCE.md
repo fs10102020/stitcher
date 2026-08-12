@@ -1,6 +1,8 @@
 Execution Plan
 
-Execution status: in progress on branch `audit/remediation`.
+Execution status: Phase 6.3 is complete on branch `audit/remediation`; Phase
+6.4 recording/HDR fixture evidence is next. The active bounded checklist is
+`AGENT_TODO.md`.
 
 Checkboxes are updated as implementation and verification complete. Items that
 require hosted credentials, protected repository settings, external store

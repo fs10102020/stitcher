@@ -30,7 +30,7 @@ Flutter installation is interchangeable with the CI SDK.
 | Android host JDK | `17` or newer JDK 17-compatible runtime |
 | Android Gradle | wrapper `8.14.3`; do not upgrade it for this project |
 | Android Gradle Plugin | `8.11.1`; do not upgrade it for this project |
-| Android smoke emulator | API 34, Google APIs, x86_64 |
+| Android journey emulator | API 34, Google APIs, x86_64 |
 | Windows packaging | Inno Setup `6.7.1` in CI |
 
 Provisioned local tools, when available, live under `.tooling/`:
@@ -138,21 +138,46 @@ cd apps/stitcher
 xvfb-run -a flutter test integration_test/app_journey_test.dart -d linux
 ```
 
-It covers fixture import, analysis, seam editor entry, export durability, and
-project reopen. Integration tests must wait for routes to disappear before
-touching the underlying route and must scroll lazy lists before finding
-off-screen controls.
-
-The Android smoke test needs the pinned API 34 x86_64 emulator:
+It imports three managed sources and proves real analysis, seam editing,
+redaction, crop, reorder, export durability, close/reopen, and portable JSON
+persistence. Format acceptance is intentionally separate:
 
 ```bash
-flutter test integration_test/android_smoke_test.dart -d emulator-5554
+xvfb-run -a flutter test integration_test/export_formats_journey_test.dart -d linux
 ```
 
-This verifies engine initialization and the home shell, not a full Android
-import/export journey. Windows CI also runs the shared real-engine journey on
-the Windows runner; local Linux verification cannot substitute for that hosted
-result.
+That target independently validates PNG, JPEG, PDF, and sliced-PNG artifacts.
+Integration tests must wait for routes to disappear before touching the
+underlying route and must scroll lazy lists before finding off-screen controls.
+
+The authoritative Android evidence uses the pinned API 34 x86_64 emulator and
+a host driver so adb and real OS intents can be interleaved with product UI:
+
+```bash
+flutter drive \
+  --driver=test_driver/android_permission_denial_driver.dart \
+  --target=integration_test/android_product_journey_test.dart \
+  -d emulator-5554 --no-enable-impeller \
+  --dart-define=STITCHER_ANDROID_FULL_JOURNEY=true
+
+# Clear app data and seeded evidence media before the independent full run.
+flutter drive \
+  --driver=test_driver/android_journey_driver.dart \
+  --target=integration_test/android_product_journey_test.dart \
+  -d emulator-5554 --no-enable-impeller \
+  --dart-define=STITCHER_ANDROID_FULL_JOURNEY=true
+```
+
+The first run denies the real system photo prompt and checks actionable UI. The
+second seeds real MediaStore images, proves contract v2, managed Rust project
+creation/analysis, durable MediaStore export, reopen, and genuine
+`ACTION_SEND`/`ACTION_SEND_MULTIPLE` queue semantics. It requires
+`ANDROID_HOME` and `JAVA_HOME`; use the cleanup/reset steps in
+`.github/workflows/checks.yml` rather than running the two commands back to
+back against retained state. `android_smoke_test.dart` remains a smaller,
+independent initialization diagnostic, not the parity oracle. Windows CI also
+runs the desktop real-engine journeys on a Windows runner; local Linux
+verification cannot substitute for that hosted result.
 
 ## Fixtures and Benchmarks
 
@@ -183,7 +208,8 @@ dispatch. They include:
 - generated-source verification;
 - `stitcher_widgets` and all local adapter package tests;
 - Linux build and real-engine integration;
-- Android debug package, host tests, lint, and emulator smoke;
+- Android debug package, host tests, lint, and API 34 permission/full-product
+  journeys;
 - Windows build and package/signature smoke; and
 - static package/release validation.
 

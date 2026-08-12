@@ -33,8 +33,8 @@ python3 -m unittest discover -s fixtures -p 'test_*.py'
    [CONTRIBUTING.md](CONTRIBUTING.md). Do not use a timing baseline as a
    correctness substitute.
 5. Complete the [privacy review](PRIVACY.md), review `CHANGELOG.md`, and check
-   that no release description claims bundled FFmpeg, a Windows UI journey, or
-   another capability without evidence.
+   that no release description claims bundled FFmpeg, a passed hosted Windows
+   UI journey, or another capability without evidence.
 
 ## Dry Run
 

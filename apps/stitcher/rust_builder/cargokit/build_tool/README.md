@@ -1,5 +1,11 @@
-/// This is copied from Cargokit (which is the official way to use it currently)
-/// Details: https://fzyzcjy.github.io/flutter_rust_bridge/manual/integrate/builtin
+# Vendored Cargokit build tool
 
-A sample command-line application with an entrypoint in `bin/`, library code
-in `lib/`, and example unit test in `test/`.
+This directory is the vendored Cargokit build runner used by the local
+`rust_builder` Flutter plugin to compile `crates/stitch_bridge`. It is build
+infrastructure, not an application template; the `bin/` entry point invokes the
+code under `lib/` during Flutter native builds.
+
+The snapshot includes upstream support for optional signed precompiled binaries,
+but this project does not configure `precompiled_binaries` and builds the Rust
+crate locally. Keep dependency versions pinned and review changes together with
+the Android Gradle/AGP constraints in the repository `AGENTS.md`.

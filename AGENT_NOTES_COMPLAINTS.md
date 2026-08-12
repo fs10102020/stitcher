@@ -15,25 +15,26 @@ useful. Ordered roughly newest-last.
   end (fragile), or nobody re-read the plan against the code. A generated
   "plan vs. code" verification would be better, but plan items are prose — so at
   minimum, flip checkboxes in the same commit as the implementation.
-- `render_bridge_error` still maps render failures by SUBSTRING matching
-  (`message.starts_with("joinRequiresReview:")`, `message.contains("memory
-  budget")`). That is stringly-typed error handling at the exact boundary the
-  plan says must be typed. A render error that contains the word "memory" but
-  isn't a budget error gets misclassified. This is Phase 4.7 and it's overdue.
-- `AnnotationStyle`/`AnnotationGeometry` `PartialEq` compare floats with
-  `f64::EPSILON` tolerance, then claim `Eq`. NaN breaks Eq's reflexivity; the
-  epsilon tolerance is undocumented magic. Exact `==` after canonicalization is
-  the honest implementation (serde_json round-trips f64 exactly).
+- Historical Phase 0 finding (fixed in Phase 4): `render_bridge_error` mapped
+  render failures by SUBSTRING matching (`message.starts_with(
+  "joinRequiresReview:")`, `message.contains("memory budget")`). A render error
+  containing “memory” but unrelated to budget could be misclassified; typed
+  `RenderError` variants now map exhaustively.
+- Historical Phase 0 finding (fixed in Phase 4):
+  `AnnotationStyle`/`AnnotationGeometry` used `f64::EPSILON` equality while
+  claiming `Eq`; NaN broke reflexivity. They now use exact canonicalized
+  equality after strict finite/range validation.
 - The CI workflows were clearly patched many times (commit subjects like
   "temp: env round-trip probe", "temp: cert round-trip diagnostic", "temp:
   7zip layout diagnostic"). Those probe commits are noise in history; the
   workflow files have grown long. Consider splitting into `windows-signing.yml`
   include or a composite action. Not doing it now — risk/benefit is bad.
-- `METHOD_CHANNEL.md` documents `extractVideoFrames` WITHOUT the `operationId`
-  and `byteQuota` arguments that the Kotlin host actually requires, and the
-  `cancelVideoFrameExtraction` method and `videoImportProgress` host event are
-  missing from the doc entirely. The doc was bumped to v2 but is already
-  drifting from the code. Docs that lag the code are worse than no docs.
+- Historical Phase 0 finding (fixed in Phase 6.3): `METHOD_CHANNEL.md`
+  documented `extractVideoFrames` WITHOUT the `operationId` and `byteQuota`
+  arguments that the Kotlin host required, and omitted
+  `cancelVideoFrameExtraction` plus `videoImportProgress`. The doc had been
+  bumped to v2 while already drifting from code. Docs that lag code are worse
+  than no docs.
 - The `HomeShell` discovery auto-select logic (`hasConfidentDiscovery` +
   `_destinationSelectedByUser`) is the kind of heuristic UX that will annoy
   power users; there is no test pinning the auto-select behavior. If the user
@@ -42,11 +43,12 @@ useful. Ordered roughly newest-last.
   should have been squashed before this audit branch was shared. History
   hygiene matters for a release audit trail.
 
-## Codebase complaints (general)
+## Codebase complaints (general; preserve historical context)
 
-- `stitch_render` returns `Result<_, String>` in most places; error strings are
-  used for control flow in the bridge. Stringly errors make it impossible to
-  match exhaustively, and they cross an FFI boundary where codes matter.
+- Fixed in Phase 4: `stitch_render` returned `Result<_, String>` in most places,
+  and error strings drove bridge control flow. Stringly errors made exhaustive
+  matching impossible at the FFI boundary; the crate now uses typed
+  `RenderError` variants.
 - Duplicate `_VideoImportProgressReporter` classes exist in both
   `stitcher_android` and `stitcher_desktop` with subtly different semantics
   (Android tracks total frames as nullable, desktop clamps differently). This
@@ -63,15 +65,16 @@ useful. Ordered roughly newest-last.
 - `pairEvidence`/`rejectedAlternatives` cross FRB into Dart but the only
   consumer is a gateway-side sanity assertion. If the assertion is valuable it
   should live in Rust; if it's not, the payloads should not cross the bridge.
-- The Android adapter's `requestPhotoAccess` is only invoked from the
-  discovery flow; there is no destination-time legacy write-permission path
-  for API <= 28 even though `saveExport` needs it. The manifest caps the
-  permission to SDK 28 but nothing requests it when the user exports.
-- Normalization failures on Android discovery are silently skipped (counts
-  only); there is no structured per-item error surfaced to the user.
-- The desktop journey test still does not nudge a seam, annotate, crop, or
-  reorder — it *opens* the seam editor and exports. That is a smoke test
-  wearing a journey's clothes.
+- Fixed in Phase 5: the Android adapter had no destination-time legacy
+  write-permission path for API <= 28 even though `saveExport` needed it.
+  `ensureLegacyExportPermission` now requests the manifest-capped permission
+  only when export requires it.
+- Fixed in Phase 5: Android discovery normalization failures were silently
+  skipped. Discovery/shared intake now return structured per-item failures and
+  the UI surfaces a localized partial-result notice.
+- Historical Phase 0 finding (fixed in Phase 6.1): the desktop journey did not
+  nudge a seam, annotate, crop, or reorder — it merely opened the seam editor
+  and exported. It was a smoke test wearing a journey's clothes.
 - No recording fixtures exist anywhere; the video pipeline (staging quotas,
   keyframe selection, direction changes) is exercised only through synthetic
   unit data. FFmpeg is installed in this environment — there is no excuse.
@@ -119,9 +122,9 @@ useful. Ordered roughly newest-last.
   request code and preference so it never collides with the photo-access
   flow), `saveExport` fails with `permission_required` until granted, Dart
   adapter surfaces denial as typed `permission_denied`. Three adapter tests.
-  The METHOD_CHANNEL.md row for `extractVideoFrames` STILL doesn't document
-  the `operationId`/`byteQuota` args or `cancelVideoFrameExtraction` —
-  flagged earlier and still true; the doc lags the code.
+  At Phase 5 closeout, the METHOD_CHANNEL.md row for `extractVideoFrames` still
+  did not document `operationId`/`byteQuota` or
+  `cancelVideoFrameExtraction`; Phase 6.3 later corrected that debt.
 - Structured normalization partial results: `queryRecentScreenshots` and
   shared-intake now return per-item `{reference, displayName, code, message}`
   failures; the discovery screen renders a localized live-region banner.
@@ -136,12 +139,13 @@ useful. Ordered roughly newest-last.
 - Windows CI now runs the desktop package tests natively (item 5.10). The
   hosted run remains the only missing evidence.
 
-## Phase 6.1 debugging saga (journey test)
+## Phase 6.1 debugging saga (historical, resolved below)
 
-The extended journey is written (3 sources; nudge/redact/crop/reorder/
-export/close/reopen with project.json persistence assertions) but the
-seam-nudge step does NOT persist in the integration environment. Findings so
-far, in order:
+At this point in the investigation the extended journey was written (3 sources;
+nudge/redact/crop/reorder/export/close/reopen with project.json persistence
+assertions), but the seam-nudge step appeared not to persist. This was later
+proved to be a bad JSON oracle, not a product defect. Findings in investigation
+order:
 
 1. `find.text('Offset: +0, +0 px')` fails on the FIRST open — the seam
    editor's controls are a lazy ListView in a 440px ConstrainedBox below the
@@ -168,9 +172,9 @@ far, in order:
    before it printed. That is the decisive experiment: UI-vs-bridge fault
    localization.
 
-Next move (TODO): re-run the direct probe with a generous timeout; then
-scroll-to-top after the pad tap and read the banner. If `updateSeam` throws
-with a banner, the message will name the failing validation.
+Historical next move (completed): the direct probe and banner check were rerun.
+The direct update succeeded; the completion section below records the actual
+fault in the test oracle.
 
 ## Integration-testing complaints
 
@@ -353,3 +357,33 @@ with a banner, the message will name the failing validation.
   host build timeouts before tests launched; the two authoritative targets
   built the same APK and passed, so this is recorded as tooling cost rather
   than disguised as a test failure.
+
+## Phase 6.3 closeout documentation audit
+
+- Phase 6.3 was committed, but three top-level documents still told maintainers
+  that Android had only an initialization smoke and no import/export journey.
+  That is not harmless wording drift: it hides expensive authoritative evidence
+  and sends the next maintainer toward the wrong target. `README.md`,
+  `CONTRIBUTING.md`, PLAN's status table, AGENTS verification instructions, and
+  the release ledger now distinguish the two host-driven API 34 journeys from
+  the retained diagnostic smoke.
+- PLAN had drifted internally. Its later testing/milestone sections accurately
+  described the full Android journey while its opening status table contradicted
+  them; its repository tree listed nonexistent `android.yml`, `linux.yml`, and
+  `windows.yml`; its representative seam API still used the deleted viewport
+  shape; and its capability sketch duplicated `canOpenContainingFolder`.
+  Binding plans must be audited end-to-end, not patched only near the active
+  checkbox.
+- AGENTS claimed CI compared the benchmark baseline at tolerance 0.15. Actual
+  Quality gates run correctness with no timing baseline, while the manual,
+  advisory workflow uses 0.50. The stale instruction could make someone treat
+  a deliberately non-gating, noisy timing sample as release evidence.
+- `CHANGELOG.md` had not recorded any Phase 6 journey work. The unreleased
+  section now names desktop editing persistence, independent format artifacts,
+  and Android permission/MediaStore/share evidence without claiming hosted or
+  signed artifacts.
+- No implementation changed during this closeout, so rerunning multi-hour
+  engine/emulator suites would add cost but no new behavioral evidence. The
+  handoff records the exact previously passing gates and keeps hosted Windows,
+  final-SHA Quality gates, signed artifacts, recording/HDR fixtures, and
+  physical-device memory evidence truthfully open.

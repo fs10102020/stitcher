@@ -17,7 +17,15 @@ Maintainers should start with [CONTRIBUTING.md](CONTRIBUTING.md), [RELEASING.md]
 
 Full-resolution image buffers never cross the Dart/Rust boundary. Flutter receives only bounded preview paths and portable metadata. The supported image codecs are deliberately limited to PNG and JPEG.
 
-Screen-recording import uses platform media decoders to stage timestamped SDR PNG frames, then the shared Rust engine removes duplicates, detects pauses and direction changes, and selects stitchable keyframes. Android uses its system media decoder. Desktop builds discover user-installed `ffmpeg` and `ffprobe` beside the application or on `PATH` (or through `STITCHER_FFMPEG` / `STITCHER_FFPROBE`); FFmpeg is not bundled, and the video control is hidden when those optional tools are unavailable.
+Screen-recording import uses platform media decoders to stage timestamped PNG
+frames, then the shared Rust engine removes duplicates, detects pauses and
+direction changes, and selects stitchable keyframes. Android's system decoder
+provides normalized frames. Desktop preserves SDR or PQ/HLG transfer metadata
+while staging so Rust can tone-map into its sRGB working space. Desktop builds
+discover user-installed `ffmpeg` and `ffprobe` beside the application or on
+`PATH` (or through `STITCHER_FFMPEG` / `STITCHER_FFPROBE`); FFmpeg is not
+bundled, and the video control is hidden when those optional tools are
+unavailable.
 
 ## Build and test
 
@@ -40,7 +48,21 @@ flutter test ../../packages/stitcher_widgets/test
 flutter build linux --debug         # Windows and Android builds run on their supported hosts
 ```
 
-Android host tests run from `apps/stitcher/android` with `./gradlew :app:testDebugUnitTest` and `./gradlew :app:lintDebug`. The Linux real-engine journey is `integration_test/app_journey_test.dart`; Android has an engine-initialization smoke test, while no Windows end-to-end journey is currently claimed. Production releases accept annotated, GitHub-verified signed `v*` tags and validate that the tag, Cargo workspace, Flutter package, installer, and store metadata versions agree. A separate manual dry-run builds all platform packages without publishing; Android artifacts are unsigned and Windows artifacts use an ephemeral test certificate. See [CONTRIBUTING.md](CONTRIBUTING.md) for generation and CI details.
+Android host tests run from `apps/stitcher/android` with
+`./gradlew :app:testDebugUnitTest` and `./gradlew :app:lintDebug`. Linux runs a
+real-engine three-source editing/reopen journey and separate PNG, JPEG, PDF, and
+sliced-PNG artifact journeys. Android runs API 34 host-driven permission-denial
+and full MediaStore/project/export/reopen/share-intent journeys; the smaller
+initialization smoke remains an independent diagnostic. Windows CI schedules
+the same desktop real-engine journeys, but hosted results are not claimed until
+a successful run is recorded in
+[RELEASE_EVIDENCE.md](RELEASE_EVIDENCE.md). Production releases accept
+annotated, GitHub-verified signed `v*` tags and validate that the tag, Cargo
+workspace, Flutter package, installer, and store metadata versions agree. A
+separate manual dry-run builds all platform packages without publishing;
+Android artifacts are unsigned and Windows artifacts use an ephemeral test
+certificate. See [CONTRIBUTING.md](CONTRIBUTING.md) for exact commands and CI
+details.
 
 ## CLI examples
 
