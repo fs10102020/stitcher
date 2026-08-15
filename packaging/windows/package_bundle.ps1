@@ -70,6 +70,10 @@ try {
         "Platform: windows-$Architecture"
         "Source-Date-Epoch: $SourceDateEpoch"
         "Flutter: $FlutterVersion"
+        "Privacy-Policy: https://github.com/fs10102020/stitcher/blob/main/PRIVACY.md"
+        "Checksum-Manifest: https://github.com/fs10102020/stitcher/releases/download/v$Version/stitcher-$Version-SHA256SUMS.txt"
+        "SBOM: https://github.com/fs10102020/stitcher/releases/download/v$Version/stitcher-$Version-sbom.cdx.json"
+        "Provenance: https://github.com/fs10102020/stitcher/releases/download/v$Version/stitcher-$Version-provenance.json"
         ""
     ) -join "`n"
     [System.IO.File]::WriteAllText(

@@ -13,6 +13,7 @@ internal object AndroidMediaErrorCode {
     const val UNSUPPORTED_API = "unsupported_api"
     const val UNSUPPORTED_MEDIA_TYPE = "unsupported_media_type"
     const val UNSUPPORTED_IMAGE_DATA = "unsupported_image_data"
+    const val IMAGE_DECODER_UNAVAILABLE = "image_decoder_unavailable"
     const val MEDIA_TOO_LARGE = "media_too_large"
     const val MEDIA_OPEN_FAILED = "media_open_failed"
     const val EMPTY_MEDIA = "empty_media"
@@ -33,6 +34,12 @@ internal object AndroidMediaErrorCode {
     const val VIDEO_FRAME_ENCODE_FAILED = "video_frame_encode_failed"
     const val VIDEO_IMPORT_CANCELLED = "video_import_cancelled"
     const val VIDEO_STAGING_QUOTA_EXCEEDED = "video_staging_quota_exceeded"
+    const val LIVE_CAPTURE_IN_PROGRESS = "live_capture_in_progress"
+    const val LIVE_CAPTURE_NOT_FOUND = "live_capture_not_found"
+    const val LIVE_CAPTURE_AUDIO_UNSUPPORTED = "live_capture_audio_unsupported"
+    const val LIVE_CAPTURE_START_FAILED = "live_capture_start_failed"
+    const val LIVE_CAPTURE_FAILED = "live_capture_failed"
+    const val LIVE_CAPTURE_CANCELLED = "live_capture_cancelled"
     const val ANDROID_MEDIA_OPERATION_FAILED = "android_media_operation_failed"
 }
 

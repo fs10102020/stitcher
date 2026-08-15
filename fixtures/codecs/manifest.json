@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "source": "../patterned-backgrounds/03.png",
+  "files": {
+    "patterned-lossless.webp": {
+      "mimeType": "image/webp",
+      "decode": "required",
+      "sha256": "bb3a2050f3b20959eeb534f7a6d4a49dd0426addda8f7fb06978d7c1834952b9"
+    },
+    "patterned-lossless.avif": {
+      "mimeType": "image/avif",
+      "decode": "backend-unavailable-until-native-av1-decoder",
+      "sha256": "251d957305a97650a067c01ec6526513b2788b104a07d578283fd69e97b34c1d"
+    }
+  }
+}

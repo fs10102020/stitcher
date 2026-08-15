@@ -1,4 +1,6 @@
-# Exact identities whose GitHub-verified PGP signatures may sign release tags.
-# The REST Git-tag API does not expose a signer login. Enroll a verified
-# signing email or a full issuer fingerprint, never an unverified display name.
-email:frontstreet@users.noreply.github.com
+# Exact full issuer fingerprints whose GitHub-verified PGP signatures may sign
+# release tags. Email-only entries are forbidden because an email is not a
+# cryptographic signer identity. The repository currently has no enrolled key;
+# production validation intentionally fails until a maintainer replaces this
+# status with one or more real 40- or 64-hex fingerprints.
+status: pending

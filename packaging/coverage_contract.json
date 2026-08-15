@@ -1,0 +1,77 @@
+{
+  "schemaVersion": 1,
+  "generatedExcludes": [
+    "**/generated/**",
+    "**/*.g.dart",
+    "**/frb_generated.rs",
+    "**/l10n/**"
+  ],
+  "reports": [
+    {
+      "name": "dart-app",
+      "path": "apps/stitcher/coverage/app.lcov.info",
+      "sourceRoot": "apps/stitcher",
+      "targets": [
+        {"source": "apps/stitcher/lib/application/project_index_bootstrap.dart", "line": 90, "branch": 75},
+        {"source": "apps/stitcher/lib/application/persistence/app_index_repository.dart", "line": 80, "branch": 65},
+        {"source": "apps/stitcher/lib/application/operation_consumer.dart", "line": 75, "branch": 60},
+        {"source": "apps/stitcher/lib/features/annotation_editor/annotation_editor_screen.dart", "line": 75, "branch": 55},
+        {"source": "apps/stitcher/lib/features/export/export_screen.dart", "line": 75, "branch": 55},
+        {"source": "apps/stitcher/lib/application/shared_image_intake.dart", "line": 55, "branch": 45},
+        {"source": "apps/stitcher/lib/application/watched_folders.dart", "line": 70, "branch": 55}
+      ]
+    },
+    {
+      "name": "dart-android-adapter",
+      "path": "apps/stitcher/coverage/android.lcov.info",
+      "sourceRoot": "apps/stitcher",
+      "targets": [
+        {"source": "packages/stitcher_android/lib/stitcher_android.dart", "line": 60, "branch": 45}
+      ]
+    },
+    {
+      "name": "dart-desktop-adapter",
+      "path": "apps/stitcher/coverage/desktop.lcov.info",
+      "sourceRoot": "apps/stitcher",
+      "targets": [
+        {"source": "packages/stitcher_desktop/lib/video_import.dart", "line": 80, "branch": 60},
+        {"source": "packages/stitcher_desktop/lib/media_discovery.dart", "line": 70, "branch": 50},
+        {"source": "packages/stitcher_desktop/lib/portal_file_dialogs.dart", "line": 70, "branch": 50}
+      ]
+    },
+    {
+      "name": "dart-platform-api",
+      "path": "apps/stitcher/coverage/platform_api.lcov.info",
+      "sourceRoot": "apps/stitcher",
+      "targets": [
+        {"source": "packages/stitcher_platform_api/lib/platform_storage_helpers.dart", "line": 70, "branch": 55}
+      ]
+    },
+    {
+      "name": "rust-core-render",
+      "path": "target/coverage/rust_core_render.lcov",
+      "targets": [
+        {"source": "crates/stitch_core/src/project.rs", "line": 80},
+        {"source": "crates/stitch_core/src/video.rs", "line": 70},
+        {"source": "crates/stitch_render/src/annotations.rs", "line": 85},
+        {"source": "crates/stitch_render/src/preview.rs", "line": 60},
+        {"source": "crates/stitch_render/src/tiled_canvas.rs", "line": 75}
+      ]
+    },
+    {
+      "name": "rust-bridge",
+      "path": "target/coverage/rust_bridge.lcov",
+      "targets": [
+        {"source": "crates/stitch_bridge/src/api.rs", "line": 80},
+        {"source": "crates/stitch_bridge/src/operation.rs", "line": 85},
+        {"source": "crates/stitch_bridge/src/project_access.rs", "line": 70},
+        {"source": "crates/stitch_bridge/src/watch.rs", "line": 75}
+      ]
+    }
+  ],
+  "nonLcovGates": [
+    "python3 -m unittest discover -s packaging/tests -p 'test_*.py'",
+    "python3 packaging/verify_release_version.py --self-consistent",
+    "python3 packaging/validate_distribution.py 0.1.0"
+  ]
+}

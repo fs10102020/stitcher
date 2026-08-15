@@ -21,6 +21,7 @@ env:
   CARGO_BUILD_JOBS: "2"
   RAYON_NUM_THREADS: "2"
   FLUTTER_VERSION: 3.44.7
+  CARGOKIT_OFFLINE: "1"
 
 jobs:
   rust:
@@ -34,6 +35,11 @@ jobs:
         with:
           toolchain: ${{ env.RUST_VERSION }}
           components: rustfmt, clippy
+
+      - name: Install FFmpeg fixture tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends ffmpeg
 
       - name: Cache Cargo
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.4.0
@@ -50,11 +56,21 @@ jobs:
       - name: Check distribution recipes and release-control helpers
         run: |
           python3 packaging/validate_distribution.py
+          python3 packaging/validate_signing_policy.py
           python3 -m unittest discover -s packaging/tests -p 'test_*.py'
           bash packaging/tests/verify_signed_tag_test.sh
 
+      - name: Run local store and package acceptance checks
+        run: python3 packaging/run_store_validation.py --output target/store-validation-receipt.json
+
+      - name: Record the F-Droid network-restricted capability receipt
+        run: python3 packaging/run_fdroid_restricted.py --check-only --output target/fdroid-network-restricted-receipt.json
+
       - name: Check fixture manifest evidence
         run: python3 -m unittest discover -s fixtures -p 'test_*.py'
+
+      - name: Record the optional OpenCV reference receipt
+        run: python3 packaging/run_opencv_reference.py --output target/opencv-reference-receipt.json
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -81,6 +97,90 @@ jobs:
 
       - name: Verify deterministic fixture correctness
         run: cargo run --locked --bin stitch-cli -- benchmark fixtures/ --json
+
+      - name: Generate and validate deterministic dependency evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          source_date_epoch="$(git show --no-patch --format=%ct HEAD)"
+          python3 packaging/generate_sbom.py \
+            --output target/stitcher-sbom.cdx.json \
+            --commit-sha "$(git rev-parse HEAD)" \
+            --source-date-epoch "${source_date_epoch}" \
+            --flutter-version "${FLUTTER_VERSION}"
+          python3 packaging/generate_sbom.py --validate target/stitcher-sbom.cdx.json
+
+  coverage:
+    name: Targeted coverage gates
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.19.0
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+
+      - name: Resolve locked Flutter dependencies
+        working-directory: apps/stitcher
+        run: flutter pub get --enforce-lockfile
+
+      - name: Install adapter coverage tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends ffmpeg
+
+      - name: Collect app LCOV with generated sources in scope only for exclusion checks
+        working-directory: apps/stitcher
+        run: >-
+          flutter test --coverage --branch-coverage --concurrency=1
+          --coverage-path coverage/app.lcov.info test
+
+      - name: Collect adapter LCOV reports
+        working-directory: apps/stitcher
+        run: |
+          flutter test --coverage --branch-coverage --concurrency=1 \
+            --coverage-package=stitcher_android \
+            --coverage-path coverage/android.lcov.info ../../packages/stitcher_android/test
+          flutter test --coverage --branch-coverage --concurrency=1 \
+            --coverage-package=stitcher_desktop \
+            --coverage-path coverage/desktop.lcov.info ../../packages/stitcher_desktop/test
+          flutter test --coverage --branch-coverage --concurrency=1 \
+            --coverage-package=stitcher_platform_api \
+            --coverage-path coverage/platform_api.lcov.info ../../packages/stitcher_platform_api/test
+
+      - name: Install LLVM coverage support
+        run: |
+          rustup component add llvm-tools-preview --toolchain "${RUST_VERSION}"
+          cargo install cargo-llvm-cov --version 0.8.7 --locked --jobs 2
+
+      - name: Collect targeted Rust LCOV reports
+        run: |
+          mkdir -p target/coverage
+          cargo llvm-cov -p stitch_core -p stitch_render --all-features \
+            --lcov --output-path target/coverage/rust_core_render.lcov \
+            -- --test-threads=2
+          cargo llvm-cov -p stitch_bridge --all-features \
+            --lcov --output-path target/coverage/rust_bridge.lcov \
+            -- --test-threads=2
+
+      - name: Validate targeted coverage contract
+        run: python3 packaging/validate_coverage.py
+
+      - name: Upload targeted coverage reports
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: targeted-coverage-${{ github.sha }}
+          path: |
+            apps/stitcher/coverage/*.lcov.info
+            target/coverage/*.lcov
+          if-no-files-found: error
 
   flutter-linux:
     name: Flutter codegen, analysis, tests, and Linux build
@@ -112,11 +212,20 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
-            clang cmake libgtk-3-dev liblzma-dev libstdc++-12-dev ninja-build pkg-config xvfb
+            clang cmake ffmpeg libgtk-3-dev liblzma-dev libstdc++-12-dev ninja-build pkg-config xvfb
 
       - name: Resolve locked Flutter dependencies
         working-directory: apps/stitcher
         run: flutter pub get --enforce-lockfile
+      - name: Resolve locked Cargokit dependencies
+        working-directory: apps/stitcher/rust_builder/cargokit/build_tool
+        run: dart pub get --enforce-lockfile
+
+      - name: Prove Cargokit offline mode without installation fallback
+        run: |
+          python3 packaging/probe_cargokit_offline.py \
+            --flutter-root "${FLUTTER_ROOT}" \
+            --output target/cargokit-offline-receipt.json
 
       - name: Regenerate Drift sources
         working-directory: apps/stitcher
@@ -185,10 +294,17 @@ jobs:
         run: |
           xvfb-run -a flutter test integration_test/export_formats_journey_test.dart -d linux
 
+      - name: Run real SDR/PQ/HLG recording journey on Linux
+        working-directory: apps/stitcher
+        run: |
+          xvfb-run -a flutter test integration_test/video_recording_journey_test.dart -d linux
+
   android-debug:
     name: Android debug package and Kotlin tests
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    env:
+      GRADLE_OPTS: "-Dorg.gradle.workers.max=1 -Dorg.gradle.jvmargs=-Xmx768m"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -224,6 +340,16 @@ jobs:
       - name: Resolve locked Flutter dependencies
         working-directory: apps/stitcher
         run: flutter pub get --enforce-lockfile
+      - name: Resolve locked Cargokit dependencies
+        working-directory: apps/stitcher/rust_builder/cargokit/build_tool
+        run: dart pub get --enforce-lockfile
+
+      - name: Verify checked-in Android and Cargokit lock contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s apps/stitcher/android/app/gradle.lockfile
+          test -s apps/stitcher/rust_builder/cargokit/build_tool/runner_pubspec.lock
 
       - name: Build the Android debug APK with Rust ABIs
         working-directory: apps/stitcher
@@ -231,16 +357,18 @@ jobs:
 
       - name: Run Android adapter unit tests
         working-directory: apps/stitcher/android
-        run: ./gradlew testDebugUnitTest --no-daemon --stacktrace
+        run: ./run_host_gate.sh test
 
       - name: Run Android lint
         working-directory: apps/stitcher/android
-        run: ./gradlew :app:lintDebug --no-daemon --stacktrace
+        run: ./run_host_gate.sh lint
 
   android-integration:
     name: Android API 34 product journeys
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    env:
+      GRADLE_OPTS: "-Dorg.gradle.workers.max=1 -Dorg.gradle.jvmargs=-Xmx768m"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -279,6 +407,9 @@ jobs:
       - name: Resolve locked Flutter dependencies
         working-directory: apps/stitcher
         run: flutter pub get --enforce-lockfile
+      - name: Resolve locked Cargokit dependencies
+        working-directory: apps/stitcher/rust_builder/cargokit/build_tool
+        run: dart pub get --enforce-lockfile
 
       - name: Boot the pinned emulator
         run: |
@@ -327,6 +458,14 @@ jobs:
           -d emulator-5554 --no-enable-impeller --no-pub
           --dart-define=STITCHER_ANDROID_FULL_JOURNEY=true
 
+      - name: Run real Android system-decoder recording evidence
+        working-directory: apps/stitcher
+        run: >-
+          flutter drive
+          --driver=test_driver/android_video_recording_driver.dart
+          --target=integration_test/android_video_recording_test.dart
+          -d emulator-5554 --no-enable-impeller --no-pub
+
       - name: Capture Android failure diagnostics
         if: failure()
         run: |
@@ -368,6 +507,10 @@ jobs:
         with:
           toolchain: ${{ env.RUST_VERSION }}
 
+      - name: Install FFmpeg fixture tools
+        shell: pwsh
+        run: choco install ffmpeg --yes --no-progress
+
       - name: Cache Cargo
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.4.0
         with:
@@ -383,6 +526,9 @@ jobs:
       - name: Resolve locked Flutter dependencies
         working-directory: apps/stitcher
         run: flutter pub get --enforce-lockfile
+      - name: Resolve locked Cargokit dependencies
+        working-directory: apps/stitcher/rust_builder/cargokit/build_tool
+        run: dart pub get --enforce-lockfile
 
       - name: Run Flutter tests on Windows
         working-directory: apps/stitcher
@@ -407,6 +553,10 @@ jobs:
       - name: Run focused real-engine export-format journeys on Windows
         working-directory: apps/stitcher
         run: flutter test integration_test/export_formats_journey_test.dart -d windows
+
+      - name: Run real SDR/PQ/HLG recording journey on Windows
+        working-directory: apps/stitcher
+        run: flutter test integration_test/video_recording_journey_test.dart -d windows
 
       - name: Build the release CLI for the packaging smoke
         working-directory: apps/stitcher
@@ -473,7 +623,8 @@ jobs:
             -GitSha $env:GITHUB_SHA `
             -FlutterVersion $env:FLUTTER_VERSION `
             -CertificatePath $env:WINDOWS_SIGNING_PFX_PATH `
-            -CertificatePassword $env:WINDOWS_SIGNING_PFX_PASSWORD
+            -CertificatePassword $env:WINDOWS_SIGNING_PFX_PASSWORD `
+            -TimestampUrl "https://timestamp.digicert.com"
           packaging/windows/build_msix.ps1 `
             -BundleDir apps/stitcher/build/windows/x64/runner/Debug `
             -CliPath target/debug/stitch-cli.exe `
@@ -485,7 +636,8 @@ jobs:
             -FlutterVersion $env:FLUTTER_VERSION `
             -IdentityName $env:WINDOWS_PACKAGE_IDENTITY_NAME `
             -CertificatePath $env:WINDOWS_SIGNING_PFX_PATH `
-            -CertificatePassword $env:WINDOWS_SIGNING_PFX_PASSWORD
+            -CertificatePassword $env:WINDOWS_SIGNING_PFX_PASSWORD `
+            -TimestampUrl "https://timestamp.digicert.com"
 
       - name: Verify packaging smoke artifacts
         shell: pwsh

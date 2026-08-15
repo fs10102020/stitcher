@@ -1,0 +1,93 @@
+{
+  "schemaVersion": 1,
+  "product": {
+    "name": "Cross-Platform Stitch",
+    "repository": "https://github.com/fs10102020/stitcher",
+    "issueTracker": "https://github.com/fs10102020/stitcher/issues",
+    "license": "MIT",
+    "androidApplicationId": "com.stitcher.stitcher",
+    "flatpakApplicationId": "com.crossplatformstitch.Stitcher",
+    "windowsPackageIdentity": "CrossPlatformStitch.Stitcher"
+  },
+  "release": {
+    "version": "0.1.0",
+    "androidVersionCode": 1,
+    "reviewedLocales": ["en-US"],
+    "sourceDateEpoch": null
+  },
+  "privacy": {
+    "policyUrl": "https://github.com/fs10102020/stitcher/blob/main/PRIVACY.md",
+    "policyPath": "PRIVACY.md",
+    "networkStatement": "Selected content is processed locally; the app has no account, ads, analytics, telemetry, or cloud image processing."
+  },
+  "listing": {
+    "defaultLocale": "en-US",
+    "titlePath": "apps/stitcher/android/fastlane/metadata/android/en-US/title.txt",
+    "shortDescriptionPath": "apps/stitcher/android/fastlane/metadata/android/en-US/short_description.txt",
+    "fullDescriptionPath": "apps/stitcher/android/fastlane/metadata/android/en-US/full_description.txt",
+    "changelogPath": "apps/stitcher/android/fastlane/metadata/android/en-US/changelogs/1.txt",
+    "screenshots": [
+      {
+        "path": "apps/stitcher/test/goldens/home_shell_phone.png",
+        "kind": "phone",
+        "reviewStatus": "engineering-capture-requires-store-owner-review"
+      },
+      {
+        "path": "apps/stitcher/test/goldens/annotation_editor_fixture_expanded.png",
+        "kind": "phone",
+        "reviewStatus": "engineering-capture-requires-store-owner-review"
+      },
+      {
+        "path": "apps/stitcher/test/goldens/home_shell_tablet.png",
+        "kind": "tablet",
+        "reviewStatus": "engineering-capture-requires-store-owner-review"
+      }
+    ],
+    "featureGraphic": {
+      "sourcePath": "packaging/store/feature-graphic.svg",
+      "path": "packaging/store/feature-graphic.png",
+      "width": 1024,
+      "height": 500,
+      "reviewStatus": "engineering-artwork-requires-store-owner-review"
+    },
+    "contentRating": {
+      "system": "IARC",
+      "recommendedRating": "Everyone",
+      "questionnaireStatus": "manual-store-questionnaire-required"
+    }
+  },
+  "channels": {
+    "githubRelease": {
+      "status": "prepared-not-published",
+      "evidencePattern": "https://github.com/fs10102020/stitcher/releases/download/v{version}/stitcher-{version}-sbom.cdx.json"
+    },
+    "googlePlay": {
+      "status": "prepared-not-submitted",
+      "packageId": "com.stitcher.stitcher",
+      "privacyPolicyUrl": "https://github.com/fs10102020/stitcher/blob/main/PRIVACY.md",
+      "manualReview": "two-person"
+    },
+    "fdroid": {
+      "status": "recipe-prepared-builder-unavailable",
+      "metadataPath": "packaging/fdroid/com.stitcher.stitcher.yml",
+      "manualReview": "two-person"
+    },
+    "microsoftStore": {
+      "status": "package-prepared-not-submitted",
+      "identity": "CrossPlatformStitch.Stitcher",
+      "manualReview": "two-person"
+    },
+    "flathub": {
+      "status": "manifest-prepared-not-submitted",
+      "applicationId": "com.crossplatformstitch.Stitcher",
+      "ownershipEvidencePath": "packaging/store/FLATHUB_OWNERSHIP.md",
+      "manualReview": "two-person"
+    },
+    "aur": {
+      "status": "recipe-prepared-not-submitted",
+      "packageName": "stitcher-bin",
+      "srcinfoContractPath": "packaging/verify_srcinfo.py",
+      "manualReview": "two-person"
+    }
+  }
+}

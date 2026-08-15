@@ -1,0 +1,442 @@
+{
+  "schemaVersion": 1,
+  "generator": {
+    "command": "python3 packaging/generate_video_fixtures.py",
+    "ffmpeg": "ffmpeg version n9.0.1 Copyright (c) 2000-2026 the FFmpeg developers",
+    "ffprobe": "ffprobe version n9.0.1 Copyright (c) 2007-2026 the FFmpeg developers",
+    "frameSize": [
+      128,
+      96
+    ],
+    "sourceFrameRate": 10,
+    "sourceFrameCount": 40,
+    "sourceOffsets": [
+      0,
+      6,
+      12,
+      18,
+      24,
+      30,
+      36,
+      40,
+      40,
+      40,
+      40,
+      40,
+      40,
+      40,
+      40,
+      40,
+      40,
+      40,
+      40,
+      40,
+      40,
+      40,
+      24,
+      20,
+      16,
+      12,
+      8,
+      4,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  "fixtures": [
+    {
+      "id": "sdr",
+      "file": "sdr-scroll.mp4",
+      "sha256": "310d9c1495b4b798a8b1c53ce376d99cad886f1b980711f7d4980e8aaabbc958",
+      "width": 128,
+      "height": 96,
+      "durationMs": 4000,
+      "frameRate": "10/1",
+      "codec": "h264",
+      "pixelFormat": "yuv420p",
+      "colorPrimaries": null,
+      "colorTransfer": null,
+      "colorSpace": "bt709",
+      "probeFile": "probes/sdr-first.png",
+      "probeSha256": "c1225359729db33b6d967833cbecfd5fe6139ffbf59bd7cf56138bab1abe62df",
+      "probeBitDepth": 8,
+      "probeCicp": null,
+      "sampledTimestampsMs": [
+        0,
+        250,
+        500,
+        750,
+        1000,
+        1250,
+        1500,
+        1750,
+        2000,
+        2250,
+        2500,
+        2750,
+        3000,
+        3250,
+        3500,
+        3750,
+        3999
+      ],
+      "sourceOffsets": [
+        0,
+        6,
+        12,
+        18,
+        24,
+        30,
+        36,
+        40,
+        40,
+        40,
+        40,
+        40,
+        40,
+        40,
+        40,
+        40,
+        40,
+        40,
+        40,
+        40,
+        40,
+        40,
+        24,
+        20,
+        16,
+        12,
+        8,
+        4,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "expectedDirectionChange": {
+        "fromOffset": 40,
+        "toOffset": 24
+      },
+      "expectedSelectedFrameIndices": [
+        0,
+        1,
+        2,
+        3,
+        9,
+        10,
+        11
+      ],
+      "expectedSegments": [
+        {
+          "direction": "forward",
+          "frameIndices": [
+            0,
+            1,
+            2,
+            3
+          ]
+        },
+        {
+          "direction": "reverse",
+          "frameIndices": [
+            3,
+            9,
+            10,
+            11
+          ]
+        }
+      ],
+      "expectedBoundaryKinds": [
+        "pause",
+        "directionChange",
+        "pause"
+      ],
+      "toneMappedProbe": {
+        "sourceCodeDescription": "first-frame pixel (64,48), generated from a deterministic scene-light sample",
+        "requiresCicp": false,
+        "expectedSrgbPixel": null
+      }
+    },
+    {
+      "id": "pq",
+      "file": "pq-scroll.mp4",
+      "sha256": "81327cef8255d11fd34929e69f6e4930cc7c8d3f91379464656aeae6ae09cecd",
+      "width": 128,
+      "height": 96,
+      "durationMs": 4000,
+      "frameRate": "10/1",
+      "codec": "hevc",
+      "pixelFormat": "yuv420p10le",
+      "colorPrimaries": "bt2020",
+      "colorTransfer": "smpte2084",
+      "colorSpace": "bt2020nc",
+      "probeFile": "probes/pq-first.png",
+      "probeSha256": "d3ef275ab5e5f04d916f08211a1d086b6719801ffbf9e02fcbc4a271d30ce897",
+      "probeBitDepth": 16,
+      "probeCicp": [
+        9,
+        16,
+        0,
+        1
+      ],
+      "sampledTimestampsMs": [
+        0,
+        250,
+        500,
+        750,
+        1000,
+        1250,
+        1500,
+        1750,
+        2000,
+        2250,
+        2500,
+        2750,
+        3000,
+        3250,
+        3500,
+        3750,
+        3999
+      ],
+      "sourceOffsets": [
+        0,
+        6,
+        12,
+        18,
+        24,
+        30,
+        36,
+        40,
+        40,
+        40,
+        40,
+        40,
+        40,
+        40,
+        40,
+        40,
+        40,
+        40,
+        40,
+        40,
+        40,
+        40,
+        24,
+        20,
+        16,
+        12,
+        8,
+        4,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "expectedDirectionChange": {
+        "fromOffset": 40,
+        "toOffset": 24
+      },
+      "expectedSelectedFrameIndices": [
+        0,
+        1,
+        2,
+        3,
+        9,
+        10,
+        11
+      ],
+      "expectedSegments": [
+        {
+          "direction": "forward",
+          "frameIndices": [
+            0,
+            1,
+            2,
+            3
+          ]
+        },
+        {
+          "direction": "reverse",
+          "frameIndices": [
+            3,
+            9,
+            10,
+            11
+          ]
+        }
+      ],
+      "expectedBoundaryKinds": [
+        "pause",
+        "directionChange",
+        "pause"
+      ],
+      "toneMappedProbe": {
+        "sourceCodeDescription": "first-frame pixel (64,48), generated from a deterministic scene-light sample",
+        "requiresCicp": true,
+        "expectedSrgbPixel": [
+          99,
+          185,
+          187
+        ]
+      }
+    },
+    {
+      "id": "hlg",
+      "file": "hlg-scroll.mp4",
+      "sha256": "d96af2c09c35d2687d25ab06322ed2abac85833df8776f16685befa19bdfb728",
+      "width": 128,
+      "height": 96,
+      "durationMs": 4000,
+      "frameRate": "10/1",
+      "codec": "hevc",
+      "pixelFormat": "yuv420p10le",
+      "colorPrimaries": "bt2020",
+      "colorTransfer": "arib-std-b67",
+      "colorSpace": "bt2020nc",
+      "probeFile": "probes/hlg-first.png",
+      "probeSha256": "0007fe80193a574d8e05b202701750da74c413dfe322767d0ba075c7fa6e0caa",
+      "probeBitDepth": 16,
+      "probeCicp": [
+        9,
+        18,
+        0,
+        1
+      ],
+      "sampledTimestampsMs": [
+        0,
+        250,
+        500,
+        750,
+        1000,
+        1250,
+        1500,
+        1750,
+        2000,
+        2250,
+        2500,
+        2750,
+        3000,
+        3250,
+        3500,
+        3750,
+        3999
+      ],
+      "sourceOffsets": [
+        0,
+        6,
+        12,
+        18,
+        24,
+        30,
+        36,
+        40,
+        40,
+        40,
+        40,
+        40,
+        40,
+        40,
+        40,
+        40,
+        40,
+        40,
+        40,
+        40,
+        40,
+        40,
+        24,
+        20,
+        16,
+        12,
+        8,
+        4,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "expectedDirectionChange": {
+        "fromOffset": 40,
+        "toOffset": 24
+      },
+      "expectedSelectedFrameIndices": [
+        0,
+        1,
+        2,
+        3,
+        9,
+        10,
+        11
+      ],
+      "expectedSegments": [
+        {
+          "direction": "forward",
+          "frameIndices": [
+            0,
+            1,
+            2,
+            3
+          ]
+        },
+        {
+          "direction": "reverse",
+          "frameIndices": [
+            3,
+            9,
+            10,
+            11
+          ]
+        }
+      ],
+      "expectedBoundaryKinds": [
+        "pause",
+        "directionChange",
+        "pause"
+      ],
+      "toneMappedProbe": {
+        "sourceCodeDescription": "first-frame pixel (64,48), generated from a deterministic scene-light sample",
+        "requiresCicp": true,
+        "expectedSrgbPixel": [
+          99,
+          184,
+          185
+        ]
+      }
+    }
+  ]
+}

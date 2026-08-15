@@ -202,8 +202,9 @@ impl SourceCache {
 
     fn reserve_temporary(&mut self, bytes: usize) -> Result<ByteBudgetReservation, RenderError> {
         self.evict_sources_until(bytes);
-        reserve_shared_budget(&self.budget, bytes)
-            .ok_or_else(|| RenderError::invalid(format!("temporary render storage requires {bytes} bytes")))
+        reserve_shared_budget(&self.budget, bytes).ok_or_else(|| {
+            RenderError::invalid(format!("temporary render storage requires {bytes} bytes"))
+        })
     }
 }
 
@@ -269,7 +270,9 @@ fn compute_layout(
     composition_mode: CompositionMode,
 ) -> Result<CanvasLayout, RenderError> {
     if sources.is_empty() {
-        return Err(RenderError::invalid("cannot render a project without sources"));
+        return Err(RenderError::invalid(
+            "cannot render a project without sources",
+        ));
     }
 
     let mut raw_positions = Vec::<(i64, i64)>::with_capacity(sources.len());
@@ -362,10 +365,12 @@ fn compute_layout(
         )?);
     }
 
-    let width = u32::try_from(max_x - min_x)
-        .map_err(|_| RenderError::Overflow("computed canvas width exceeds the supported range".into()))?;
-    let height = u32::try_from(max_y - min_y)
-        .map_err(|_| RenderError::Overflow("computed canvas height exceeds the supported range".into()))?;
+    let width = u32::try_from(max_x - min_x).map_err(|_| {
+        RenderError::Overflow("computed canvas width exceeds the supported range".into())
+    })?;
+    let height = u32::try_from(max_y - min_y).map_err(|_| {
+        RenderError::Overflow("computed canvas height exceeds the supported range".into())
+    })?;
     if width == 0 || height == 0 {
         return Err(RenderError::invalid("computed canvas has zero dimensions"));
     }
@@ -427,7 +432,9 @@ pub(crate) fn document_view(
     let width = options.canvas_width.unwrap_or(default_width);
     let height = options.canvas_height.unwrap_or(default_height);
     if width == 0 || height == 0 {
-        return Err(RenderError::invalid("output canvas must have non-zero dimensions"));
+        return Err(RenderError::invalid(
+            "output canvas must have non-zero dimensions",
+        ));
     }
     Ok(ViewRect {
         x: i64::from(x),
@@ -688,14 +695,12 @@ fn render_region(
     let mut stripe = RgbaImage::from_pixel(view.width, view.height, Rgba(options.background_color));
 
     for placement in &layout.placements {
-        let (source, path) = sources
-            .get(placement.source_index)
-            .ok_or_else(|| {
-                RenderError::invalid(format!(
-                    "missing source path for index {}",
-                    placement.source_index
-                ))
-            })?;
+        let (source, path) = sources.get(placement.source_index).ok_or_else(|| {
+            RenderError::invalid(format!(
+                "missing source path for index {}",
+                placement.source_index
+            ))
+        })?;
         if !rectangles_intersect(placement.x, placement.y, source.width, source.height, view) {
             continue;
         }
@@ -826,8 +831,8 @@ fn composite_streaming_png(
     options: &CompositeOptions,
     floating_policy: &FloatingMaskPolicy,
 ) -> Result<(), RenderError> {
-    let file =
-        File::open(path).map_err(|error| RenderError::io(path, format!("open PNG source: {error}")))?;
+    let file = File::open(path)
+        .map_err(|error| RenderError::io(path, format!("open PNG source: {error}")))?;
     let mut decoder = png::Decoder::new(BufReader::new(file));
     let color_source = stitch_formats::color_source_for_path(path)
         .map_err(|error| RenderError::invalid(format!("read color metadata: {error}")))?
@@ -997,11 +1002,9 @@ fn png_row_pixel16(
             let value = sample(offset)?;
             Ok([value, value, value, sample(offset + 2)?])
         }
-        png::ColorType::Indexed => {
-            Err(RenderError::invalid(
-                "palette PNG was not expanded to RGBA; refusing to misread pixels",
-            ))
-        }
+        png::ColorType::Indexed => Err(RenderError::invalid(
+            "palette PNG was not expanded to RGBA; refusing to misread pixels",
+        )),
     }
 }
 
@@ -1123,24 +1126,33 @@ pub(crate) fn png_row_pixel(
         png::ColorType::Rgba => {
             let offset = x.saturating_mul(4);
             Rgba([
-                *row.get(offset).ok_or(RenderError::invalid("truncated RGBA PNG row"))?,
-                *row.get(offset + 1).ok_or(RenderError::invalid("truncated RGBA PNG row"))?,
-                *row.get(offset + 2).ok_or(RenderError::invalid("truncated RGBA PNG row"))?,
-                *row.get(offset + 3).ok_or(RenderError::invalid("truncated RGBA PNG row"))?,
+                *row.get(offset)
+                    .ok_or(RenderError::invalid("truncated RGBA PNG row"))?,
+                *row.get(offset + 1)
+                    .ok_or(RenderError::invalid("truncated RGBA PNG row"))?,
+                *row.get(offset + 2)
+                    .ok_or(RenderError::invalid("truncated RGBA PNG row"))?,
+                *row.get(offset + 3)
+                    .ok_or(RenderError::invalid("truncated RGBA PNG row"))?,
             ])
         }
         png::ColorType::Rgb => {
             let offset = x.saturating_mul(3);
             Rgba([
-                *row.get(offset).ok_or(RenderError::invalid("truncated RGB PNG row"))?,
-                *row.get(offset + 1).ok_or(RenderError::invalid("truncated RGB PNG row"))?,
-                *row.get(offset + 2).ok_or(RenderError::invalid("truncated RGB PNG row"))?,
+                *row.get(offset)
+                    .ok_or(RenderError::invalid("truncated RGB PNG row"))?,
+                *row.get(offset + 1)
+                    .ok_or(RenderError::invalid("truncated RGB PNG row"))?,
+                *row.get(offset + 2)
+                    .ok_or(RenderError::invalid("truncated RGB PNG row"))?,
                 255,
             ])
         }
         png::ColorType::GrayscaleAlpha => {
             let offset = x.saturating_mul(2);
-            let value = *row.get(offset).ok_or(RenderError::invalid("truncated grayscale-alpha PNG row"))?;
+            let value = *row
+                .get(offset)
+                .ok_or(RenderError::invalid("truncated grayscale-alpha PNG row"))?;
             Rgba([
                 value,
                 value,
@@ -1150,7 +1162,9 @@ pub(crate) fn png_row_pixel(
             ])
         }
         png::ColorType::Grayscale => {
-            let value = *row.get(x).ok_or(RenderError::invalid("truncated grayscale PNG row"))?;
+            let value = *row
+                .get(x)
+                .ok_or(RenderError::invalid("truncated grayscale PNG row"))?;
             Rgba([value, value, value, 255])
         }
         png::ColorType::Indexed => {
@@ -1329,7 +1343,9 @@ where
         .checked_mul(1024 * 1024)
         .ok_or_else(|| RenderError::Overflow("memory budget overflows this platform".into()))?;
     if budget == 0 {
-        return Err(RenderError::MemoryBudgetExceeded("memory budget must be greater than zero".into()));
+        return Err(RenderError::MemoryBudgetExceeded(
+            "memory budget must be greater than zero".into(),
+        ));
     }
     let sources = project_sources(project_dir, doc);
     if !progress(0, view.height) {
@@ -1338,7 +1354,9 @@ where
 
     if let Some(maximum) = doc.export_settings.max_dimension {
         if maximum == 0 {
-            return Err(RenderError::invalid("maximum export dimension must be greater than zero"));
+            return Err(RenderError::invalid(
+                "maximum export dimension must be greater than zero",
+            ));
         }
         if view.width.max(view.height) > maximum {
             return render_scaled_export(
@@ -1508,7 +1526,9 @@ fn write_png_rows(
             width: document_view.width,
             height: height
                 .checked_add(annotation_padding.saturating_mul(2))
-                .ok_or_else(|| RenderError::invalid("annotation stripe height overflows this platform"))?,
+                .ok_or_else(|| {
+                    RenderError::invalid("annotation stripe height overflows this platform")
+                })?,
         };
         let (reconstruction, _reconstruction_budget) =
             reconstruction_for_render(sources, doc, layout, options, stripe_view, cache)?;
@@ -1534,17 +1554,23 @@ fn write_png_rows(
         let start = usize::try_from(annotation_padding)
             .ok()
             .and_then(|padding| padding.checked_mul(row_bytes))
-            .ok_or_else(|| RenderError::invalid("annotation stripe row offset overflows this platform"))?;
+            .ok_or_else(|| {
+                RenderError::invalid("annotation stripe row offset overflows this platform")
+            })?;
         let end = start
             .checked_add(
                 usize::try_from(height)
                     .ok()
                     .and_then(|height| height.checked_mul(row_bytes))
                     .ok_or_else(|| {
-                        RenderError::Overflow("annotation stripe byte count overflows this platform".into())
+                        RenderError::Overflow(
+                            "annotation stripe byte count overflows this platform".into(),
+                        )
                     })?,
             )
-            .ok_or_else(|| RenderError::invalid("annotation stripe byte range overflows this platform"))?;
+            .ok_or_else(|| {
+                RenderError::invalid("annotation stripe byte range overflows this platform")
+            })?;
         stream
             .write_all(&stripe.as_raw()[start..end])
             .map_err(|error| RenderError::invalid(format!("write PNG rows: {error}")))?;
@@ -1576,7 +1602,9 @@ fn render_streaming_slices(
 ) -> Result<(), RenderError> {
     let slice_height = doc.export_settings.slice_height.unwrap_or(4096);
     if slice_height == 0 {
-        return Err(RenderError::invalid("slice height must be greater than zero"));
+        return Err(RenderError::invalid(
+            "slice height must be greater than zero",
+        ));
     }
     let plan = stripe_plan(
         view.width,
@@ -1685,7 +1713,9 @@ fn render_scaled_export(
             .write(true)
             .create_new(true)
             .open(&spool_path)
-            .map_err(|error| RenderError::invalid(format!("create scaled export spool: {error}")))?;
+            .map_err(|error| {
+                RenderError::invalid(format!("create scaled export spool: {error}"))
+            })?;
         let mut spool = BufWriter::new(spool_file);
         let mut y = 0u32;
         let floating_policy = FloatingMaskPolicy::for_document(doc);
@@ -1774,9 +1804,9 @@ fn render_scaled_export(
                     scaled_border,
                     options.border_color,
                 );
-                spool
-                    .write_all(&crop)
-                    .map_err(|error| RenderError::invalid(format!("write scaled export spool: {error}")))?;
+                spool.write_all(&crop).map_err(|error| {
+                    RenderError::invalid(format!("write scaled export spool: {error}"))
+                })?;
             }
             y += height;
             if !progress(y, view.height) {
@@ -1833,7 +1863,9 @@ fn render_scaled_export(
                     .slice_height
                     .unwrap_or(stitch_formats::pdf::MAX_PDF_PAGE_POINTS as u32);
                 if requested_height == 0 {
-                    return Err(RenderError::invalid("PDF page slice height must be greater than zero"));
+                    return Err(RenderError::invalid(
+                        "PDF page slice height must be greater than zero",
+                    ));
                 }
                 let page_height = requested_height
                     .min(stitch_formats::pdf::MAX_PDF_PAGE_POINTS as u32)
@@ -1841,9 +1873,12 @@ fn render_scaled_export(
                 let page_count = usize::try_from(
                     output_height.saturating_add(page_height.saturating_sub(1)) / page_height,
                 )
-                .map_err(|_| RenderError::Overflow("PDF page count overflows this platform".into()))?;
-                let row_bytes = u64::try_from(rgba_bytes(output_width, 1)?)
-                    .map_err(|_| RenderError::Overflow("PDF row size overflows this platform".into()))?;
+                .map_err(|_| {
+                    RenderError::Overflow("PDF page count overflows this platform".into())
+                })?;
+                let row_bytes = u64::try_from(rgba_bytes(output_width, 1)?).map_err(|_| {
+                    RenderError::Overflow("PDF row size overflows this platform".into())
+                })?;
                 let pending = PendingPath::file(output_path)?;
                 stitch_formats::pdf::multipage_pdf_stream(
                     page_count,
@@ -1952,7 +1987,9 @@ fn render_streaming_jpeg(
                 height: height
                     .checked_add(annotation_padding.saturating_mul(2))
                     .ok_or_else(|| {
-                        RenderError::Overflow("annotation stripe height overflows this platform".into())
+                        RenderError::Overflow(
+                            "annotation stripe height overflows this platform".into(),
+                        )
                     })?,
             };
             let (reconstruction, _reconstruction_budget) =
@@ -1988,7 +2025,9 @@ fn render_streaming_jpeg(
                                 ((u16::from(*channel) * alpha + 255 * (255 - alpha) + 127) / 255)
                                     as u8,
                             ])
-                            .map_err(|error| RenderError::invalid(format!("write JPEG spool: {error}")))?;
+                            .map_err(|error| {
+                                RenderError::invalid(format!("write JPEG spool: {error}"))
+                            })?;
                     }
                 }
             }
@@ -2009,7 +2048,9 @@ fn render_streaming_jpeg(
                 .and_then(|row| row.checked_mul(u64::from(view.height)))
                 .ok_or_else(|| RenderError::invalid("JPEG dimensions overflow this platform"))?
         {
-            return Err(RenderError::invalid("JPEG spool row count did not match output dimensions"));
+            return Err(RenderError::invalid(
+                "JPEG spool row count did not match output dimensions",
+            ));
         }
         Ok(())
     })();
@@ -2043,8 +2084,8 @@ fn encode_jpeg_spool(
     quality: u8,
     output_path: &Path,
 ) -> Result<(), RenderError> {
-    let file =
-        File::create(output_path).map_err(|error| RenderError::invalid(format!("create temporary JPEG: {error}")))?;
+    let file = File::create(output_path)
+        .map_err(|error| RenderError::invalid(format!("create temporary JPEG: {error}")))?;
     let mut writer = BufWriter::new(file);
     let image = SpoolRgbImage::open(spool_path, width, height)?;
     let encode_result = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut writer, quality)
@@ -2079,7 +2120,9 @@ fn render_multipage_pdf(
         .slice_height
         .unwrap_or(stitch_formats::pdf::MAX_PDF_PAGE_POINTS as u32);
     if requested_height == 0 {
-        return Err(RenderError::invalid("PDF page slice height must be greater than zero"));
+        return Err(RenderError::invalid(
+            "PDF page slice height must be greater than zero",
+        ));
     }
     let page_height = requested_height.min(stitch_formats::pdf::MAX_PDF_PAGE_POINTS as u32);
     // PDF pages are spooled to disk and encoded while one render stripe is
@@ -2130,7 +2173,9 @@ fn render_multipage_pdf(
                 height: height
                     .checked_add(annotation_padding.saturating_mul(2))
                     .ok_or_else(|| {
-                        RenderError::Overflow("annotation stripe height overflows this platform".into())
+                        RenderError::Overflow(
+                            "annotation stripe height overflows this platform".into(),
+                        )
                     })?,
             };
             let (reconstruction, _reconstruction_budget) =
@@ -2158,7 +2203,9 @@ fn render_multipage_pdf(
                 .ok()
                 .and_then(|padding| padding.checked_mul(row_bytes))
                 .ok_or_else(|| {
-                    RenderError::Overflow("annotation stripe row offset overflows this platform".into())
+                    RenderError::Overflow(
+                        "annotation stripe row offset overflows this platform".into(),
+                    )
                 })?;
             let end = start
                 .checked_add(
@@ -2166,11 +2213,15 @@ fn render_multipage_pdf(
                         .ok()
                         .and_then(|height| height.checked_mul(row_bytes))
                         .ok_or_else(|| {
-                            RenderError::Overflow("annotation stripe byte count overflows this platform".into())
+                            RenderError::Overflow(
+                                "annotation stripe byte count overflows this platform".into(),
+                            )
                         })?,
                 )
                 .ok_or_else(|| {
-                    RenderError::Overflow("annotation stripe byte range overflows this platform".into())
+                    RenderError::Overflow(
+                        "annotation stripe byte range overflows this platform".into(),
+                    )
                 })?;
             page_writer
                 .write_all(&stripe.as_raw()[start..end])
@@ -2236,33 +2287,41 @@ fn stripe_plan(
     let codec_overhead = codec_row_bytes
         .checked_mul(6)
         .and_then(|value| value.checked_add(CODEC_FIXED_OVERHEAD))
-        .ok_or_else(|| RenderError::Overflow("codec memory estimate overflows this platform".into()))?;
+        .ok_or_else(|| {
+            RenderError::Overflow("codec memory estimate overflows this platform".into())
+        })?;
     let surface_factor = if annotations { 3usize } else { 1usize };
     let fixed = persistent_bytes
         .checked_add(codec_overhead)
-        .ok_or_else(|| RenderError::Overflow("render memory estimate overflows this platform".into()))?;
+        .ok_or_else(|| {
+            RenderError::Overflow("render memory estimate overflows this platform".into())
+        })?;
     if fixed >= budget {
         return Err(RenderError::MemoryBudgetExceeded(format!(
             "configured {budget}-byte memory budget cannot hold one encoded row"
         )));
     }
-    let bytes_per_rendered_row = row_bytes
-        .checked_mul(surface_factor)
-        .ok_or_else(|| RenderError::Overflow("stripe memory estimate overflows this platform".into()))?;
+    let bytes_per_rendered_row = row_bytes.checked_mul(surface_factor).ok_or_else(|| {
+        RenderError::Overflow("stripe memory estimate overflows this platform".into())
+    })?;
     let mut stripe_height = ((budget - fixed) / bytes_per_rendered_row)
         .min(height as usize)
         .min(DEFAULT_TILE_HEIGHT as usize) as u32;
     while stripe_height > 0 {
         let padded_height = stripe_height
             .checked_add(padding.saturating_mul(2))
-            .ok_or_else(|| RenderError::invalid("annotation stripe padding overflows this platform"))?;
+            .ok_or_else(|| {
+                RenderError::invalid("annotation stripe padding overflows this platform")
+            })?;
         let stripe_bytes = rgba_bytes(width, padded_height)?
             .checked_mul(surface_factor)
-            .ok_or_else(|| RenderError::Overflow("stripe memory estimate overflows this platform".into()))?;
+            .ok_or_else(|| {
+                RenderError::Overflow("stripe memory estimate overflows this platform".into())
+            })?;
         if fixed.saturating_add(stripe_bytes) < budget {
-            let reserved = fixed
-                .checked_add(stripe_bytes)
-                .ok_or_else(|| RenderError::Overflow("render memory estimate overflows this platform".into()))?;
+            let reserved = fixed.checked_add(stripe_bytes).ok_or_else(|| {
+                RenderError::Overflow("render memory estimate overflows this platform".into())
+            })?;
             return Ok(StripePlan {
                 height: stripe_height,
                 cache_bytes: budget.saturating_sub(reserved),
@@ -2304,27 +2363,40 @@ fn scaled_stripe_plan(
     let codec_overhead = rgba_bytes(source_width.max(codec_width), 1)?
         .checked_mul(6)
         .and_then(|value| value.checked_add(CODEC_FIXED_OVERHEAD))
-        .ok_or_else(|| RenderError::Overflow("scaled render memory estimate overflows this platform".into()))?;
+        .ok_or_else(|| {
+            RenderError::Overflow("scaled render memory estimate overflows this platform".into())
+        })?;
     let mut height = baseline.height;
     while height > 0 {
         let target_height = ((f64::from(height) * scale).ceil() as u32).max(1);
         let padded_height = height
-            .checked_add(
-                pad.checked_mul(2)
-                    .ok_or_else(|| RenderError::invalid("scaled stripe padding overflows this platform"))?,
-            )
+            .checked_add(pad.checked_mul(2).ok_or_else(|| {
+                RenderError::invalid("scaled stripe padding overflows this platform")
+            })?)
             .ok_or_else(|| RenderError::invalid("scaled stripe padding overflows this platform"))?;
         let source_bytes = source_row
             .checked_mul(padded_height as usize)
             .and_then(|value| value.checked_mul(surface_factor))
-            .ok_or_else(|| RenderError::Overflow("scaled stripe memory estimate overflows this platform".into()))?;
+            .ok_or_else(|| {
+                RenderError::Overflow(
+                    "scaled stripe memory estimate overflows this platform".into(),
+                )
+            })?;
         let target_bytes = output_row
             .checked_mul(target_height as usize)
-            .ok_or_else(|| RenderError::Overflow("scaled stripe memory estimate overflows this platform".into()))?;
+            .ok_or_else(|| {
+                RenderError::Overflow(
+                    "scaled stripe memory estimate overflows this platform".into(),
+                )
+            })?;
         let reserved = codec_overhead
             .checked_add(source_bytes)
             .and_then(|value| value.checked_add(target_bytes))
-            .ok_or_else(|| RenderError::Overflow("scaled stripe memory estimate overflows this platform".into()))?;
+            .ok_or_else(|| {
+                RenderError::Overflow(
+                    "scaled stripe memory estimate overflows this platform".into(),
+                )
+            })?;
         if reserved < budget {
             return Ok(StripePlan {
                 height,
@@ -2359,7 +2431,8 @@ fn write_png_from_rgba_spool(
         .into_stream_writer_with_size(16 * 1024)
         .map_err(|error| RenderError::invalid(format!("start scaled PNG stream: {error}")))?;
     let mut input = BufReader::new(
-        File::open(spool_path).map_err(|error| RenderError::invalid(format!("open scaled PNG spool: {error}")))?,
+        File::open(spool_path)
+            .map_err(|error| RenderError::invalid(format!("open scaled PNG spool: {error}")))?,
     );
     let row_bytes = rgba_bytes(width, 1)?;
     let mut row = vec![0u8; row_bytes];
@@ -2384,11 +2457,14 @@ fn write_slices_from_rgba_spool(
     output_path: &Path,
 ) -> Result<(), RenderError> {
     if slice_height == 0 {
-        return Err(RenderError::invalid("slice height must be greater than zero"));
+        return Err(RenderError::invalid(
+            "slice height must be greater than zero",
+        ));
     }
     let pending = PendingPath::directory(output_path)?;
     let mut input = BufReader::new(
-        File::open(spool_path).map_err(|error| RenderError::invalid(format!("open scaled slice spool: {error}")))?,
+        File::open(spool_path)
+            .map_err(|error| RenderError::invalid(format!("open scaled slice spool: {error}")))?,
     );
     let row_bytes = rgba_bytes(width, 1)?;
     let mut row = vec![0u8; row_bytes];
@@ -2415,9 +2491,9 @@ fn write_slices_from_rgba_spool(
             input
                 .read_exact(&mut row)
                 .map_err(|error| RenderError::invalid(format!("read scaled slice row: {error}")))?;
-            stream
-                .write_all(&row)
-                .map_err(|error| RenderError::invalid(format!("write scaled slice row: {error}")))?;
+            stream.write_all(&row).map_err(|error| {
+                RenderError::invalid(format!("write scaled slice row: {error}"))
+            })?;
         }
         stream
             .finish()
@@ -2435,8 +2511,10 @@ fn convert_rgba_spool_to_rgb(
     width: u32,
     height: u32,
 ) -> Result<(), RenderError> {
-    let mut input =
-        BufReader::new(File::open(rgba_path).map_err(|error| RenderError::invalid(format!("open RGBA spool: {error}")))?);
+    let mut input = BufReader::new(
+        File::open(rgba_path)
+            .map_err(|error| RenderError::invalid(format!("open RGBA spool: {error}")))?,
+    );
     let file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -2493,9 +2571,9 @@ impl SpoolRgbImage {
             width,
             height,
             row_bytes,
-            reader: RefCell::new(BufReader::new(
-                File::open(path).map_err(|error| RenderError::invalid(format!("open JPEG spool: {error}")))?,
-            )),
+            reader: RefCell::new(BufReader::new(File::open(path).map_err(|error| {
+                RenderError::invalid(format!("open JPEG spool: {error}"))
+            })?)),
             cached_band: RefCell::new(None),
             io_error: RefCell::new(None),
         })
@@ -2772,8 +2850,9 @@ impl PendingPath {
 
     fn directory(destination: &Path) -> Result<Self, RenderError> {
         let path = temporary_sibling(destination, "tmpdir")?;
-        fs::create_dir(&path)
-            .map_err(|error| RenderError::io(&path, format!("create temporary directory: {error}")))?;
+        fs::create_dir(&path).map_err(|error| {
+            RenderError::io(&path, format!("create temporary directory: {error}"))
+        })?;
         Ok(Self {
             path,
             directory: true,
@@ -2786,8 +2865,12 @@ impl PendingPath {
     }
 
     fn commit(mut self, destination: &Path) -> Result<(), RenderError> {
-        replace_path(&self.path, destination)
-            .map_err(|error| RenderError::io(&self.path, format!("atomically move to {}: {error}", destination.display())))?;
+        replace_path(&self.path, destination).map_err(|error| {
+            RenderError::io(
+                &self.path,
+                format!("atomically move to {}: {error}", destination.display()),
+            )
+        })?;
         // Mark the path committed before directory syncing. If syncing the
         // parent fails, the replacement has still won and Drop must not try to
         // remove the already-moved path or report a rollback that did not
@@ -2823,14 +2906,12 @@ fn temporary_sibling(destination: &Path, suffix: &str) -> Result<PathBuf, Render
         .unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)
         .map_err(|error| RenderError::io(parent, format!("create output directory: {error}")))?;
-    let file_name = destination
-        .file_name()
-        .ok_or_else(|| {
-            RenderError::invalid(format!(
-                "output path {} has no file name",
-                destination.display()
-            ))
-        })?;
+    let file_name = destination.file_name().ok_or_else(|| {
+        RenderError::invalid(format!(
+            "output path {} has no file name",
+            destination.display()
+        ))
+    })?;
     for _ in 0..8 {
         let mut temporary_name = OsString::from(".");
         temporary_name.push(file_name);

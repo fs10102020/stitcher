@@ -10,7 +10,7 @@ param(
     [Parameter(Mandatory = $true)] [string]$FlutterVersion,
     [Parameter(Mandatory = $true)] [string]$CertificatePath,
     [Parameter(Mandatory = $true)] [string]$CertificatePassword,
-    [string]$TimestampUrl = "http://timestamp.digicert.com",
+    [string]$TimestampUrl = "https://timestamp.digicert.com",
     [string]$InnoSetupPath = "",
     [string]$SignToolPath = ""
 )
@@ -47,7 +47,7 @@ function Resolve-WindowsSdkTool([string]$ToolName, [string]$ExplicitPath) {
 if ($Version -notmatch '^[0-9A-Za-z][0-9A-Za-z._+-]*$') { throw "Unsafe package version: $Version" }
 if ($Architecture -notmatch '^[0-9A-Za-z_-]+$') { throw "Unsafe package architecture: $Architecture" }
 if ($SourceDateEpoch -lt 0) { throw "SourceDateEpoch must be non-negative." }
-if ($TimestampUrl -notmatch '^https?://') { throw "TimestampUrl must use HTTP(S)." }
+if ($TimestampUrl -notmatch '^https://') { throw "TimestampUrl must use HTTPS." }
 
 $resolvedBundle = (Resolve-Path -LiteralPath $BundleDir).Path
 $resolvedCli = (Resolve-Path -LiteralPath $CliPath).Path
@@ -118,6 +118,10 @@ try {
         "Platform: windows-$Architecture"
         "Source-Date-Epoch: $SourceDateEpoch"
         "Flutter: $FlutterVersion"
+        "Privacy-Policy: https://github.com/fs10102020/stitcher/blob/main/PRIVACY.md"
+        "Checksum-Manifest: https://github.com/fs10102020/stitcher/releases/download/v$Version/stitcher-$Version-SHA256SUMS.txt"
+        "SBOM: https://github.com/fs10102020/stitcher/releases/download/v$Version/stitcher-$Version-sbom.cdx.json"
+        "Provenance: https://github.com/fs10102020/stitcher/releases/download/v$Version/stitcher-$Version-provenance.json"
         "Installer: Inno Setup (Authenticode signed)"
         ""
     ) -join "`n"

@@ -21,11 +21,27 @@ fn main() {
         .expect("usage: write_adobe_rgb_profile <output.icc>");
 
     // Adobe RGB (1998): D65 white point, Adobe primaries, gamma 2.2.
-    let white_point = CIExyY { x: 0.3127, y: 0.3290, yy: 1.0 };
+    let white_point = CIExyY {
+        x: 0.3127,
+        y: 0.3290,
+        yy: 1.0,
+    };
     let primaries = CIExyYTriple {
-        red: CIExyY { x: 0.6400, y: 0.3300, yy: 1.0 },
-        green: CIExyY { x: 0.2100, y: 0.7100, yy: 1.0 },
-        blue: CIExyY { x: 0.1500, y: 0.0600, yy: 1.0 },
+        red: CIExyY {
+            x: 0.6400,
+            y: 0.3300,
+            yy: 1.0,
+        },
+        green: CIExyY {
+            x: 0.2100,
+            y: 0.7100,
+            yy: 1.0,
+        },
+        blue: CIExyY {
+            x: 0.1500,
+            y: 0.0600,
+            yy: 1.0,
+        },
     };
     let transfer = build_gamma(2.2);
     let profile = build_rgb_profile(white_point, primaries, &transfer, "Adobe RGB (1998)");

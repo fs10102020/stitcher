@@ -293,6 +293,134 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsVersion => 'Version 0.1.0 foundation build';
 
   @override
+  String get tools => 'Tools';
+
+  @override
+  String get advancedToolsTitle => 'Capture and tools';
+
+  @override
+  String get advancedToolsDescription =>
+      'Use bounded platform services without sending full-resolution pixels through Flutter.';
+
+  @override
+  String get advancedToolsCaptureTitle => 'Live screen capture';
+
+  @override
+  String get advancedToolsCaptureMessage =>
+      'Capture a bounded recording through the platform permission flow.';
+
+  @override
+  String get advancedToolsStartCapture => 'Start capture';
+
+  @override
+  String get advancedToolsStopCapture => 'Stop and keep recording';
+
+  @override
+  String advancedToolsCaptureSaved(Object name) {
+    return 'Recording saved: $name';
+  }
+
+  @override
+  String get advancedToolsWebTitle => 'Web-page capture';
+
+  @override
+  String get advancedToolsWebMessage =>
+      'Capture an HTTPS page in a bounded browser viewport.';
+
+  @override
+  String get advancedToolsWebUrlLabel => 'HTTPS URL';
+
+  @override
+  String get advancedToolsCapturePage => 'Capture page';
+
+  @override
+  String get advancedToolsOcrTitle => 'OCR';
+
+  @override
+  String get advancedToolsOcrMessage =>
+      'Read text and word boxes from a selected image.';
+
+  @override
+  String get advancedToolsRunOcr => 'Choose an image and read text';
+
+  @override
+  String get advancedToolsOcrResult => 'Recognized text';
+
+  @override
+  String get advancedToolsCopyText => 'Copy text';
+
+  @override
+  String get advancedToolsCopied => 'OCR text copied';
+
+  @override
+  String get advancedToolsMockupsTitle => 'Device mockups';
+
+  @override
+  String get advancedToolsMockupsMessage =>
+      'Place bounded content inside checked-in device frames.';
+
+  @override
+  String advancedToolsMockupBounds(Object height, Object width) {
+    return 'Screen area: $width × $height';
+  }
+
+  @override
+  String get advancedToolsCloudTitle => 'Cloud synchronization';
+
+  @override
+  String get advancedToolsPush => 'Push';
+
+  @override
+  String get advancedToolsPull => 'Pull';
+
+  @override
+  String get advancedToolsPluginsTitle => 'Plugin catalog';
+
+  @override
+  String advancedToolsPluginsAvailable(int count) {
+    return '$count available';
+  }
+
+  @override
+  String get advancedToolsDiscover => 'Discover';
+
+  @override
+  String advancedToolsInstall(String name) {
+    return 'Install $name';
+  }
+
+  @override
+  String get advancedToolsPluginPermissionsTitle => 'Review plugin permissions';
+
+  @override
+  String advancedToolsPluginPermissionsMessage(String permissions) {
+    return 'This plugin declares these permissions: $permissions. The artifact is stored in an isolated version directory and Stitcher will not run it automatically.';
+  }
+
+  @override
+  String get advancedToolsPluginNoPermissions =>
+      'No additional permissions declared.';
+
+  @override
+  String get advancedToolsPluginInstall => 'Install';
+
+  @override
+  String get advancedToolsCancel => 'Cancel';
+
+  @override
+  String get advancedToolsOk => 'OK';
+
+  @override
+  String advancedToolsUnavailable(Object name) {
+    return '$name is unavailable or not configured on this platform.';
+  }
+
+  @override
+  String advancedToolsOperationFailed(Object name, Object reason) {
+    return '$name failed: $reason';
+  }
+
+  @override
   String get settingsRestoreFailed =>
       'Saved watched folders could not be restored.';
 
@@ -1514,6 +1642,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get annotationToolWatermark => 'Watermark';
 
   @override
+  String get annotationToolGenerativeRemoval => 'Remove content';
+
+  @override
   String annotationToolDisabled(String tool) {
     return '$tool requires a loaded project';
   }
@@ -1630,7 +1761,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get annotationImageUnsupportedFormat =>
-      'Image overlays support PNG and JPEG project assets.';
+      'Image overlays support PNG, JPEG, and WebP project assets. AVIF requires an available decoder.';
 
   @override
   String get annotationImageNoLongerAvailable =>

@@ -1,12 +1,16 @@
 /// Portable contracts implemented by host-platform adapter packages.
 library;
 
+import 'advanced_services.dart';
 import 'package:drift/drift.dart' show QueryExecutor;
 import 'package:flutter/widgets.dart' show Widget;
 
-enum StitchPlatform { android, windows, linux, unsupported }
+export 'advanced_services.dart';
+
+enum StitchPlatform { android, ios, windows, linux, unsupported }
 
 enum PlatformCapability {
+  canImportPhotos,
   canDiscoverScreenshots,
   canWatchFolders,
   canReceiveSharedImages,
@@ -20,6 +24,12 @@ enum PlatformCapability {
   canExportSlicedImages,
   hasConstrainedMemory,
   requiresExportFinalization,
+  canLiveCapture,
+  canCaptureWebPages,
+  canOcr,
+  canCloudSync,
+  canInstallPlugins,
+  canUseDeviceMockups,
 }
 
 class PlatformAsset {
@@ -170,6 +180,58 @@ class VideoImportProgress {
     required this.totalFrames,
     required this.stagedBytes,
   });
+}
+
+/// Shared monotonic progress policy for platform-owned video staging.
+///
+/// Android learns the native extractor's frame count while it runs, whereas
+/// desktop computes the target count before launching FFmpeg. Both adapters
+/// still need the same bounded, monotonic counters and must never let a
+/// progress callback failure interrupt staging or cleanup. Keeping that
+/// policy here prevents the two adapters from silently diverging.
+class VideoImportProgressReporter {
+  final int totalFrameLimit;
+  final int byteQuota;
+  final void Function(VideoImportProgress progress)? onProgress;
+  int? _totalFrames;
+  var _extractedFrames = 0;
+  var _stagedBytes = 0;
+
+  VideoImportProgressReporter({
+    required this.totalFrameLimit,
+    required this.byteQuota,
+    required this.onProgress,
+  }) : assert(totalFrameLimit > 0),
+       assert(byteQuota >= 0);
+
+  void report({
+    required int extractedFrames,
+    required int totalFrames,
+    required int stagedBytes,
+  }) {
+    final callback = onProgress;
+    if (callback == null || totalFrames <= 0) return;
+    final boundedTotal = totalFrames.clamp(1, totalFrameLimit).toInt();
+    _totalFrames ??= boundedTotal;
+    final total = _totalFrames!;
+    final boundedFrames = extractedFrames.clamp(0, total).toInt();
+    final boundedBytes = stagedBytes.clamp(0, byteQuota).toInt();
+    _extractedFrames = boundedFrames < _extractedFrames
+        ? _extractedFrames
+        : boundedFrames;
+    _stagedBytes = boundedBytes < _stagedBytes ? _stagedBytes : boundedBytes;
+    try {
+      callback(
+        VideoImportProgress(
+          extractedFrames: _extractedFrames,
+          totalFrames: total,
+          stagedBytes: _stagedBytes,
+        ),
+      );
+    } catch (_) {
+      // Progress reporting must not interrupt native cleanup or extraction.
+    }
+  }
 }
 
 /// Default byte cap for staged recording frames (512 MiB).
@@ -381,6 +443,12 @@ class PlatformServiceBundle {
   final FileDropTargetService? fileDropTargetService;
   final VideoImportService? videoImportService;
   final PlatformEventService? platformEventService;
+  final LiveCaptureService? liveCaptureService;
+  final WebPageCaptureService? webPageCaptureService;
+  final OcrService? ocrService;
+  final ProjectCloudSyncService? cloudSyncService;
+  final PluginCatalogService? pluginCatalogService;
+  final DeviceMockupCatalogService? deviceMockupCatalogService;
 
   PlatformServiceBundle({
     required this.platform,
@@ -403,7 +471,17 @@ class PlatformServiceBundle {
     this.fileDropTargetService,
     this.videoImportService,
     this.platformEventService,
+    this.liveCaptureService,
+    this.webPageCaptureService,
+    this.ocrService,
+    this.cloudSyncService,
+    this.pluginCatalogService,
+    this.deviceMockupCatalogService,
   }) : capabilities = Set.unmodifiable(capabilities) {
+    assert(
+      !this.capabilities.contains(PlatformCapability.canImportPhotos) ||
+          importService != null,
+    );
     assert(
       !this.capabilities.contains(PlatformCapability.canDiscoverScreenshots) ||
           mediaDiscoveryService != null,
@@ -445,6 +523,30 @@ class PlatformServiceBundle {
             PlatformCapability.requiresExportFinalization,
           ) ||
           exportDestinationService != null,
+    );
+    assert(
+      !this.capabilities.contains(PlatformCapability.canLiveCapture) ||
+          liveCaptureService != null,
+    );
+    assert(
+      !this.capabilities.contains(PlatformCapability.canCaptureWebPages) ||
+          webPageCaptureService != null,
+    );
+    assert(
+      !this.capabilities.contains(PlatformCapability.canOcr) ||
+          ocrService != null,
+    );
+    assert(
+      !this.capabilities.contains(PlatformCapability.canCloudSync) ||
+          cloudSyncService != null,
+    );
+    assert(
+      !this.capabilities.contains(PlatformCapability.canInstallPlugins) ||
+          pluginCatalogService != null,
+    );
+    assert(
+      !this.capabilities.contains(PlatformCapability.canUseDeviceMockups) ||
+          deviceMockupCatalogService != null,
     );
   }
 

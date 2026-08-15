@@ -119,6 +119,46 @@ the committed app lockfile. Flutter widget tests use `FakeAsync`; filesystem
 work that needs real `dart:io` completion belongs in an ordinary test or in
 `tester.runAsync(...)`.
 
+Targeted coverage gates are separate from the ordinary test run and write only
+ignored local reports. They intentionally run one Flutter test process at a
+time because this host has limited RAM:
+
+```bash
+flutter test --coverage --branch-coverage --concurrency=1 \
+  --coverage-path coverage/app.lcov.info test
+flutter test --coverage --branch-coverage --concurrency=1 \
+  --coverage-package=stitcher_android \
+  --coverage-path coverage/android.lcov.info ../../packages/stitcher_android/test
+flutter test --coverage --branch-coverage --concurrency=1 \
+  --coverage-package=stitcher_desktop \
+  --coverage-path coverage/desktop.lcov.info ../../packages/stitcher_desktop/test
+flutter test --coverage --branch-coverage --concurrency=1 \
+  --coverage-package=stitcher_platform_api \
+  --coverage-path coverage/platform_api.lcov.info ../../packages/stitcher_platform_api/test
+
+cd ../..
+rustup component add llvm-tools-preview --toolchain 1.96.0
+cargo install cargo-llvm-cov --version 0.8.7 --locked --jobs 1
+mkdir -p target/coverage
+CARGO_BUILD_JOBS=1 RAYON_NUM_THREADS=1 cargo llvm-cov \
+  -p stitch_core -p stitch_render --all-features \
+  --lcov --output-path target/coverage/rust_core_render.lcov \
+  -- --test-threads=2
+CARGO_BUILD_JOBS=1 RAYON_NUM_THREADS=1 cargo llvm-cov \
+  -p stitch_bridge --all-features \
+  --lcov --output-path target/coverage/rust_bridge.lcov \
+  -- --test-threads=2
+python3 packaging/validate_coverage.py
+```
+
+The checked-in contract is [packaging/coverage_contract.json](packaging/coverage_contract.json).
+It gates project/recovery validation, operation/cancellation paths, bounded
+rendering, release controls, and Android/desktop/platform adapters. Generated
+FRB, Drift, and localization sources remain visible in raw reports for audit
+but are excluded from thresholds. Stable Rust cannot emit branch coverage with
+`cargo-llvm-cov`; the Rust gate therefore uses line coverage plus explicit
+branch-sensitive tests, while Flutter emits both line and branch LCOV.
+
 Android host gates run from `apps/stitcher/android/`:
 
 ```bash
@@ -150,6 +190,19 @@ That target independently validates PNG, JPEG, PDF, and sliced-PNG artifacts.
 Integration tests must wait for routes to disappear before touching the
 underlying route and must scroll lazy lists before finding off-screen controls.
 
+Desktop recording evidence requires `ffmpeg` and `ffprobe` on `PATH` (or the
+documented `STITCHER_FFMPEG`/`STITCHER_FFPROBE` overrides):
+
+```bash
+xvfb-run -a flutter test integration_test/video_recording_journey_test.dart -d linux
+flutter test ../../packages/stitcher_desktop/test/video_fixture_test.dart
+```
+
+The fixture manifest test is independent of Flutter and should also be run
+from the repository root. The desktop tests exercise real staging, selection,
+quota, cancellation, malformed input, and cleanup; they must not be replaced
+with mocks for release evidence.
+
 The authoritative Android evidence uses the pinned API 34 x86_64 emulator and
 a host driver so adb and real OS intents can be interleaved with product UI:
 
@@ -179,6 +232,38 @@ independent initialization diagnostic, not the parity oracle. Windows CI also
 runs the desktop real-engine journeys on a Windows runner; local Linux
 verification cannot substitute for that hosted result.
 
+The Android recording journey is a separate host-driven target:
+
+```bash
+flutter drive \
+  --driver=test_driver/android_video_recording_driver.dart \
+  --target=integration_test/android_video_recording_test.dart \
+  -d emulator-5554 --no-enable-impeller --no-pub
+```
+
+It proves native SDR staging and cleanup. PQ/HLG decoder failures are accepted
+only as the typed limitation codes recorded by the target; a generic failure
+or fabricated HDR success is a test failure.
+
+Physical-device memory evidence is a separate, opt-in, serial runner. It never
+starts an emulator and does not turn host RAM into device evidence:
+
+```bash
+python3 packaging/run_android_memory_evidence.py
+```
+
+The runner uses `.tooling/android-sdk/platform-tools/adb` when available (or
+`STITCHER_ANDROID_ADB`), selects `STITCHER_ANDROID_DEVICE_ID` when supplied,
+rejects emulator-only targets, and writes either
+`target/android-memory-evidence/physical-device-receipt.json` or a typed
+`physical-device-unavailable.json`. A successful receipt contains schema-1
+Android process PSS, Dalvik/native heap, `/proc` RSS/high-water values, device
+memory, bounded 64 MiB-budgeted long-output exports, and SDR/PQ/HLG staging
+cleanup. It is debug-build evidence only; no production permission, telemetry,
+network endpoint, or unbounded log stream is involved. The current local
+probe found no connected device and therefore records
+`reason: no_connected_device`.
+
 ## Fixtures and Benchmarks
 
 Run the lightweight manifest contract test and deterministic engine correctness
@@ -192,12 +277,19 @@ cargo run --locked --bin stitch-cli -- benchmark fixtures/ --json
 ```
 
 The correctness command checks grouping, order, statuses, offsets, seam hashes,
-and expected output pixels. `fixtures/baseline.json` also contains elapsed-time
-samples, but the current CLI only supports a one-run, two-sided tolerance. It
-has no repeated-sample statistical or one-sided comparison mode. The manual
-`.github/workflows/benchmark.yml` workflow therefore treats baseline comparison
-as advisory and non-blocking. See [fixtures/README.md](fixtures/README.md)
-before changing a manifest or baseline.
+and expected output pixels. `fixtures/baseline.json` also contains the schema-2
+warmed release summary: serial samples, median/p90/p95/MAD, process RSS
+high-water data, and separate cancellation latency. The one-sided comparison
+guards timing medians/tails; MAD is retained as a stability diagnostic.
+Repeated timing requires
+an optimized binary and `--release-timing`; debug timing is labelled and is not
+a release performance claim. Schema-2 baseline comparison uses a one-sided
+`--max-regression` allowance, while historical schema-1 files retain the old
+two-sided tolerance parser. The manual `.github/workflows/benchmark.yml`
+workflow remains advisory and non-blocking because CPU frequency and hosted
+runner contention are not correctness signals. See
+[fixtures/README.md](fixtures/README.md) before changing a manifest or
+baseline.
 
 ## Pull Requests and CI
 
@@ -211,7 +303,8 @@ dispatch. They include:
 - Android debug package, host tests, lint, and API 34 permission/full-product
   journeys;
 - Windows build and package/signature smoke; and
-- static package/release validation.
+- static package/release validation; and
+- targeted Dart/Rust LCOV gates with generated bindings excluded.
 
 The static release checks are intentionally not release builds:
 

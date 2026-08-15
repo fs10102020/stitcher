@@ -8,6 +8,9 @@ internal enum class SupportedInputImageFormat(
 ) {
     PNG("png", "image/png"),
     JPEG("jpg", "image/jpeg"),
+    WEBP("webp", "image/webp"),
+    AVIF("avif", "image/avif"),
+    HEIF("heic", "image/heic"),
 }
 
 /** Pure helpers kept independent from Android so the host heuristics are JVM-testable. */
@@ -62,6 +65,9 @@ internal object ScreenshotClassifier {
             when (normalizedMimeType(mimeType)) {
                 "image/png" -> "png"
                 "image/jpeg", "image/jpg" -> "jpg"
+                "image/webp" -> "webp"
+                "image/avif" -> "avif"
+                "image/heic", "image/heif" -> "heic"
                 "application/pdf" -> "pdf"
                 else -> null
             }
@@ -70,19 +76,26 @@ internal object ScreenshotClassifier {
         return when (fileExtension(displayName)) {
             "png" -> "png"
             "jpg", "jpeg" -> "jpg"
+            "webp" -> "webp"
+            "avif" -> "avif"
+            "heic", "heif" -> "heic"
             "pdf" -> "pdf"
             else -> "img"
         }
     }
 
     /**
-     * Returns true when provider metadata is compatible with a PNG/JPEG import.
+     * Returns true when provider metadata is compatible with a supported image import.
      * Unknown metadata is allowed here because the stream signature remains the
      * source of truth. Known unsupported image types are rejected before copying.
      */
     fun mayContainSupportedInputImage(displayName: String?, mimeType: String?): Boolean {
         val normalizedMimeType = normalizedMimeType(mimeType)
-        if (inputFormatForMimeType(normalizedMimeType) != null) return true
+        val formatFromMime = inputFormatForMimeType(normalizedMimeType)
+        if (formatFromMime != null) {
+            val formatFromExtension = inputFormatForExtension(fileExtension(displayName))
+            return formatFromExtension == null || formatFromExtension == formatFromMime
+        }
         if (
             normalizedMimeType != null &&
                 normalizedMimeType !in setOf("application/octet-stream", "binary/octet-stream", "image/*")
@@ -97,7 +110,11 @@ internal object ScreenshotClassifier {
     /** MediaStore discovery needs positive metadata so unsupported rows do not consume the limit. */
     fun isSupportedInputImageReference(displayName: String?, mimeType: String?): Boolean {
         val normalizedMimeType = normalizedMimeType(mimeType)
-        if (inputFormatForMimeType(normalizedMimeType) != null) return true
+        val formatFromMime = inputFormatForMimeType(normalizedMimeType)
+        if (formatFromMime != null) {
+            val formatFromExtension = inputFormatForExtension(fileExtension(displayName))
+            return formatFromExtension == null || formatFromExtension == formatFromMime
+        }
         if (
             normalizedMimeType != null &&
                 normalizedMimeType !in setOf("application/octet-stream", "binary/octet-stream", "image/*")
@@ -120,8 +137,29 @@ internal object ScreenshotClassifier {
                 (header[0].toInt() and 0xff) == 0xff &&
                 (header[1].toInt() and 0xff) == 0xd8 &&
                 (header[2].toInt() and 0xff) == 0xff
-        return if (isJpeg) SupportedInputImageFormat.JPEG else null
+        if (isJpeg) return SupportedInputImageFormat.JPEG
+
+        val isWebp =
+            header.size >= 12 &&
+                header.copyOfRange(0, 4).contentEquals("RIFF".encodeToByteArray()) &&
+                header.copyOfRange(8, 12).contentEquals("WEBP".encodeToByteArray())
+        if (isWebp) return SupportedInputImageFormat.WEBP
+
+        if (header.size >= 12 &&
+            header.copyOfRange(4, 8).contentEquals("ftyp".encodeToByteArray())
+        ) {
+            return when (header.copyOfRange(8, 12).decodeToString()) {
+                "avif" -> SupportedInputImageFormat.AVIF
+                "heic", "heix", "hevc", "hevx", "mif1", "msf1" ->
+                    SupportedInputImageFormat.HEIF
+                else -> null
+            }
+        }
+        return null
     }
+
+    fun requiresOptionalNativeDecoder(format: SupportedInputImageFormat): Boolean =
+        format == SupportedInputImageFormat.AVIF || format == SupportedInputImageFormat.HEIF
 
     fun canonicalExportMimeType(mimeType: String?): String? =
         when (normalizedMimeType(mimeType)) {
@@ -158,6 +196,9 @@ internal object ScreenshotClassifier {
         when (mimeType) {
             "image/png" -> SupportedInputImageFormat.PNG
             "image/jpeg", "image/jpg" -> SupportedInputImageFormat.JPEG
+            "image/webp" -> SupportedInputImageFormat.WEBP
+            "image/avif" -> SupportedInputImageFormat.AVIF
+            "image/heic", "image/heif" -> SupportedInputImageFormat.HEIF
             else -> null
         }
 
@@ -165,6 +206,9 @@ internal object ScreenshotClassifier {
         when (extension) {
             "png" -> SupportedInputImageFormat.PNG
             "jpg", "jpeg" -> SupportedInputImageFormat.JPEG
+            "webp" -> SupportedInputImageFormat.WEBP
+            "avif" -> SupportedInputImageFormat.AVIF
+            "heic", "heif" -> SupportedInputImageFormat.HEIF
             else -> null
         }
 

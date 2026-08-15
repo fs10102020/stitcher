@@ -1,0 +1,61 @@
+{
+  "schemaVersion": 1,
+  "capabilities": {
+    "canImportPhotos": {
+      "serviceField": "importService",
+      "interface": "ImportService",
+      "implementationFiles": [
+        "packages/stitcher_ios/lib/stitcher_ios.dart"
+      ]
+    },
+    "canLiveCapture": {
+      "serviceField": "liveCaptureService",
+      "interface": "LiveCaptureService",
+      "implementationFiles": [
+        "packages/stitcher_platform_api/lib/advanced_services.dart",
+        "packages/stitcher_desktop/lib/advanced_services.dart",
+        "packages/stitcher_android/lib/stitcher_android.dart"
+      ]
+    },
+    "canCaptureWebPages": {
+      "serviceField": "webPageCaptureService",
+      "interface": "WebPageCaptureService",
+      "implementationFiles": [
+        "packages/stitcher_platform_api/lib/advanced_services.dart",
+        "packages/stitcher_desktop/lib/advanced_services.dart"
+      ]
+    },
+    "canOcr": {
+      "serviceField": "ocrService",
+      "interface": "OcrService",
+      "implementationFiles": [
+        "packages/stitcher_platform_api/lib/advanced_services.dart",
+        "packages/stitcher_desktop/lib/advanced_services.dart"
+      ]
+    },
+    "canCloudSync": {
+      "serviceField": "cloudSyncService",
+      "interface": "ProjectCloudSyncService",
+      "implementationFiles": [
+        "packages/stitcher_platform_api/lib/advanced_services.dart",
+        "packages/stitcher_desktop/lib/advanced_services.dart"
+      ]
+    },
+    "canInstallPlugins": {
+      "serviceField": "pluginCatalogService",
+      "interface": "PluginCatalogService",
+      "implementationFiles": [
+        "packages/stitcher_platform_api/lib/advanced_services.dart",
+        "packages/stitcher_desktop/lib/advanced_services.dart"
+      ]
+    },
+    "canUseDeviceMockups": {
+      "serviceField": "deviceMockupCatalogService",
+      "interface": "DeviceMockupCatalogService",
+      "implementationFiles": [
+        "packages/stitcher_platform_api/lib/advanced_services.dart",
+        "packages/stitcher_desktop/lib/advanced_services.dart"
+      ]
+    }
+  }
+}

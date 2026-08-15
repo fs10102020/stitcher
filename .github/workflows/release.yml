@@ -35,6 +35,7 @@ env:
   FLATPAK_RUNTIME_VERSION: '49'
   LINUXDEPLOY_VERSION: 1-alpha-20251107-1
   LINUXDEPLOY_SHA256: c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d
+  CARGOKIT_OFFLINE: '1'
 
 jobs:
   verify:
@@ -46,6 +47,21 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Validate the repository release signer policy
+        run: python3 packaging/validate_signing_policy.py
+
+      - name: Require an enrolled signer for production releases
+        if: ${{ !inputs.dry_run }}
+        run: python3 packaging/validate_signing_policy.py --require-enrolled
+
+      - name: Require a v-tag ref for production releases
+        if: ${{ !inputs.dry_run }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${GITHUB_REF_TYPE}" = tag
+          [[ "${GITHUB_REF_NAME}" == v* ]]
 
       - name: Verify the annotated signed tag and its signer identity
         if: ${{ !inputs.dry_run }}
@@ -67,6 +83,8 @@ jobs:
     name: Android release build
     needs: verify
     runs-on: ubuntu-24.04
+    environment:
+      name: android-signing
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -81,6 +99,10 @@ jobs:
           echo "RELEASE_VERSION=${RELEASE_VERSION}" >> "${GITHUB_ENV}"
           echo "release_version=${RELEASE_VERSION}" >> "${GITHUB_OUTPUT}"
           echo "SOURCE_DATE_EPOCH=$(git show --no-patch --format=%ct "${GITHUB_SHA}")" >> "${GITHUB_ENV}"
+
+      - name: Verify monotonic MSIX release version mapping
+        shell: bash
+        run: python3 packaging/verify_msix_version.py --version "${RELEASE_VERSION}"
 
       - uses: actions/setup-java@d7793b545071e98d581d3bf084a51c3213318a07 # v4.7.0
         with:
@@ -103,6 +125,18 @@ jobs:
       - name: Resolve Flutter dependencies
         working-directory: apps/stitcher
         run: flutter pub get --enforce-lockfile
+      - name: Resolve locked Cargokit dependencies
+        working-directory: apps/stitcher/rust_builder/cargokit/build_tool
+        run: dart pub get --enforce-lockfile
+
+      - name: Verify checked-in Android and Cargokit lock contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s apps/stitcher/android/app/gradle.lockfile
+          test -s apps/stitcher/rust_builder/cargokit/build_tool/runner_pubspec.lock
+          grep --fixed-strings --quiet dependencyLocking apps/stitcher/android/build.gradle.kts
+          grep --fixed-strings --quiet lockAllConfigurations apps/stitcher/android/build.gradle.kts
 
       - name: Analyze Flutter and platform adapters
         working-directory: apps/stitcher
@@ -168,18 +202,18 @@ jobs:
           apk="apps/stitcher/build/app/outputs/flutter-apk/app-release.apk"
           aab="apps/stitcher/build/app/outputs/bundle/release/app-release.aab"
           apksigner="$(find "${ANDROID_HOME}/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          aapt2="$(find "${ANDROID_HOME}/build-tools" -type f -name aapt2 | sort -V | tail -n 1)"
           test -x "${apksigner}"
-          "${apksigner}" verify --verbose --print-certs "${apk}"
-          jarsigner -verify -strict "${aab}"
-          keytool -printcert -jarfile "${aab}" >/dev/null
-          [[ "${ANDROID_RELEASE_CERT_SHA256}" =~ ^[[:xdigit:]]{64}$ ]]
-          expected="${ANDROID_RELEASE_CERT_SHA256^^}"
-          apk_digest="$("${apksigner}" verify --verbose --print-certs "${apk}" | sed -n 's/.*SHA-256 digest: //p' | head -n 1 | tr -d ':[:space:]' | tr '[:lower:]' '[:upper:]')"
-          aab_digest="$(keytool -printcert -jarfile "${aab}" | sed -n 's/^[[:space:]]*SHA256:[[:space:]]*//p' | head -n 1 | tr -d ':[:space:]' | tr '[:lower:]' '[:upper:]')"
-          test -n "${apk_digest}"
-          test -n "${aab_digest}"
-          test "${apk_digest}" = "${expected}"
-          test "${aab_digest}" = "${expected}"
+          test -x "${aapt2}"
+          version_code="$(python3 -c 'import re, sys; print(re.search(r"^version:\s*[^+]+\+([0-9]+)", open(sys.argv[1], encoding="utf-8").read(), re.MULTILINE).group(1))' apps/stitcher/pubspec.yaml)"
+          python3 packaging/verify_android_package.py \
+            --apk "${apk}" \
+            --aab "${aab}" \
+            --apksigner "${apksigner}" \
+            --aapt2 "${aapt2}" \
+            --expected-digest "${ANDROID_RELEASE_CERT_SHA256}" \
+            --expected-version "${RELEASE_VERSION%%+*}" \
+            --expected-version-code "${version_code}"
 
       - name: Verify dry-run Android package is unsigned
         if: ${{ inputs.dry_run }}
@@ -364,6 +398,9 @@ jobs:
       - name: Resolve locked Flutter dependencies
         working-directory: apps/stitcher
         run: flutter pub get --enforce-lockfile
+      - name: Resolve locked Cargokit dependencies
+        working-directory: apps/stitcher/rust_builder/cargokit/build_tool
+        run: dart pub get --enforce-lockfile
 
       - name: Regenerate and verify Drift sources
         working-directory: apps/stitcher
@@ -425,6 +462,18 @@ jobs:
             "dist/linux/stitcher-${RELEASE_VERSION}-linux-x86_64.PKGBUILD"
           ! grep --quiet --extended-regexp 'SKIP|PLACEHOLDER' \
             "dist/linux/stitcher-${RELEASE_VERSION}-linux-x86_64.PKGBUILD"
+          if command -v makepkg >/dev/null 2>&1; then
+            makepkg --printsrcinfo \
+              -p "dist/linux/stitcher-${RELEASE_VERSION}-linux-x86_64.PKGBUILD" \
+              > "dist/linux/stitcher-${RELEASE_VERSION}-linux-x86_64.SRCINFO"
+          else
+            python3 packaging/generate_srcinfo.py \
+              "dist/linux/stitcher-${RELEASE_VERSION}-linux-x86_64.PKGBUILD" \
+              "dist/linux/stitcher-${RELEASE_VERSION}-linux-x86_64.SRCINFO"
+          fi
+          python3 packaging/verify_srcinfo.py \
+            "dist/linux/stitcher-${RELEASE_VERSION}-linux-x86_64.SRCINFO" \
+            --expected-version "${RELEASE_VERSION}"
 
       - name: Build and validate versioned AppImage
         shell: bash
@@ -458,6 +507,16 @@ jobs:
           metadata="${appimage_root}/squashfs-root/usr/lib/cross-platform-stitch/BUILD-METADATA.txt"
           grep --fixed-strings --quiet "Version: ${RELEASE_VERSION}" "${metadata}"
           grep --fixed-strings --quiet "Platform: linux-x86_64" "${metadata}"
+          grep --fixed-strings --quiet "Commit: ${GITHUB_SHA}" "${metadata}"
+          grep --fixed-strings --quiet "Source-Date-Epoch: ${SOURCE_DATE_EPOCH}" "${metadata}"
+          grep --fixed-strings --quiet "Flutter: ${FLUTTER_VERSION}" "${metadata}"
+          python3 packaging/verify_extracted_tree.py \
+            "${appimage_root}/squashfs-root" \
+            --description "AppImage payload" \
+            --allow-executable AppRun \
+            --allow-executable usr/bin/stitch-cli \
+            --allow-executable usr/lib/cross-platform-stitch/stitcher \
+            --shared-library-prefix usr/lib
 
       - name: Build and independently import versioned Flatpak bundle
         env:
@@ -489,6 +548,9 @@ jobs:
           flatpak_build_metadata="$(ostree --repo="${verification_repo}" cat "${ref}" /files/app/lib/cross-platform-stitch/BUILD-METADATA.txt)"
           grep --fixed-strings --quiet "Version: ${RELEASE_VERSION}" <<< "${flatpak_build_metadata}"
           grep --fixed-strings --quiet "Platform: linux-x86_64-flatpak" <<< "${flatpak_build_metadata}"
+          grep --fixed-strings --quiet "Commit: ${GITHUB_SHA}" <<< "${flatpak_build_metadata}"
+          grep --fixed-strings --quiet "Source-Date-Epoch: ${SOURCE_DATE_EPOCH}" <<< "${flatpak_build_metadata}"
+          grep --fixed-strings --quiet "Flutter: ${FLUTTER_VERSION}" <<< "${flatpak_build_metadata}"
           flatpak_metadata="$(ostree --repo="${verification_repo}" cat "${ref}" /metadata)"
           grep --fixed-strings --quiet "name=com.crossplatformstitch.Stitcher" <<< "${flatpak_metadata}"
           grep --fixed-strings --quiet "runtime=org.gnome.Platform/x86_64/49" <<< "${flatpak_metadata}"
@@ -497,6 +559,15 @@ jobs:
             echo "Flatpak artifact grants broad filesystem access." >&2
             exit 1
           fi
+          flatpak_root="${RUNNER_TEMP}/stitcher-flatpak-content-check"
+          ostree --repo="${verification_repo}" checkout "${ref}" "${flatpak_root}"
+          python3 packaging/verify_extracted_tree.py \
+            "${flatpak_root}" \
+            --description "Flatpak payload" \
+            --allow-executable files/bin/stitcher \
+            --allow-executable files/bin/stitch-cli \
+            --allow-executable files/app/lib/cross-platform-stitch/stitcher \
+            --shared-library-prefix files/app/lib
 
       - name: Upload immutable Linux release artifact
         uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1 # v4.6.1
@@ -508,6 +579,7 @@ jobs:
             dist/linux/stitcher-${{ steps.release_metadata.outputs.release_version }}-linux-x86_64.tar.xz
             dist/linux/stitcher-${{ steps.release_metadata.outputs.release_version }}-linux-x86_64.tar.xz.sha256
             dist/linux/stitcher-${{ steps.release_metadata.outputs.release_version }}-linux-x86_64.PKGBUILD
+            dist/linux/stitcher-${{ steps.release_metadata.outputs.release_version }}-linux-x86_64.SRCINFO
             dist/linux/stitcher-${{ steps.release_metadata.outputs.release_version }}-linux-x86_64.AppImage
             dist/linux/stitcher-${{ steps.release_metadata.outputs.release_version }}-linux-x86_64.AppImage.sha256
             dist/linux/stitcher-${{ steps.release_metadata.outputs.release_version }}-linux-x86_64.flatpak
@@ -517,6 +589,8 @@ jobs:
     name: Windows release build
     needs: verify
     runs-on: windows-2022
+    environment:
+      name: windows-signing
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -660,6 +734,9 @@ jobs:
       - name: Resolve locked Flutter dependencies
         working-directory: apps/stitcher
         run: flutter pub get --enforce-lockfile
+      - name: Resolve locked Cargokit dependencies
+        working-directory: apps/stitcher/rust_builder/cargokit/build_tool
+        run: dart pub get --enforce-lockfile
 
       - name: Regenerate and verify Drift sources
         working-directory: apps/stitcher
@@ -697,7 +774,7 @@ jobs:
         run: |
           $timestampUrl = $env:WINDOWS_SIGNING_TIMESTAMP_URL
           if ([string]::IsNullOrWhiteSpace($timestampUrl)) {
-            $timestampUrl = "http://timestamp.digicert.com"
+            $timestampUrl = "https://timestamp.digicert.com"
           }
           packaging/windows/build_installer.ps1 `
             -BundleDir apps/stitcher/build/windows/x64/runner/Release `
@@ -719,7 +796,7 @@ jobs:
         run: |
           $timestampUrl = $env:WINDOWS_SIGNING_TIMESTAMP_URL
           if ([string]::IsNullOrWhiteSpace($timestampUrl)) {
-            $timestampUrl = "http://timestamp.digicert.com"
+            $timestampUrl = "https://timestamp.digicert.com"
           }
           packaging/windows/build_msix.ps1 `
             -BundleDir apps/stitcher/build/windows/x64/runner/Release `
@@ -785,15 +862,17 @@ jobs:
             dist/windows/stitcher-${{ steps.release_metadata.outputs.release_version }}-windows-x86_64.msix
             dist/windows/stitcher-${{ steps.release_metadata.outputs.release_version }}-windows-x86_64.msix.sha256
 
-  publish:
-    name: Verify all platforms and publish one release
+  attest:
+    name: Generate release evidence and attest exact subjects
     needs: [android, linux, windows]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       actions: read
-      contents: write
+      contents: read
+      id-token: write
+      attestations: write
     steps:
       - name: Require every platform build to have succeeded
         env:
@@ -806,6 +885,146 @@ jobs:
           test "${ANDROID_STATUS}" = "success"
           test "${LINUX_STATUS}" = "success"
           test "${WINDOWS_STATUS}" = "success"
+
+      - name: Derive release metadata
+        id: release_metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          RELEASE_VERSION="${{ inputs.dry_run == true && inputs.version || github.ref_name }}"
+          RELEASE_VERSION="${RELEASE_VERSION#v}"
+          echo "RELEASE_VERSION=${RELEASE_VERSION}" >> "${GITHUB_ENV}"
+          echo "release_version=${RELEASE_VERSION}" >> "${GITHUB_OUTPUT}"
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.dry_run == true && github.ref || format('refs/tags/{0}', github.ref_name) }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Derive release source date epoch
+        shell: bash
+        run: echo "SOURCE_DATE_EPOCH=$(git show --no-patch --format=%ct "${GITHUB_SHA}")" >> "${GITHUB_ENV}"
+
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+
+      - name: Cache Cargo metadata inputs
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.4.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-cargo-sbom-${{ hashFiles('Cargo.lock') }}
+
+      - name: Fetch the exact Cargo lock graph for offline SBOM generation
+        env:
+          CARGO_NET_OFFLINE: 'false'
+          CARGO_TERM_COLOR: never
+        run: cargo fetch --locked
+
+      - name: Download exact immutable Android release artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: stitcher-${{ steps.release_metadata.outputs.release_version }}-android
+          path: release-assets
+
+      - name: Download exact immutable Linux release artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: stitcher-${{ steps.release_metadata.outputs.release_version }}-linux-x86_64
+          path: release-assets
+
+      - name: Download exact immutable Windows release artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: stitcher-${{ steps.release_metadata.outputs.release_version }}-windows-x86_64
+          path: release-assets
+
+      - name: Generate deterministic SBOM and checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          sbom="release-assets/stitcher-${RELEASE_VERSION}-sbom.cdx.json"
+          python3 packaging/generate_sbom.py \
+            --output "${sbom}" \
+            --commit-sha "${GITHUB_SHA}" \
+            --source-date-epoch "${SOURCE_DATE_EPOCH}" \
+            --flutter-version "${FLUTTER_VERSION}"
+          sha256sum "${sbom}" > "${sbom}.sha256"
+
+      - name: Generate commit-bound provenance and checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          provenance="release-assets/stitcher-${RELEASE_VERSION}-provenance.json"
+          python3 packaging/generate_provenance.py \
+            release-assets \
+            "${RELEASE_VERSION}" \
+            --output "${provenance}" \
+            --commit-sha "${GITHUB_SHA}" \
+            --source-date-epoch "${SOURCE_DATE_EPOCH}" \
+            --flutter-version "${FLUTTER_VERSION}"
+          sha256sum "${provenance}" > "${provenance}.sha256"
+
+      - name: Verify all release assets and write the combined manifest
+        env:
+          WINDOWS_PACKAGE_IDENTITY_NAME: ${{ inputs.dry_run == true && 'CrossPlatformStitch.CI' || secrets.WINDOWS_PACKAGE_IDENTITY_NAME }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 packaging/verify_release_assets.py \
+            release-assets "${RELEASE_VERSION}" --write-manifest \
+            --commit-sha "${GITHUB_SHA}" \
+            --source-date-epoch "${SOURCE_DATE_EPOCH}" \
+            --flutter-version "${FLUTTER_VERSION}" \
+            --windows-package-identity "${WINDOWS_PACKAGE_IDENTITY_NAME}"
+
+      - name: Attest exact release subjects with GitHub's provenance service
+        if: ${{ !inputs.dry_run }}
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-checksums: release-assets/stitcher-${{ steps.release_metadata.outputs.release_version }}-SHA256SUMS.txt
+
+      - name: Upload release evidence artifact
+        uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1 # v4.6.1
+        with:
+          name: stitcher-${{ steps.release_metadata.outputs.release_version }}-release-evidence
+          if-no-files-found: error
+          retention-days: 30
+          path: |
+            release-assets/stitcher-${{ steps.release_metadata.outputs.release_version }}-sbom.cdx.json
+            release-assets/stitcher-${{ steps.release_metadata.outputs.release_version }}-sbom.cdx.json.sha256
+            release-assets/stitcher-${{ steps.release_metadata.outputs.release_version }}-provenance.json
+            release-assets/stitcher-${{ steps.release_metadata.outputs.release_version }}-provenance.json.sha256
+            release-assets/stitcher-${{ steps.release_metadata.outputs.release_version }}-SHA256SUMS.txt
+
+  publish:
+    name: Verify all platforms and publish one release
+    needs: [android, linux, windows, attest]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    environment:
+      name: release-publish
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Require every platform build to have succeeded
+        env:
+          ANDROID_STATUS: ${{ needs.android.result }}
+          LINUX_STATUS: ${{ needs.linux.result }}
+          WINDOWS_STATUS: ${{ needs.windows.result }}
+          ATTEST_STATUS: ${{ needs.attest.result }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${ANDROID_STATUS}" = "success"
+          test "${LINUX_STATUS}" = "success"
+          test "${WINDOWS_STATUS}" = "success"
+          test "${ATTEST_STATUS}" = "success"
 
       - name: Derive release version
         id: release_metadata
@@ -821,6 +1040,10 @@ jobs:
           ref: ${{ inputs.dry_run == true && github.ref || format('refs/tags/{0}', github.ref_name) }}
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Derive release source date epoch
+        shell: bash
+        run: echo "SOURCE_DATE_EPOCH=$(git show --no-patch --format=%ct "${GITHUB_SHA}")" >> "${GITHUB_ENV}"
 
       - name: Reverify the annotated signed tag and release metadata
         if: ${{ !inputs.dry_run }}
@@ -894,6 +1117,12 @@ jobs:
           name: stitcher-${{ steps.release_metadata.outputs.release_version }}-windows-x86_64
           path: release-assets
 
+      - name: Download release evidence artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: stitcher-${{ steps.release_metadata.outputs.release_version }}-release-evidence
+          path: release-assets
+
       - name: Verify checksums and exact asset set
         env:
           RELEASE_VERSION: ${{ steps.release_metadata.outputs.release_version }}
@@ -903,6 +1132,9 @@ jobs:
           set -euo pipefail
           python3 packaging/verify_release_assets.py \
             release-assets "${RELEASE_VERSION}" --write-manifest \
+            --commit-sha "${GITHUB_SHA}" \
+            --source-date-epoch "${SOURCE_DATE_EPOCH}" \
+            --flutter-version "${FLUTTER_VERSION}" \
             --windows-package-identity "${WINDOWS_PACKAGE_IDENTITY_NAME}"
 
       - name: Verify Android release signatures
@@ -912,20 +1144,21 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-           apksigner="$(find "${ANDROID_HOME}/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          apksigner="$(find "${ANDROID_HOME}/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          aapt2="$(find "${ANDROID_HOME}/build-tools" -type f -name aapt2 | sort -V | tail -n 1)"
           test -x "${apksigner}"
+          test -x "${aapt2}"
           apk="release-assets/stitcher-${RELEASE_VERSION}-android-universal.apk"
           aab="release-assets/stitcher-${RELEASE_VERSION}-android.aab"
-          "${apksigner}" verify --verbose --print-certs "${apk}"
-          [[ "${ANDROID_RELEASE_CERT_SHA256}" =~ ^[[:xdigit:]]{64}$ ]]
-          expected="${ANDROID_RELEASE_CERT_SHA256^^}"
-          apk_digest="$("${apksigner}" verify --verbose --print-certs "${apk}" | sed -n 's/.*SHA-256 digest: //p' | head -n 1 | tr -d ':[:space:]' | tr '[:lower:]' '[:upper:]')"
-          aab_digest="$(keytool -printcert -jarfile "${aab}" | sed -n 's/^[[:space:]]*SHA256:[[:space:]]*//p' | head -n 1 | tr -d ':[:space:]' | tr '[:lower:]' '[:upper:]')"
-          test -n "${apk_digest}"
-          test -n "${aab_digest}"
-          test "${apk_digest}" = "${expected}"
-          test "${aab_digest}" = "${expected}"
-          jarsigner -verify -strict "${aab}"
+          version_code="$(python3 -c 'import re, sys; print(re.search(r"^version:\s*[^+]+\+([0-9]+)", open(sys.argv[1], encoding="utf-8").read(), re.MULTILINE).group(1))' apps/stitcher/pubspec.yaml)"
+          python3 packaging/verify_android_package.py \
+            --apk "${apk}" \
+            --aab "${aab}" \
+            --apksigner "${apksigner}" \
+            --aapt2 "${aapt2}" \
+            --expected-digest "${ANDROID_RELEASE_CERT_SHA256}" \
+            --expected-version "${RELEASE_VERSION%%+*}" \
+            --expected-version-code "${version_code}"
 
       - name: Reverify AppImage, Flatpak, and signed MSIX structures natively
         env:
@@ -950,6 +1183,16 @@ jobs:
           metadata="${appimage_root}/squashfs-root/usr/lib/cross-platform-stitch/BUILD-METADATA.txt"
           grep --fixed-strings --quiet "Version: ${RELEASE_VERSION}" "${metadata}"
           grep --fixed-strings --quiet "Platform: linux-x86_64" "${metadata}"
+          grep --fixed-strings --quiet "Commit: ${GITHUB_SHA}" "${metadata}"
+          grep --fixed-strings --quiet "Source-Date-Epoch: ${SOURCE_DATE_EPOCH}" "${metadata}"
+          grep --fixed-strings --quiet "Flutter: ${FLUTTER_VERSION}" "${metadata}"
+          python3 packaging/verify_extracted_tree.py \
+            "${appimage_root}/squashfs-root" \
+            --description "published AppImage payload" \
+            --allow-executable AppRun \
+            --allow-executable usr/bin/stitch-cli \
+            --allow-executable usr/lib/cross-platform-stitch/stitcher \
+            --shared-library-prefix usr/lib
 
           flatpak_repo="${RUNNER_TEMP}/stitcher-flatpak-publication-check"
           mkdir -p "${flatpak_repo}"
@@ -963,6 +1206,9 @@ jobs:
           flatpak_build_metadata="$(ostree --repo="${flatpak_repo}" cat "${ref}" /files/app/lib/cross-platform-stitch/BUILD-METADATA.txt)"
           grep --fixed-strings --quiet "Version: ${RELEASE_VERSION}" <<< "${flatpak_build_metadata}"
           grep --fixed-strings --quiet "Platform: linux-x86_64-flatpak" <<< "${flatpak_build_metadata}"
+          grep --fixed-strings --quiet "Commit: ${GITHUB_SHA}" <<< "${flatpak_build_metadata}"
+          grep --fixed-strings --quiet "Source-Date-Epoch: ${SOURCE_DATE_EPOCH}" <<< "${flatpak_build_metadata}"
+          grep --fixed-strings --quiet "Flutter: ${FLUTTER_VERSION}" <<< "${flatpak_build_metadata}"
           flatpak_metadata="$(ostree --repo="${flatpak_repo}" cat "${ref}" /metadata)"
           grep --fixed-strings --quiet "name=com.crossplatformstitch.Stitcher" <<< "${flatpak_metadata}"
           grep --fixed-strings --quiet "runtime=org.gnome.Platform/x86_64/49" <<< "${flatpak_metadata}"
@@ -971,6 +1217,15 @@ jobs:
             echo "Flatpak artifact grants broad filesystem access." >&2
             exit 1
           fi
+          flatpak_root="${RUNNER_TEMP}/stitcher-flatpak-content-check"
+          ostree --repo="${flatpak_repo}" checkout "${ref}" "${flatpak_root}"
+          python3 packaging/verify_extracted_tree.py \
+            "${flatpak_root}" \
+            --description "published Flatpak payload" \
+            --allow-executable files/bin/stitcher \
+            --allow-executable files/bin/stitch-cli \
+            --allow-executable files/app/lib/cross-platform-stitch/stitcher \
+            --shared-library-prefix files/app/lib
 
           osslsigncode verify -in "${setup}"
           osslsigncode verify -in "${msix}"

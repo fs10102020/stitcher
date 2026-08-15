@@ -35,6 +35,38 @@ void main() {
     });
   });
 
+  test('memory evidence sends bounded workload sampling fields', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const channel = MethodChannel('test.android.memory.evidence');
+    Map<Object?, Object?>? arguments;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      arguments = (call.arguments as Map).cast<Object?, Object?>();
+      return <String, Object?>{
+        'schemaVersion': 1,
+        'kind': 'android_memory_sample',
+      };
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    final result = await AndroidMediaChannel(channel: channel)
+        .integrationTestState(
+          'memory',
+          workload: 'long-output-png',
+          phase: 'running',
+          sampleIndex: 7,
+        );
+
+    expect(result['schemaVersion'], 1);
+    expect(arguments, {
+      'token': 'stitcher-android-e2e-v1',
+      'operation': 'memory',
+      'workload': 'long-output-png',
+      'phase': 'running',
+      'sampleIndex': 7,
+    });
+  });
+
   test('maps known and unknown native errors to typed wire codes', () {
     expect(
       AndroidMediaErrorCode.fromWire('permission_required'),
@@ -90,28 +122,31 @@ void main() {
     },
   );
 
-  test('does not install native services for an unknown host contract', () async {
-    final channel = const MethodChannel('test.invalid-capability-contract');
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(channel, (call) async {
-          return <String, Object?>{
-            'contractVersion': AndroidMediaChannel.contractVersion + 1,
-            'canImportVideo': true,
-          };
-        });
-    addTearDown(
-      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(channel, null),
-    );
+  test(
+    'does not install native services for an unknown host contract',
+    () async {
+      final channel = const MethodChannel('test.invalid-capability-contract');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            return <String, Object?>{
+              'contractVersion': AndroidMediaChannel.contractVersion + 1,
+              'canImportVideo': true,
+            };
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null),
+      );
 
-    final bundle = await createAndroidPlatformServices(
-      mediaChannel: AndroidMediaChannel(channel: channel),
-    );
+      final bundle = await createAndroidPlatformServices(
+        mediaChannel: AndroidMediaChannel(channel: channel),
+      );
 
-    expect(bundle.importService, isNull);
-    expect(bundle.videoImportService, isNull);
-    expect(bundle.platformEventService, isNull);
-  });
+      expect(bundle.importService, isNull);
+      expect(bundle.videoImportService, isNull);
+      expect(bundle.platformEventService, isNull);
+    },
+  );
 
   test('picks a content video and maps bounded normalized frames', () async {
     const root = '/cache/normalized/video-import/batch-id';
@@ -470,7 +505,9 @@ void main() {
   test(
     'legacy export requests WRITE_EXTERNAL_STORAGE at destination time',
     () async {
-      final root = await Directory.systemTemp.createTemp('android-legacy-export-');
+      final root = await Directory.systemTemp.createTemp(
+        'android-legacy-export-',
+      );
       addTearDown(() => root.delete(recursive: true));
       final channel = const MethodChannel('test.legacy.export');
       final calls = <MethodCall>[];
@@ -481,7 +518,8 @@ void main() {
               'ensureLegacyExportPermission' => <String, Object?>{
                 'state': 'granted',
                 'sdkInt': 28,
-                'requiredPermission': 'android.permission.WRITE_EXTERNAL_STORAGE',
+                'requiredPermission':
+                    'android.permission.WRITE_EXTERNAL_STORAGE',
               },
               'saveExport' => <String, Object?>{
                 'uri': 'content://media/external/images/1',
@@ -522,46 +560,53 @@ void main() {
     },
   );
 
-  test('legacy export skips the permission request when not required', () async {
-    final root = await Directory.systemTemp.createTemp('android-modern-export-');
-    addTearDown(() => root.delete(recursive: true));
-    final channel = const MethodChannel('test.modern.export');
-    final calls = <MethodCall>[];
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(channel, (call) async {
-          calls.add(call);
-          return switch (call.method) {
-            'saveExport' => <String, Object?>{
-              'uri': 'content://media/external/images/2',
-              'displayName': 'stitch.png',
-              'mimeType': 'image/png',
-              'relativePath': 'Pictures/Stitcher',
-              'byteLength': 42,
-            },
-            _ => throw StateError('Unexpected call ${call.method}'),
-          };
-        });
-    addTearDown(
-      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(channel, null),
-    );
-    final service = AndroidExportDestinationService(
-      AndroidMediaChannel(channel: channel),
-      requiresLegacyExportPermission: false,
-      temporaryDirectory: () async => root,
-    );
+  test(
+    'legacy export skips the permission request when not required',
+    () async {
+      final root = await Directory.systemTemp.createTemp(
+        'android-modern-export-',
+      );
+      addTearDown(() => root.delete(recursive: true));
+      final channel = const MethodChannel('test.modern.export');
+      final calls = <MethodCall>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            calls.add(call);
+            return switch (call.method) {
+              'saveExport' => <String, Object?>{
+                'uri': 'content://media/external/images/2',
+                'displayName': 'stitch.png',
+                'mimeType': 'image/png',
+                'relativePath': 'Pictures/Stitcher',
+                'byteLength': 42,
+              },
+              _ => throw StateError('Unexpected call ${call.method}'),
+            };
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null),
+      );
+      final service = AndroidExportDestinationService(
+        AndroidMediaChannel(channel: channel),
+        requiresLegacyExportPermission: false,
+        temporaryDirectory: () async => root,
+      );
 
-    final destination = await service.selectExportPath(
-      suggestedName: 'Conversation',
-      extension: 'png',
-    );
-    await service.finalizeEngineOutput(destination);
+      final destination = await service.selectExportPath(
+        suggestedName: 'Conversation',
+        extension: 'png',
+      );
+      await service.finalizeEngineOutput(destination);
 
-    expect(calls.map((call) => call.method), ['saveExport']);
-  });
+      expect(calls.map((call) => call.method), ['saveExport']);
+    },
+  );
 
   test('legacy export surfaces permission denial as a typed error', () async {
-    final root = await Directory.systemTemp.createTemp('android-denied-export-');
+    final root = await Directory.systemTemp.createTemp(
+      'android-denied-export-',
+    );
     addTearDown(() => root.delete(recursive: true));
     final channel = const MethodChannel('test.denied.export');
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -584,8 +629,11 @@ void main() {
     await expectLater(
       service.selectExportPath(suggestedName: 'x', extension: 'png'),
       throwsA(
-        isA<PlatformServiceException>()
-            .having((error) => error.code, 'code', 'permission_denied'),
+        isA<PlatformServiceException>().having(
+          (error) => error.code,
+          'code',
+          'permission_denied',
+        ),
       ),
     );
   });

@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="700" viewBox="0 0 1000 700">
+  <defs>
+    <linearGradient id="chrome" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#303b4c"/>
+      <stop offset="1" stop-color="#1b222e"/>
+    </linearGradient>
+    <linearGradient id="screen" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f7fbff"/>
+      <stop offset="1" stop-color="#cfe7f3"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="992" height="692" rx="18" fill="#11151c" stroke="#657084" stroke-width="4"/>
+  <rect x="4" y="4" width="992" height="68" rx="18" fill="url(#chrome)"/>
+  <circle cx="34" cy="38" r="10" fill="#f06d6d"/><circle cx="66" cy="38" r="10" fill="#f2c75c"/><circle cx="98" cy="38" r="10" fill="#6fd08b"/>
+  <rect x="158" y="22" width="680" height="32" rx="16" fill="#111821" stroke="#596579"/>
+  <rect x="32" y="72" width="936" height="596" rx="4" fill="url(#screen)"/>
+  <path d="M88 156h420M88 194h310M88 232h370" stroke="#2a6f91" stroke-width="14" stroke-linecap="round" opacity=".78"/>
+  <rect x="88" y="306" width="824" height="244" rx="14" fill="#9ed7e4" opacity=".76"/>
+</svg>

@@ -38,6 +38,8 @@ Future<PlatformServiceBundle> createAndroidPlatformServices({
     platformLabel: 'Android',
     capabilities: {
       PlatformCapability.hasConstrainedMemory,
+      if (nativeContractValid && nativeCapabilities['canLiveCapture'] == true)
+        PlatformCapability.canLiveCapture,
       if (nativeContractValid &&
           nativeCapabilities['canSaveToMediaStore'] == true)
         PlatformCapability.requiresExportFinalization,
@@ -61,16 +63,17 @@ Future<PlatformServiceBundle> createAndroidPlatformServices({
     importService: nativeContractValid ? AndroidImportService(media) : null,
     exportDestinationService:
         nativeContractValid && nativeCapabilities['canSaveToMediaStore'] == true
-            ? AndroidExportDestinationService(
-                media,
-                requiresLegacyExportPermission:
-                    nativeCapabilities['requiresLegacyExportPermission'] == true,
-              )
-            : null,
+        ? AndroidExportDestinationService(
+            media,
+            requiresLegacyExportPermission:
+                nativeCapabilities['requiresLegacyExportPermission'] == true,
+          )
+        : null,
     slicedExportDestinationService:
-        nativeContractValid && nativeCapabilities['canExportSlicedImages'] == true
-            ? AndroidSlicedExportDestinationService(media)
-            : null,
+        nativeContractValid &&
+            nativeCapabilities['canExportSlicedImages'] == true
+        ? AndroidSlicedExportDestinationService(media)
+        : null,
     mediaDiscoveryService: nativeContractValid
         ? AndroidMediaDiscoveryService(media)
         : null,
@@ -86,8 +89,12 @@ Future<PlatformServiceBundle> createAndroidPlatformServices({
         : null,
     videoImportService:
         nativeContractValid && nativeCapabilities['canImportVideo'] == true
-            ? AndroidVideoImportService(media)
-            : null,
+        ? AndroidVideoImportService(media)
+        : null,
+    liveCaptureService:
+        nativeContractValid && nativeCapabilities['canLiveCapture'] == true
+        ? AndroidLiveCaptureService(media)
+        : null,
     platformEventService: nativeContractValid ? media : null,
     applicationIndexStorageService:
         const AndroidApplicationIndexStorageService(),
@@ -193,12 +200,18 @@ class AndroidMediaChannel implements PlatformEventService {
   Future<Map<String, Object?>> integrationTestState(
     String operation, {
     String? uri,
+    String? workload,
+    String? phase,
+    int? sampleIndex,
   }) async {
     return _objectMap(
       await invoke<Object?>('getIntegrationTestState', {
         'token': 'stitcher-android-e2e-v1',
         'operation': operation,
         if (uri != null) 'uri': uri,
+        if (workload != null) 'workload': workload,
+        if (phase != null) 'phase': phase,
+        if (sampleIndex != null) 'sampleIndex': sampleIndex,
       }),
     );
   }
@@ -308,7 +321,7 @@ class AndroidImportService implements ImportService {
       final result = await FilePicker.platform.pickFiles(
         allowMultiple: allowMultiple,
         type: FileType.custom,
-        allowedExtensions: const ['png', 'jpg', 'jpeg'],
+        allowedExtensions: storage_helpers.supportedImageExtensions,
         withData: false,
       );
       if (result == null) return const [];
@@ -370,6 +383,100 @@ class AndroidImportService implements ImportService {
 
 typedef AndroidVideoFilePicker = Future<PlatformFile?> Function();
 
+class AndroidLiveCaptureService implements LiveCaptureService {
+  final AndroidMediaChannel _media;
+
+  const AndroidLiveCaptureService(this._media);
+
+  @override
+  bool get isAvailable => true;
+
+  @override
+  LiveCaptureBackend get backend => LiveCaptureBackend.androidMediaProjection;
+
+  @override
+  Future<LiveCaptureHandle> start({
+    LiveCaptureOptions options = const LiveCaptureOptions(),
+  }) async {
+    final raw = _objectMap(
+      await _media.invoke<Object?>('startScreenCapture', {
+        'maxDurationMs': options.maxDuration.inMilliseconds,
+        'framesPerSecond': options.framesPerSecond,
+        'maxWidth': options.maxWidth,
+        'maxHeight': options.maxHeight,
+        'includeAudio': options.includeAudio,
+      }),
+    );
+    final captureId = raw['captureId'];
+    if (captureId is! String || captureId.isEmpty) {
+      throw const PlatformServiceException(
+        code: 'live_capture_contract_mismatch',
+        message: 'Android did not return a screen-capture identifier.',
+      );
+    }
+    return _AndroidLiveCaptureHandle(_media, captureId, backend);
+  }
+}
+
+class _AndroidLiveCaptureHandle implements LiveCaptureHandle {
+  final AndroidMediaChannel _media;
+  final String _captureId;
+  @override
+  final LiveCaptureBackend backend;
+  Future<CapturedMedia>? _stopping;
+
+  _AndroidLiveCaptureHandle(this._media, this._captureId, this.backend);
+
+  @override
+  String get id => _captureId;
+
+  @override
+  Future<CapturedMedia> stop() => _stopping ??= _stop();
+
+  @override
+  Future<void> cancel() async {
+    await (_stopping ??= _cancel());
+  }
+
+  Future<CapturedMedia> _stop() async {
+    final raw = _objectMap(
+      await _media.invoke<Object?>('stopScreenCapture', {
+        'captureId': _captureId,
+      }),
+    );
+    return _mediaFromCaptureResult(raw);
+  }
+
+  Future<CapturedMedia> _cancel() async {
+    await _media.invoke<Object?>('cancelScreenCapture', {
+      'captureId': _captureId,
+    });
+    throw const PlatformServiceException(
+      code: 'live_capture_cancelled',
+      message: 'Live capture was cancelled.',
+    );
+  }
+}
+
+CapturedMedia _mediaFromCaptureResult(Map<String, Object?> raw) {
+  final localPath = raw['localPath'];
+  if (localPath is! String || !p.isAbsolute(localPath)) {
+    throw const PlatformServiceException(
+      code: 'live_capture_contract_mismatch',
+      message: 'Android returned a non-local screen-capture path.',
+    );
+  }
+  final mimeType = raw['mimeType'];
+  return CapturedMedia(
+    localPath: localPath,
+    displayName: raw['displayName'] as String? ?? p.basename(localPath),
+    mimeType: mimeType is String && mimeType.isNotEmpty
+        ? mimeType
+        : 'video/mp4',
+    capturedAtUtc: DateTime.now().toUtc(),
+  );
+}
+
 class AndroidVideoImportService implements VideoImportService {
   final AndroidMediaChannel _media;
   final AndroidVideoFilePicker _pickVideoFile;
@@ -429,8 +536,8 @@ class AndroidVideoImportService implements VideoImportService {
     }
 
     final operationId = const Uuid().v4();
-    final progress = _VideoImportProgressReporter(
-      maximumFrames: effectiveMaximum,
+    final progress = VideoImportProgressReporter(
+      totalFrameLimit: effectiveMaximum,
       byteQuota: byteQuota,
       onProgress: onProgress,
     );
@@ -566,50 +673,6 @@ class AndroidVideoImportService implements VideoImportService {
     );
     if (result == null || result.files.isEmpty) return null;
     return result.files.single;
-  }
-}
-
-class _VideoImportProgressReporter {
-  final int maximumFrames;
-  final int byteQuota;
-  final void Function(VideoImportProgress progress)? onProgress;
-  int? _totalFrames;
-  var _extractedFrames = 0;
-  var _stagedBytes = 0;
-
-  _VideoImportProgressReporter({
-    required this.maximumFrames,
-    required this.byteQuota,
-    required this.onProgress,
-  });
-
-  void report({
-    required int extractedFrames,
-    required int totalFrames,
-    required int stagedBytes,
-  }) {
-    final callback = onProgress;
-    if (callback == null || totalFrames <= 0) return;
-    final boundedTotal = totalFrames.clamp(1, maximumFrames).toInt();
-    _totalFrames ??= boundedTotal;
-    final total = _totalFrames!;
-    final boundedFrames = extractedFrames.clamp(0, total).toInt();
-    final boundedBytes = stagedBytes.clamp(0, byteQuota).toInt();
-    _extractedFrames = boundedFrames < _extractedFrames
-        ? _extractedFrames
-        : boundedFrames;
-    _stagedBytes = boundedBytes < _stagedBytes ? _stagedBytes : boundedBytes;
-    try {
-      callback(
-        VideoImportProgress(
-          extractedFrames: _extractedFrames,
-          totalFrames: total,
-          stagedBytes: _stagedBytes,
-        ),
-      );
-    } catch (_) {
-      // Progress reporting must not interrupt native cleanup or extraction.
-    }
   }
 }
 

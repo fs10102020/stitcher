@@ -1,12 +1,12 @@
 name: Fixture benchmark evidence
 
 # Deterministic fixture correctness runs in Quality gates. This workflow is a
-# manual, advisory timing comparison and baseline refresh. The current CLI
-# compares one sample with a two-sided tolerance; it has no statistical or
-# one-sided comparison mode, so timing changes must never block a PR or release.
-# Run it on a stable hosted runner, review the advisory result, download the
-# baseline.json artifact, and commit it only when the fixture contract is also
-# intentionally unchanged.
+# manual, advisory timing comparison and baseline refresh. The CLI runs an
+# explicitly optimized, warmed, serial sample set and compares its distribution
+# with a one-sided allowance. Timing remains advisory because hosted runner
+# frequency and contention are not a release correctness oracle. Run it on a
+# stable hosted runner, review the JSON, download the baseline.json artifact,
+# and commit it only when the fixture contract is intentionally unchanged.
 on:
   workflow_dispatch:
 
@@ -21,8 +21,8 @@ env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: '1'
   RUST_VERSION: '1.96.0'
-  CARGO_BUILD_JOBS: '2'
-  RAYON_NUM_THREADS: '2'
+  CARGO_BUILD_JOBS: '1'
+  RAYON_NUM_THREADS: '1'
 
 jobs:
   benchmark:
@@ -48,19 +48,23 @@ jobs:
       - name: Compare the timing baseline (advisory only)
         continue-on-error: true
         env:
-          CARGO_BUILD_JOBS: '2'
-          RAYON_NUM_THREADS: '2'
+          CARGO_BUILD_JOBS: '1'
+          RAYON_NUM_THREADS: '1'
         run: |
-          cargo run --locked --bin stitch-cli -- benchmark fixtures/ \
+          cargo run --release --locked --bin stitch-cli -- benchmark fixtures/ \
+            --release-timing --warmup-samples 2 --samples 7 \
+            --cancel-probe --cancel-samples 5 \
             --baseline compare --baseline-path fixtures/baseline.json \
-            --baseline-tolerance 0.50
+            --baseline-tolerance 0.50 --max-regression 0.20
 
       - name: Record a refreshed fixture benchmark baseline
         env:
-          CARGO_BUILD_JOBS: '2'
-          RAYON_NUM_THREADS: '2'
+          CARGO_BUILD_JOBS: '1'
+          RAYON_NUM_THREADS: '1'
         run: |
-          cargo run --locked --bin stitch-cli -- benchmark fixtures/ \
+          cargo run --release --locked --bin stitch-cli -- benchmark fixtures/ \
+            --release-timing --warmup-samples 2 --samples 7 \
+            --cancel-probe --cancel-samples 5 \
             --baseline save --baseline-path fixtures/baseline.json
 
       - uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1 # v4.6.1

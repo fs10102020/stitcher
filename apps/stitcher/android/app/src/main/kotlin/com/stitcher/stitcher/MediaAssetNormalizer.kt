@@ -56,12 +56,12 @@ internal class MediaAssetNormalizer(private val context: Context) {
         ) {
             throw HostBridgeException(
                 code = AndroidMediaErrorCode.UNSUPPORTED_MEDIA_TYPE,
-                message = "Only PNG and JPEG images can be imported.",
+                message = "The selected file is not a supported image.",
                 details =
                     mapOf(
                         "mimeType" to announcedMimeType,
                         "displayName" to announcedDisplayName,
-                        "supportedMimeTypes" to listOf("image/png", "image/jpeg"),
+                        "supportedMimeTypes" to listOf("image/png", "image/jpeg", "image/webp", "image/avif", "image/heic", "image/heif"),
                     ),
             )
         }
@@ -125,21 +125,37 @@ internal class MediaAssetNormalizer(private val context: Context) {
             if (imageFormat == null) {
                 throw HostBridgeException(
                     code = AndroidMediaErrorCode.UNSUPPORTED_IMAGE_DATA,
-                    message = "The imported stream is not encoded as PNG or JPEG.",
+                    message = "The imported stream is not a supported image encoding.",
                     details =
                         mapOf(
                             "mimeType" to announcedMimeType,
                             "displayName" to announcedDisplayName,
-                            "supportedMimeTypes" to listOf("image/png", "image/jpeg"),
+                            "supportedMimeTypes" to listOf("image/png", "image/jpeg", "image/webp", "image/avif", "image/heic", "image/heif"),
                         ),
                 )
             }
             val bounds = decodeBounds(temporary)
             if (bounds.first == null || bounds.second == null) {
+                val decoderUnavailable =
+                    ScreenshotClassifier.requiresOptionalNativeDecoder(imageFormat)
                 throw HostBridgeException(
-                    code = AndroidMediaErrorCode.UNSUPPORTED_IMAGE_DATA,
-                    message = "Android could not recognize the shared item as an image.",
-                    details = mapOf("mimeType" to imageFormat.mimeType),
+                    code =
+                        if (decoderUnavailable) {
+                            AndroidMediaErrorCode.IMAGE_DECODER_UNAVAILABLE
+                        } else {
+                            AndroidMediaErrorCode.UNSUPPORTED_IMAGE_DATA
+                        },
+                    message =
+                        if (decoderUnavailable) {
+                            "Android has no native decoder for ${imageFormat.mimeType}."
+                        } else {
+                            "Android could not recognize the shared item as an image."
+                        },
+                    details =
+                        mapOf(
+                            "mimeType" to imageFormat.mimeType,
+                            "decoderBackend" to if (decoderUnavailable) "android-native" else "unknown",
+                        ),
                 )
             }
             val displayName =

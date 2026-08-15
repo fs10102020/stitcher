@@ -12,6 +12,18 @@ void main() {
   late AppIndexDatabase database;
   late AppIndexRepository repository;
 
+  setUpAll(() {
+    // These tests intentionally create several independent database objects
+    // to exercise schema rejection and quarantine/reopen. Drift's debug
+    // warning is global per database class, so suppress it only for this
+    // proven multi-instance test file; production diagnostics remain enabled.
+    driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
+  });
+
+  tearDownAll(() {
+    driftRuntimeOptions.dontWarnAboutMultipleDatabases = false;
+  });
+
   setUp(() async {
     database = AppIndexDatabase(NativeDatabase.memory());
     repository = AppIndexRepository(database);

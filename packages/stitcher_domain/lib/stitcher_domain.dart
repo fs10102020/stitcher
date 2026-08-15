@@ -76,6 +76,7 @@ enum AnnotationTool {
   solidRedaction,
   imageOverlay,
   watermark,
+  generativeRemoval,
 }
 
 enum EngineAvailability { unavailable, ready }

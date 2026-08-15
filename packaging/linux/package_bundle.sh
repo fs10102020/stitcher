@@ -33,6 +33,15 @@ if [[ ! -x "${cli_path}" ]]; then
   echo "The release CLI is missing or not executable: ${cli_path}" >&2
   exit 1
 fi
+if ! command -v file >/dev/null 2>&1; then
+  echo "The Linux package gate requires the file utility to reject debug-weighted CLI artifacts." >&2
+  exit 1
+fi
+cli_description="$(file -b "${cli_path}")"
+if [[ "${cli_description}" == *"with debug_info"* ]]; then
+  echo "The release CLI contains debug information; pass target/release/stitch-cli." >&2
+  exit 1
+fi
 
 : "${STITCHER_GIT_SHA:?STITCHER_GIT_SHA is required}"
 : "${STITCHER_FLUTTER_VERSION:?STITCHER_FLUTTER_VERSION is required}"
@@ -56,6 +65,10 @@ Commit: ${STITCHER_GIT_SHA}
 Platform: linux-${architecture}
 Source-Date-Epoch: ${source_date_epoch}
 Flutter: ${STITCHER_FLUTTER_VERSION}
+Privacy-Policy: https://github.com/fs10102020/stitcher/blob/main/PRIVACY.md
+Checksum-Manifest: https://github.com/fs10102020/stitcher/releases/download/v${version}/stitcher-${version}-SHA256SUMS.txt
+SBOM: https://github.com/fs10102020/stitcher/releases/download/v${version}/stitcher-${version}-sbom.cdx.json
+Provenance: https://github.com/fs10102020/stitcher/releases/download/v${version}/stitcher-${version}-provenance.json
 EOF
 
 find "${package_root}" -exec touch -h --date="@${source_date_epoch}" {} +
@@ -73,7 +86,7 @@ LC_ALL=C tar \
   --group=0 \
   --numeric-owner \
   --mtime="@${source_date_epoch}" \
-  --use-compress-program="xz -9e --threads=1" \
+  --use-compress-program="xz -6 --threads=1" \
   --directory="${stage_root}" \
   --create \
   --file="${temporary_archive}" \

@@ -277,8 +277,7 @@ int _compareScreenshotFiles(_ScreenshotFile left, _ScreenshotFile right) {
 }
 
 bool _isSupportedImage(String path) {
-  final extension = p.extension(path).toLowerCase();
-  return extension == '.png' || extension == '.jpg' || extension == '.jpeg';
+  return storage_helpers.mimeTypeFor(path)?.startsWith('image/') == true;
 }
 
 String _absoluteOrFallback(String? value, String fallback) {

@@ -6,7 +6,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use tracing_subscriber::EnvFilter;
 
-use stitch_cli::fixture::{canonical_seam_hash, FixtureManifest};
+mod fixture;
+
+use fixture::{canonical_seam_hash, FixtureManifest};
 use stitch_core::alignment;
 use stitch_core::analysis;
 use stitch_core::floating;
@@ -41,6 +43,19 @@ enum CliCompositionMode {
 enum BaselineAction {
     Save,
     Compare,
+}
+
+struct BenchmarkOptions<'a> {
+    json: bool,
+    baseline: Option<BaselineAction>,
+    baseline_path: Option<&'a Path>,
+    baseline_tolerance: f64,
+    cancel_probe: bool,
+    warmup_samples: usize,
+    samples: usize,
+    release_timing: bool,
+    cancel_samples: usize,
+    max_regression: f64,
 }
 
 impl From<CliCompositionMode> for CompositionMode {
@@ -92,6 +107,26 @@ enum Commands {
         /// first progress tick, reporting render-side cancellation latency.
         #[arg(long)]
         cancel_probe: bool,
+        /// Number of complete benchmark runs to discard before measuring.
+        /// Repeated timing requires `--release-timing`.
+        #[arg(long, default_value_t = 0)]
+        warmup_samples: usize,
+        /// Number of complete benchmark runs to measure. Repeated timing
+        /// requires `--release-timing`.
+        #[arg(long, default_value_t = 1)]
+        samples: usize,
+        /// Require an optimized binary and enable the warmed statistical
+        /// timing contract. Invoke the CLI through `cargo run --release`.
+        #[arg(long)]
+        release_timing: bool,
+        /// Number of cancellation probes to measure after cancellation
+        /// warm-up. Repeated probes require `--release-timing`.
+        #[arg(long, default_value_t = 1)]
+        cancel_samples: usize,
+        /// One-sided timing/RSS regression allowance used when comparing a
+        /// warmed baseline. The comparison remains advisory in CI.
+        #[arg(long, default_value = "0.10")]
+        max_regression: f64,
     },
     Compare {
         actual: PathBuf,
@@ -182,13 +217,25 @@ fn main() -> Result<(), anyhow::Error> {
             baseline_path,
             baseline_tolerance,
             cancel_probe,
+            warmup_samples,
+            samples,
+            release_timing,
+            cancel_samples,
+            max_regression,
         } => cmd_benchmark(
             &fixtures_dir,
-            json,
-            baseline,
-            baseline_path.as_deref(),
-            baseline_tolerance,
-            cancel_probe,
+            BenchmarkOptions {
+                json,
+                baseline,
+                baseline_path: baseline_path.as_deref(),
+                baseline_tolerance,
+                cancel_probe,
+                warmup_samples,
+                samples,
+                release_timing,
+                cancel_samples,
+                max_regression,
+            },
         ),
         Commands::Compare {
             actual,
@@ -527,7 +574,7 @@ fn is_supported_image_path(path: &Path) -> bool {
         .is_some_and(|extension| {
             matches!(
                 extension.to_ascii_lowercase().as_str(),
-                "png" | "jpg" | "jpeg"
+                "png" | "jpg" | "jpeg" | "webp" | "avif" | "heic" | "heif"
             )
         })
 }
@@ -556,7 +603,9 @@ fn reorder_paths(paths: &[PathBuf], order: &[usize]) -> Result<Vec<PathBuf>, any
     Ok(reordered)
 }
 
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
+const CURRENT_BENCHMARK_SCHEMA_VERSION: u32 = 2;
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BenchmarkCategoryResult {
     category: String,
@@ -579,9 +628,71 @@ struct BenchmarkCategoryResult {
     rss_high_water_delta_kib: Option<u64>,
 }
 
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BenchmarkMetricStats {
+    sample_count: usize,
+    median_millis: f64,
+    p90_millis: f64,
+    p95_millis: f64,
+    mad_millis: f64,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BenchmarkCategoryTiming {
+    category: String,
+    decode: BenchmarkMetricStats,
+    grouping: BenchmarkMetricStats,
+    alignment: BenchmarkMetricStats,
+    stitch: BenchmarkMetricStats,
+    total: BenchmarkMetricStats,
+    /// Maximum observed process-wide VmHWM increase while this category ran.
+    /// VmHWM is monotonic for a process, so this is a diagnostic high-water
+    /// delta, not an isolated per-category allocation measurement.
+    rss_high_water_delta_kib: Option<u64>,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BenchmarkMetadata {
+    profile: String,
+    operating_system: String,
+    architecture: String,
+    rust_toolchain: String,
+    parallelism: String,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BenchmarkTimingReport {
+    metadata: BenchmarkMetadata,
+    warmup_samples: usize,
+    measured_samples: usize,
+    /// Wall-clock duration for the full command, including discarded warm-up
+    /// runs and cancellation probes. Stage statistics below exclude those
+    /// unrelated control phases.
+    wall_clock_millis: f64,
+    total: BenchmarkMetricStats,
+    categories: Vec<BenchmarkCategoryTiming>,
+    /// Process-wide VmHWM after all benchmark samples, in KiB.
+    peak_rss_kib: Option<u64>,
+    /// Process-wide VmHWM increase from the first measured RSS snapshot, in
+    /// KiB. Warm-up allocations are intentionally included in this process
+    /// lifetime value and are not misrepresented as per-sample allocations.
+    peak_rss_delta_kib: Option<u64>,
+    cancellation: Option<BenchmarkMetricStats>,
+    cancellation_probe_category: Option<String>,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BenchmarkReport {
+    /// Version 1 is the historical single-run report. Version 2 adds the
+    /// explicit warmed timing summary; old reports remain readable because
+    /// benchmark artifacts are diagnostics, not project documents.
+    #[serde(default = "default_benchmark_schema_version")]
+    benchmark_schema_version: u32,
     fixture_count: usize,
     category_count: usize,
     total_millis: f64,
@@ -598,6 +709,15 @@ struct BenchmarkReport {
     /// Fixture category the cancellation probe ran against.
     #[serde(default)]
     cancellation_probe_category: Option<String>,
+    /// Present for both one-run diagnostics and warmed release evidence. A
+    /// one-run debug report is intentionally labelled as such and is not a
+    /// release performance claim.
+    #[serde(default)]
+    timing: Option<BenchmarkTimingReport>,
+}
+
+fn default_benchmark_schema_version() -> u32 {
+    1
 }
 
 /// Current resident set size in KiB, from `/proc/self/status` on Linux.
@@ -624,19 +744,9 @@ fn rss_status_field(field: &str) -> Option<u64> {
     None
 }
 
-fn cmd_benchmark(
-    fixtures_dir: &Path,
-    json: bool,
-    baseline: Option<BaselineAction>,
-    baseline_path: Option<&Path>,
-    baseline_tolerance: f64,
-    cancel_probe: bool,
-) -> Result<(), anyhow::Error> {
+fn run_benchmark_once(fixtures_dir: &Path) -> Result<BenchmarkReport, anyhow::Error> {
     if !fixtures_dir.is_dir() {
         anyhow::bail!("Fixtures directory not found: {}", fixtures_dir.display());
-    }
-    if !baseline_tolerance.is_finite() || baseline_tolerance < 0.0 {
-        anyhow::bail!("baseline tolerance must be finite and non-negative");
     }
 
     let benchmark_start = std::time::Instant::now();
@@ -844,91 +954,10 @@ fn cmd_benchmark(
     }
 
     let peak_rss = peak_rss_kib();
-    let (cancellation_latency_millis, cancellation_probe_category) = if cancel_probe {
-        let Some((category, _)) = &cancellation_probe else {
-            anyhow::bail!("no fixture category available for the cancellation probe");
-        };
-        let manifest = FixtureManifest::load(
-            &fixtures_dir
-                .join(category)
-                .join("manifest.json"),
-        )
-        .map_err(|error| anyhow::anyhow!("{error}"))?;
-        let fixture_dir = fixtures_dir.join(category);
-        let paths: Vec<PathBuf> = manifest
-            .sources
-            .iter()
-            .map(|source| fixture_dir.join(&source.file))
-            .collect();
-        let (mut document, images) = transient_document(&paths, CompositionMode::SmartVertical)?;
-        document.stitches = analyze_transient_stitches(&document.sources, &images)?;
-        document.rebuild_source_placements();
-        let output = tempfile::tempdir()
-            .context("create cancellation probe directory")?
-            .path()
-            .join("probe.png");
-        let options = stitch_render::CompositeOptions {
-            enable_annotations: true,
-            enable_seams: true,
-            enable_floating_removal: true,
-            ..stitch_render::CompositeOptions::default()
-        };
-        let mut cancel_requested_at: Option<std::time::Instant> = None;
-        let mut progress_ticks = 0u32;
-        let probe_start = std::time::Instant::now();
-        let result = stitch_render::tiled_canvas::render_to_file_with_progress(
-            Path::new("."),
-            &document,
-            &output,
-            &options,
-            |_, _| {
-                progress_ticks += 1;
-                // The first tick is the pre-render call; cancel on the second
-                // so the sample measures mid-render unwind, not the trivial
-                // before-any-work path.
-                if progress_ticks >= 2 {
-                    cancel_requested_at.get_or_insert_with(std::time::Instant::now);
-                    false
-                } else {
-                    true
-                }
-            },
-        );
-        let probe_finished = std::time::Instant::now();
-        let latency = cancel_requested_at
-            .map(|requested| {
-                probe_finished
-                    .duration_since(requested)
-                    .as_secs_f64()
-                    * 1000.0
-            })
-            .or_else(|| {
-                // No progress tick at all: report the full probe duration as
-                // the observed latency bound.
-                Some(probe_start.elapsed().as_secs_f64() * 1000.0)
-            });
-        match result {
-            Err(stitch_render::RenderError::Cancelled) => {}
-            Ok(_) => anyhow::bail!(
-                "cancellation probe finished instead of cancelling ({} category)",
-                category
-            ),
-            Err(error) => anyhow::bail!(
-                "cancellation probe failed unexpectedly in {}: {error}",
-                category
-            ),
-        }
-        let latency = latency.context("cancellation probe produced no latency sample")?;
-        eprintln!(
-            "Cancellation probe on {}: {:.2} ms from cancel request to unwind",
-            category, latency
-        );
-        (Some(latency), Some(category.clone()))
-    } else {
-        (None, None)
-    };
+    let cancellation_probe_category = cancellation_probe.map(|(category, _)| category);
 
     let report = BenchmarkReport {
+        benchmark_schema_version: CURRENT_BENCHMARK_SCHEMA_VERSION,
         fixture_count: categories
             .iter()
             .map(|category| category.source_count)
@@ -938,13 +967,72 @@ fn cmd_benchmark(
         categories,
         baseline_rss_kib: baseline_rss,
         peak_rss_kib: peak_rss,
-        cancellation_latency_millis,
+        cancellation_latency_millis: None,
         cancellation_probe_category,
+        timing: None,
     };
-    let baseline_file = baseline_path
+    Ok(report)
+}
+
+fn cmd_benchmark(fixtures_dir: &Path, options: BenchmarkOptions<'_>) -> Result<(), anyhow::Error> {
+    validate_benchmark_options(
+        options.baseline_tolerance,
+        options.warmup_samples,
+        options.samples,
+        options.release_timing,
+        options.cancel_probe,
+        options.cancel_samples,
+        options.max_regression,
+    )?;
+
+    let benchmark_start = std::time::Instant::now();
+    for _ in 0..options.warmup_samples {
+        run_benchmark_once(fixtures_dir)?;
+    }
+
+    let mut runs = Vec::with_capacity(options.samples);
+    for _ in 0..options.samples {
+        runs.push(run_benchmark_once(fixtures_dir)?);
+    }
+
+    let cancellation_category = runs
+        .first()
+        .and_then(|run| run.cancellation_probe_category.clone());
+    let cancellation_latencies = if options.cancel_probe {
+        let category = cancellation_category
+            .as_deref()
+            .context("no fixture category available for the cancellation probe")?;
+        for _ in 0..options.warmup_samples {
+            run_cancellation_probe(fixtures_dir, category)?;
+        }
+        let mut latencies = Vec::with_capacity(options.cancel_samples);
+        for _ in 0..options.cancel_samples {
+            latencies.push(run_cancellation_probe(fixtures_dir, category)?);
+        }
+        Some(latencies)
+    } else {
+        None
+    };
+
+    let profile = if options.release_timing {
+        "release"
+    } else if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release-unprofiled"
+    };
+    let report = aggregate_benchmark_runs(
+        &runs,
+        options.warmup_samples,
+        profile,
+        cancellation_latencies.as_deref().unwrap_or(&[]),
+        benchmark_start.elapsed().as_secs_f64() * 1000.0,
+    )?;
+    let baseline_file = options
+        .baseline_path
         .map(PathBuf::from)
         .unwrap_or_else(|| fixtures_dir.join("benchmark-baseline.json"));
-    if let Some(action) = baseline {
+    if let Some(action) = options.baseline {
         match action {
             BaselineAction::Save => {
                 atomic_write_json(&baseline_file, &report)?;
@@ -964,13 +1052,18 @@ fn cmd_benchmark(
                             baseline_file.display()
                         )
                     })?;
-                compare_benchmark_baseline(&expected, &report, baseline_tolerance)?;
+                compare_benchmark_baseline(
+                    &expected,
+                    &report,
+                    options.baseline_tolerance,
+                    options.max_regression,
+                )?;
                 eprintln!("Benchmark baseline matches {}", baseline_file.display());
             }
         }
     }
     let report_json = serde_json::to_string_pretty(&report)?;
-    if json {
+    if options.json {
         println!("{report_json}");
     } else {
         println!(
@@ -990,6 +1083,311 @@ fn cmd_benchmark(
     Ok(())
 }
 
+fn validate_benchmark_options(
+    baseline_tolerance: f64,
+    warmup_samples: usize,
+    samples: usize,
+    release_timing: bool,
+    cancel_probe: bool,
+    cancel_samples: usize,
+    max_regression: f64,
+) -> Result<(), anyhow::Error> {
+    if !baseline_tolerance.is_finite() || baseline_tolerance < 0.0 {
+        anyhow::bail!("baseline tolerance must be finite and non-negative");
+    }
+    if !max_regression.is_finite() || max_regression < 0.0 {
+        anyhow::bail!("max regression must be finite and non-negative");
+    }
+    if samples == 0 {
+        anyhow::bail!("--samples must be at least 1");
+    }
+    if cancel_samples == 0 {
+        anyhow::bail!("--cancel-samples must be at least 1");
+    }
+    let repeated = warmup_samples > 0 || samples > 1 || (cancel_probe && cancel_samples > 1);
+    if repeated && !release_timing {
+        anyhow::bail!(
+            "repeated timing requires --release-timing; invoke the CLI through `cargo run --release`"
+        );
+    }
+    if release_timing {
+        if cfg!(debug_assertions) {
+            anyhow::bail!(
+                "--release-timing requires an optimized binary; invoke the CLI through `cargo run --release`"
+            );
+        }
+        if warmup_samples == 0 {
+            anyhow::bail!("--release-timing requires at least one warm-up sample");
+        }
+        if samples < 3 {
+            anyhow::bail!("--release-timing requires at least three measured samples");
+        }
+        if cancel_probe && cancel_samples < 3 {
+            anyhow::bail!(
+                "--release-timing requires at least three cancellation samples when --cancel-probe is used"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn run_cancellation_probe(fixtures_dir: &Path, category: &str) -> Result<f64, anyhow::Error> {
+    let manifest = FixtureManifest::load(&fixtures_dir.join(category).join("manifest.json"))
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    let fixture_dir = fixtures_dir.join(category);
+    let paths: Vec<PathBuf> = manifest
+        .sources
+        .iter()
+        .map(|source| fixture_dir.join(&source.file))
+        .collect();
+    let (mut document, images) = transient_document(&paths, CompositionMode::SmartVertical)?;
+    document.stitches = analyze_transient_stitches(&document.sources, &images)?;
+    document.rebuild_source_placements();
+    let temporary = tempfile::tempdir().context("create cancellation probe directory")?;
+    let output = temporary.path().join("probe.png");
+    let options = stitch_render::CompositeOptions {
+        enable_annotations: true,
+        enable_seams: true,
+        enable_floating_removal: true,
+        ..stitch_render::CompositeOptions::default()
+    };
+    let mut cancel_requested_at: Option<std::time::Instant> = None;
+    let mut progress_ticks = 0u32;
+    let probe_start = std::time::Instant::now();
+    let result = stitch_render::tiled_canvas::render_to_file_with_progress(
+        Path::new("."),
+        &document,
+        &output,
+        &options,
+        |_, _| {
+            progress_ticks += 1;
+            // The first tick is the pre-render call; cancel on the second so
+            // the sample measures mid-render unwind, not the trivial
+            // before-any-work path.
+            if progress_ticks >= 2 {
+                cancel_requested_at.get_or_insert_with(std::time::Instant::now);
+                false
+            } else {
+                true
+            }
+        },
+    );
+    let probe_finished = std::time::Instant::now();
+    let latency = cancel_requested_at
+        .map(|requested| probe_finished.duration_since(requested).as_secs_f64() * 1000.0)
+        .unwrap_or_else(|| probe_start.elapsed().as_secs_f64() * 1000.0);
+    match result {
+        Err(stitch_render::RenderError::Cancelled) => {}
+        Ok(_) => anyhow::bail!(
+            "cancellation probe finished instead of cancelling ({} category)",
+            category
+        ),
+        Err(error) => anyhow::bail!(
+            "cancellation probe failed unexpectedly in {}: {error}",
+            category
+        ),
+    }
+    if !latency.is_finite() || latency < 0.0 {
+        anyhow::bail!("cancellation probe produced an invalid latency sample");
+    }
+    eprintln!(
+        "Cancellation probe on {}: {:.2} ms from cancel request to unwind",
+        category, latency
+    );
+    Ok(latency)
+}
+
+fn aggregate_benchmark_runs(
+    runs: &[BenchmarkReport],
+    warmup_samples: usize,
+    profile: &str,
+    cancellation_latencies: &[f64],
+    wall_clock_millis: f64,
+) -> Result<BenchmarkReport, anyhow::Error> {
+    let first = runs
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("benchmark produced no measured samples"))?;
+    if !wall_clock_millis.is_finite() || wall_clock_millis < 0.0 {
+        anyhow::bail!("benchmark wall-clock duration is invalid");
+    }
+    for run in runs.iter().skip(1) {
+        if run.fixture_count != first.fixture_count
+            || run.category_count != first.category_count
+            || run.categories.len() != first.categories.len()
+        {
+            anyhow::bail!("benchmark sample fixture contract changed between runs");
+        }
+    }
+
+    let total_samples: Vec<f64> = runs.iter().map(|run| run.total_millis).collect();
+    let total = summarize_millis(&total_samples)?;
+    let mut report = first.clone();
+    let mut timing_categories = Vec::with_capacity(first.categories.len());
+    for (category_index, first_category) in first.categories.iter().enumerate() {
+        let categories: Vec<&BenchmarkCategoryResult> = runs
+            .iter()
+            .map(|run| &run.categories[category_index])
+            .collect();
+        for category in &categories {
+            if category.category != first_category.category
+                || category.source_count != first_category.source_count
+                || category.group_count != first_category.group_count
+                || category.group_order != first_category.group_order
+                || category.statuses != first_category.statuses
+                || category.offsets_y != first_category.offsets_y
+                || category.seam_hashes != first_category.seam_hashes
+            {
+                anyhow::bail!(
+                    "benchmark sample correctness contract changed for category {}",
+                    first_category.category
+                );
+            }
+        }
+        let decode = summarize_millis(
+            &categories
+                .iter()
+                .map(|category| category.decode_millis)
+                .collect::<Vec<_>>(),
+        )?;
+        let grouping = summarize_millis(
+            &categories
+                .iter()
+                .map(|category| category.grouping_millis)
+                .collect::<Vec<_>>(),
+        )?;
+        let alignment = summarize_millis(
+            &categories
+                .iter()
+                .map(|category| category.alignment_millis)
+                .collect::<Vec<_>>(),
+        )?;
+        let stitch = summarize_millis(
+            &categories
+                .iter()
+                .map(|category| category.stitch_millis)
+                .collect::<Vec<_>>(),
+        )?;
+        let total_category = summarize_millis(
+            &categories
+                .iter()
+                .map(|category| category.total_millis)
+                .collect::<Vec<_>>(),
+        )?;
+        let rss_high_water_delta_kib = categories
+            .iter()
+            .filter_map(|category| category.rss_high_water_delta_kib)
+            .max();
+        timing_categories.push(BenchmarkCategoryTiming {
+            category: first_category.category.clone(),
+            decode: decode.clone(),
+            grouping: grouping.clone(),
+            alignment: alignment.clone(),
+            stitch: stitch.clone(),
+            total: total_category.clone(),
+            rss_high_water_delta_kib,
+        });
+
+        let category = &mut report.categories[category_index];
+        category.decode_millis = decode.median_millis;
+        category.grouping_millis = grouping.median_millis;
+        category.alignment_millis = alignment.median_millis;
+        category.stitch_millis = stitch.median_millis;
+        category.total_millis = total_category.median_millis;
+        category.rss_high_water_delta_kib = rss_high_water_delta_kib;
+    }
+
+    let baseline_rss_kib = first.baseline_rss_kib;
+    let process_peak_rss_kib =
+        peak_rss_kib().or_else(|| runs.iter().filter_map(|run| run.peak_rss_kib).max());
+    let peak_rss_delta_kib = baseline_rss_kib
+        .zip(process_peak_rss_kib)
+        .map(|(baseline, peak)| peak.saturating_sub(baseline));
+    let cancellation = if cancellation_latencies.is_empty() {
+        None
+    } else {
+        Some(summarize_millis(cancellation_latencies)?)
+    };
+    let cancellation_probe_category = report.cancellation_probe_category.clone();
+    report.benchmark_schema_version = CURRENT_BENCHMARK_SCHEMA_VERSION;
+    report.total_millis = total.median_millis;
+    report.baseline_rss_kib = baseline_rss_kib;
+    report.peak_rss_kib = process_peak_rss_kib;
+    report.cancellation_latency_millis = cancellation.as_ref().map(|stats| stats.median_millis);
+    report.cancellation_probe_category = cancellation_probe_category.clone();
+    report.timing = Some(BenchmarkTimingReport {
+        metadata: benchmark_metadata(profile),
+        warmup_samples,
+        measured_samples: runs.len(),
+        wall_clock_millis,
+        total,
+        categories: timing_categories,
+        peak_rss_kib: process_peak_rss_kib,
+        peak_rss_delta_kib,
+        cancellation,
+        cancellation_probe_category,
+    });
+    Ok(report)
+}
+
+fn benchmark_metadata(profile: &str) -> BenchmarkMetadata {
+    let rust_toolchain = std::env::var("RUSTUP_TOOLCHAIN")
+        .or_else(|_| std::env::var("RUST_VERSION"))
+        .unwrap_or_else(|_| "unknown".into());
+    BenchmarkMetadata {
+        profile: profile.into(),
+        operating_system: std::env::consts::OS.into(),
+        architecture: std::env::consts::ARCH.into(),
+        rust_toolchain,
+        parallelism: "serial (one measured sample at a time)".into(),
+    }
+}
+
+fn summarize_millis(samples: &[f64]) -> Result<BenchmarkMetricStats, anyhow::Error> {
+    if samples.is_empty() {
+        anyhow::bail!("cannot summarize an empty benchmark sample set");
+    }
+    if samples
+        .iter()
+        .any(|sample| !sample.is_finite() || *sample < 0.0)
+    {
+        anyhow::bail!("benchmark sample contains a non-finite or negative duration");
+    }
+    let mut sorted = samples.to_vec();
+    sorted.sort_by(|left, right| left.partial_cmp(right).unwrap_or(std::cmp::Ordering::Equal));
+    let median_millis = interpolate_percentile(&sorted, 0.50);
+    let deviations: Vec<f64> = sorted
+        .iter()
+        .map(|sample| (sample - median_millis).abs())
+        .collect();
+    let mut sorted_deviations = deviations;
+    sorted_deviations
+        .sort_by(|left, right| left.partial_cmp(right).unwrap_or(std::cmp::Ordering::Equal));
+    Ok(BenchmarkMetricStats {
+        sample_count: samples.len(),
+        median_millis,
+        p90_millis: interpolate_percentile(&sorted, 0.90),
+        p95_millis: interpolate_percentile(&sorted, 0.95),
+        mad_millis: interpolate_percentile(&sorted_deviations, 0.50),
+    })
+}
+
+fn interpolate_percentile(sorted_samples: &[f64], percentile: f64) -> f64 {
+    debug_assert!(!sorted_samples.is_empty());
+    debug_assert!((0.0..=1.0).contains(&percentile));
+    if sorted_samples.len() == 1 {
+        return sorted_samples[0];
+    }
+    let position = percentile * (sorted_samples.len() - 1) as f64;
+    let lower = position.floor() as usize;
+    let upper = position.ceil() as usize;
+    if lower == upper {
+        sorted_samples[lower]
+    } else {
+        let fraction = position - lower as f64;
+        sorted_samples[lower] + (sorted_samples[upper] - sorted_samples[lower]) * fraction
+    }
+}
+
 fn discover_manifests(root: &Path) -> Result<Vec<(String, PathBuf)>, anyhow::Error> {
     let mut paths = Vec::new();
     discover_manifests_recursive(root, root, &mut paths)?;
@@ -1001,6 +1399,7 @@ fn compare_benchmark_baseline(
     expected: &BenchmarkReport,
     actual: &BenchmarkReport,
     tolerance: f64,
+    max_regression: f64,
 ) -> Result<(), anyhow::Error> {
     if expected.fixture_count != actual.fixture_count
         || expected.category_count != actual.category_count
@@ -1031,6 +1430,19 @@ fn compare_benchmark_baseline(
                 actual_category.category
             );
         }
+    }
+
+    if let Some(expected_timing) = expected.timing.as_ref() {
+        let actual_timing = actual.timing.as_ref().ok_or_else(|| {
+            anyhow::anyhow!(
+                "warmed benchmark baseline requires a warmed timing report; rerun with --release-timing"
+            )
+        })?;
+        compare_warmed_timing_baseline(expected_timing, actual_timing, max_regression)?;
+        return Ok(());
+    }
+
+    for (expected_category, actual_category) in expected.categories.iter().zip(&actual.categories) {
         for (label, expected_millis, actual_millis) in [
             (
                 "decode",
@@ -1081,6 +1493,156 @@ fn compare_benchmark_baseline(
     Ok(())
 }
 
+fn compare_warmed_timing_baseline(
+    expected: &BenchmarkTimingReport,
+    actual: &BenchmarkTimingReport,
+    max_regression: f64,
+) -> Result<(), anyhow::Error> {
+    if expected.metadata.profile != actual.metadata.profile {
+        anyhow::bail!(
+            "warmed benchmark profile differs (expected {}, found {})",
+            expected.metadata.profile,
+            actual.metadata.profile
+        );
+    }
+    if expected.warmup_samples != actual.warmup_samples {
+        anyhow::bail!(
+            "warmed benchmark warm-up count differs (expected {}, found {})",
+            expected.warmup_samples,
+            actual.warmup_samples
+        );
+    }
+    if expected.measured_samples != actual.measured_samples {
+        anyhow::bail!(
+            "warmed benchmark sample count differs (expected {}, found {})",
+            expected.measured_samples,
+            actual.measured_samples
+        );
+    }
+    if expected.categories.len() != actual.categories.len() {
+        anyhow::bail!("warmed benchmark category count differs");
+    }
+    compare_metric_stats("total", &expected.total, &actual.total, max_regression)?;
+    for (expected_category, actual_category) in expected.categories.iter().zip(&actual.categories) {
+        if expected_category.category != actual_category.category {
+            anyhow::bail!(
+                "warmed benchmark category order differs (expected {}, found {})",
+                expected_category.category,
+                actual_category.category
+            );
+        }
+        for (label, expected_stats, actual_stats) in [
+            ("decode", &expected_category.decode, &actual_category.decode),
+            (
+                "grouping",
+                &expected_category.grouping,
+                &actual_category.grouping,
+            ),
+            (
+                "alignment",
+                &expected_category.alignment,
+                &actual_category.alignment,
+            ),
+            ("stitch", &expected_category.stitch, &actual_category.stitch),
+            ("total", &expected_category.total, &actual_category.total),
+        ] {
+            compare_metric_stats(
+                &format!("{} {}", actual_category.category, label),
+                expected_stats,
+                actual_stats,
+                max_regression,
+            )?;
+        }
+        compare_optional_regression(
+            &format!("{} RSS high-water delta", actual_category.category),
+            expected_category.rss_high_water_delta_kib,
+            actual_category.rss_high_water_delta_kib,
+            max_regression,
+        )?;
+    }
+    compare_optional_regression(
+        "peak RSS",
+        expected.peak_rss_kib,
+        actual.peak_rss_kib,
+        max_regression,
+    )?;
+    compare_optional_regression(
+        "peak RSS delta",
+        expected.peak_rss_delta_kib,
+        actual.peak_rss_delta_kib,
+        max_regression,
+    )?;
+    match (&expected.cancellation, &actual.cancellation) {
+        (Some(expected_stats), Some(actual_stats)) => compare_metric_stats(
+            "cancellation latency",
+            expected_stats,
+            actual_stats,
+            max_regression,
+        )?,
+        (None, None) => {}
+        (Some(_), None) | (None, Some(_)) => {
+            anyhow::bail!("cancellation timing presence differs between baselines")
+        }
+    }
+    Ok(())
+}
+
+fn compare_metric_stats(
+    label: &str,
+    expected: &BenchmarkMetricStats,
+    actual: &BenchmarkMetricStats,
+    max_regression: f64,
+) -> Result<(), anyhow::Error> {
+    for (stat_label, expected_value, actual_value) in [
+        ("median", expected.median_millis, actual.median_millis),
+        ("p90", expected.p90_millis, actual.p90_millis),
+        ("p95", expected.p95_millis, actual.p95_millis),
+    ] {
+        if !expected_value.is_finite() || !actual_value.is_finite() {
+            anyhow::bail!("warmed benchmark {label} {stat_label} is non-finite");
+        }
+        let allowance = expected_value.abs().max(1.0) * max_regression;
+        if actual_value > expected_value + allowance {
+            anyhow::bail!(
+                "warmed benchmark {label} {stat_label} regressed from {:.3}ms to {:.3}ms (one-sided allowance {:.1}%)",
+                expected_value,
+                actual_value,
+                max_regression * 100.0
+            );
+        }
+    }
+    if !expected.mad_millis.is_finite() || !actual.mad_millis.is_finite() {
+        anyhow::bail!("warmed benchmark {label} MAD is non-finite");
+    }
+    Ok(())
+}
+
+fn compare_optional_regression(
+    label: &str,
+    expected: Option<u64>,
+    actual: Option<u64>,
+    max_regression: f64,
+) -> Result<(), anyhow::Error> {
+    match (expected, actual) {
+        (Some(expected), Some(actual)) => {
+            let allowance = ((expected as f64).max(1024.0) * max_regression) as u64;
+            if actual > expected.saturating_add(allowance) {
+                anyhow::bail!(
+                    "warmed benchmark {label} regressed from {} KiB to {} KiB (one-sided allowance {:.1}%)",
+                    expected,
+                    actual,
+                    max_regression * 100.0
+                );
+            }
+        }
+        (None, None) => {}
+        (Some(_), None) | (None, Some(_)) => {
+            anyhow::bail!("warmed benchmark {label} availability differs between baselines")
+        }
+    }
+    Ok(())
+}
+
 fn atomic_write_json<T: serde::Serialize>(path: &Path, value: &T) -> Result<(), anyhow::Error> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(parent)?;
@@ -1110,6 +1672,15 @@ fn discover_manifests_recursive(
     for entry in std::fs::read_dir(current)? {
         let path = entry?.path();
         if path.is_dir() {
+            // The fixture tree also contains authoritative contracts for
+            // annotations and recordings. They intentionally have different
+            // schemas and are exercised by their own manifest tests; feeding
+            // them to the grouping benchmark produces a misleading parse
+            // failure instead of running the six image categories.
+            let directory_name = path.file_name().and_then(|name| name.to_str());
+            if matches!(directory_name, Some("annotations" | "video")) {
+                continue;
+            }
             discover_manifests_recursive(root, &path, paths)?;
         } else if path.is_file()
             && path.file_name().and_then(|name| name.to_str()) == Some("manifest.json")
@@ -1719,6 +2290,85 @@ mod tests {
         assert!(current_rss_kib().is_some_and(|value| value > 0));
     }
 
+    #[test]
+    fn benchmark_stats_use_interpolated_percentiles_and_mad() {
+        let stats = summarize_millis(&[1.0, 2.0, 3.0, 4.0]).unwrap();
+        assert_eq!(stats.sample_count, 4);
+        assert_eq!(stats.median_millis, 2.5);
+        assert!((stats.p90_millis - 3.7).abs() < f64::EPSILON);
+        assert!((stats.p95_millis - 3.85).abs() < f64::EPSILON * 4.0);
+        assert_eq!(stats.mad_millis, 1.0);
+
+        let singleton = summarize_millis(&[12.0]).unwrap();
+        assert_eq!(singleton.median_millis, 12.0);
+        assert_eq!(singleton.p90_millis, 12.0);
+        assert_eq!(singleton.p95_millis, 12.0);
+        assert_eq!(singleton.mad_millis, 0.0);
+    }
+
+    #[test]
+    fn benchmark_stats_reject_empty_non_finite_and_negative_samples() {
+        assert!(summarize_millis(&[]).is_err());
+        assert!(summarize_millis(&[f64::NAN]).is_err());
+        assert!(summarize_millis(&[f64::INFINITY]).is_err());
+        assert!(summarize_millis(&[-1.0]).is_err());
+    }
+
+    #[test]
+    fn repeated_benchmark_samples_require_explicit_release_mode() {
+        let error = validate_benchmark_options(0.5, 1, 3, false, false, 1, 0.1).unwrap_err();
+        assert!(error.to_string().contains("--release-timing"));
+        let error = validate_benchmark_options(0.5, 0, 1, false, true, 2, 0.1).unwrap_err();
+        assert!(error.to_string().contains("--release-timing"));
+    }
+
+    #[test]
+    fn historical_benchmark_baseline_remains_readable() {
+        let bytes = std::fs::read("../../fixtures/baseline.json").unwrap();
+        let mut value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let object = value.as_object_mut().unwrap();
+        object.remove("benchmarkSchemaVersion");
+        object.remove("timing");
+        let report: BenchmarkReport = serde_json::from_value(value).unwrap();
+        assert_eq!(report.benchmark_schema_version, 1);
+        assert!(report.timing.is_none());
+        assert_eq!(report.category_count, 6);
+    }
+
+    #[test]
+    fn warmed_report_serializes_explicit_profile_and_statistics() {
+        let stats = summarize_millis(&[1.0, 2.0, 3.0]).unwrap();
+        let timing = BenchmarkTimingReport {
+            metadata: benchmark_metadata("release"),
+            warmup_samples: 2,
+            measured_samples: 3,
+            wall_clock_millis: 20.0,
+            total: stats.clone(),
+            categories: Vec::new(),
+            peak_rss_kib: Some(1024),
+            peak_rss_delta_kib: Some(256),
+            cancellation: Some(stats),
+            cancellation_probe_category: Some("ordinary-scrolls/light".into()),
+        };
+        let json = serde_json::to_value(&timing).unwrap();
+        assert_eq!(json["metadata"]["profile"], "release");
+        assert_eq!(json["warmupSamples"], 2);
+        assert_eq!(json["measuredSamples"], 3);
+        assert!(json["total"]["p95Millis"].is_number());
+        assert_eq!(json["peakRssDeltaKib"], 256);
+    }
+
+    #[test]
+    fn warmed_baseline_comparison_is_one_sided() {
+        let expected = summarize_millis(&[10.0, 10.0, 10.0]).unwrap();
+        let improvement = summarize_millis(&[8.0, 8.0, 8.0]).unwrap();
+        assert!(compare_metric_stats("test", &expected, &improvement, 0.10).is_ok());
+
+        let regression = summarize_millis(&[10.0, 10.0, 12.0]).unwrap();
+        let error = compare_metric_stats("test", &expected, &regression, 0.10).unwrap_err();
+        assert!(error.to_string().contains("regressed"));
+    }
+
     struct TestDirectory(PathBuf);
 
     impl TestDirectory {
@@ -1745,6 +2395,51 @@ mod tests {
         image.save(path).unwrap();
     }
 
+    fn synthetic_benchmark_report(total_millis: f64) -> BenchmarkReport {
+        BenchmarkReport {
+            benchmark_schema_version: CURRENT_BENCHMARK_SCHEMA_VERSION,
+            fixture_count: 1,
+            category_count: 1,
+            total_millis,
+            categories: vec![BenchmarkCategoryResult {
+                category: "synthetic".into(),
+                source_count: 1,
+                group_count: 1,
+                expected_group_count: 1,
+                group_order: vec![vec![0]],
+                statuses: Vec::new(),
+                offsets_y: Vec::new(),
+                seam_hashes: Vec::new(),
+                decode_millis: total_millis / 5.0,
+                grouping_millis: total_millis / 5.0,
+                alignment_millis: total_millis / 5.0,
+                stitch_millis: total_millis / 5.0,
+                total_millis,
+                expected_match: true,
+                rss_high_water_delta_kib: Some(4),
+            }],
+            baseline_rss_kib: Some(100),
+            peak_rss_kib: Some(120),
+            cancellation_latency_millis: None,
+            cancellation_probe_category: Some("synthetic".into()),
+            timing: None,
+        }
+    }
+
+    #[test]
+    fn warmed_aggregation_excludes_discarded_warmup_runs() {
+        let measured = vec![
+            synthetic_benchmark_report(10.0),
+            synthetic_benchmark_report(20.0),
+        ];
+        let report = aggregate_benchmark_runs(&measured, 3, "release", &[], 42.0).unwrap();
+        let timing = report.timing.unwrap();
+        assert_eq!(timing.warmup_samples, 3);
+        assert_eq!(timing.measured_samples, 2);
+        assert_eq!(timing.total.median_millis, 15.0);
+        assert_eq!(report.total_millis, 15.0);
+    }
+
     #[test]
     fn benchmark_accepts_the_documented_positional_fixture_directory() {
         let cli = Cli::try_parse_from(["stitch-cli", "benchmark", "custom-fixtures"]).unwrap();
@@ -1756,6 +2451,11 @@ mod tests {
             baseline_path,
             baseline_tolerance,
             cancel_probe,
+            warmup_samples,
+            samples,
+            release_timing,
+            cancel_samples,
+            max_regression,
         } = cli.command
         else {
             panic!("expected benchmark command");
@@ -1766,6 +2466,11 @@ mod tests {
         assert!(baseline_path.is_none());
         assert_eq!(baseline_tolerance, 0.50);
         assert!(!cancel_probe);
+        assert_eq!(warmup_samples, 0);
+        assert_eq!(samples, 1);
+        assert!(!release_timing);
+        assert_eq!(cancel_samples, 1);
+        assert_eq!(max_regression, 0.10);
     }
 
     #[test]
@@ -1799,7 +2504,22 @@ mod tests {
     #[test]
     fn benchmark_rejects_fixture_directory_without_manifests() {
         let directory = TestDirectory::new();
-        let error = cmd_benchmark(directory.path(), true, None, None, 0.2, false).unwrap_err();
+        let error = cmd_benchmark(
+            directory.path(),
+            BenchmarkOptions {
+                json: true,
+                baseline: None,
+                baseline_path: None,
+                baseline_tolerance: 0.2,
+                cancel_probe: false,
+                warmup_samples: 0,
+                samples: 1,
+                release_timing: false,
+                cancel_samples: 1,
+                max_regression: 0.1,
+            },
+        )
+        .unwrap_err();
         assert!(error.to_string().contains("No fixture manifests found"));
     }
 

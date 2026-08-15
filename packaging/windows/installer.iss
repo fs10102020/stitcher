@@ -45,6 +45,10 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription:
 Root: HKCU; Subkey: "Software\Classes\.png\OpenWithProgids"; ValueType: string; ValueName: "CrossPlatformStitch.Image"; ValueData: ""; Flags: uninsdeletevalue
 Root: HKCU; Subkey: "Software\Classes\.jpg\OpenWithProgids"; ValueType: string; ValueName: "CrossPlatformStitch.Image"; ValueData: ""; Flags: uninsdeletevalue
 Root: HKCU; Subkey: "Software\Classes\.jpeg\OpenWithProgids"; ValueType: string; ValueName: "CrossPlatformStitch.Image"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\.webp\OpenWithProgids"; ValueType: string; ValueName: "CrossPlatformStitch.Image"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\.avif\OpenWithProgids"; ValueType: string; ValueName: "CrossPlatformStitch.Image"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\.heic\OpenWithProgids"; ValueType: string; ValueName: "CrossPlatformStitch.Image"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\.heif\OpenWithProgids"; ValueType: string; ValueName: "CrossPlatformStitch.Image"; ValueData: ""; Flags: uninsdeletevalue
 Root: HKCU; Subkey: "Software\Classes\CrossPlatformStitch.Image"; ValueType: string; ValueName: ""; ValueData: "Cross-Platform Stitch image"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\CrossPlatformStitch.Image\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\stitcher.exe,0"
 Root: HKCU; Subkey: "Software\Classes\CrossPlatformStitch.Image\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\stitcher.exe"" ""%1"""

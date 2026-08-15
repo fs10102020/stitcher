@@ -4,7 +4,8 @@ The fixture tree is the deterministic evidence set for the Rust grouping,
 alignment, seam, and render pipeline. The grouping benchmark contains six
 categories, 18 synthetic PNG sources, and one expected PNG output per category.
 Standalone color and export-format references live beside that benchmark set.
-The images are generated test data, not screenshots supplied by users.
+The images and recordings are generated test data, not screenshots or
+recordings supplied by users.
 
 ## Current Inventory
 
@@ -18,6 +19,8 @@ The images are generated test data, not screenshots supplied by users.
 | `patterned-backgrounds` | Custom background, out-of-order sources, mixed resolution |
 | `color-reference` | Deterministic color-management references: lcms2 `transicc` ICC grid output, FFmpeg/zimg PQ/HLG EOTF and BT.2087 primaries data (see `color-reference/README.md` and `packaging/generate_color_reference.py`) |
 | `export-formats` | A deterministic 64×5,000 RGBA source used by focused PNG/JPEG/PDF/sliced-PNG real-engine journeys (see `export-formats/README.md` and `packaging/generate_export_format_fixture.py`) |
+| `annotations` | Shared document-pixel annotation contract with every annotation type, non-zero crop, CJK text, effect halos, opaque redaction, and managed image overlay (see `annotations/README.md`) |
+| `video` | Three small, hashed 4-second recordings (`sdr-scroll.mp4`, `pq-scroll.mp4`, and `hlg-scroll.mp4`) with a forward scroll, pause, reverse scroll, and staged first-frame probes. The manifest pins sampling timestamps, codec/color metadata, cICP, and source offsets (see `packaging/generate_video_fixtures.py`) |
 
 Each grouping benchmark category contains:
 
@@ -53,29 +56,51 @@ Quality gates run this correctness command without a timing baseline.
 
 ## Timing Evidence
 
-`baseline.json` contains the same correctness fields plus elapsed-time samples.
-Elapsed time is noisy because these small fixtures include process, decoder,
-and FFT-planner warm-up. The current CLI exposes only a single-run,
-two-sided relative `--baseline-tolerance`; it does not expose repeated samples,
-percentiles, a one-sided regression threshold, or a statistical test.
+`baseline.json` contains the correctness fields plus the schema-2 timing
+summary. The release timing mode runs complete fixture passes serially, drops
+the configured warm-up passes, and reports per-stage and total median, p90, p95,
+and median absolute deviation (MAD). With `--cancel-probe`, cancellation is a
+separate mid-render contract: only typed `Cancelled` probes contribute to its
+latency distribution, and a cancelled render can never count as a successful
+timed export.
 
-For that reason, baseline comparison is advisory and is not a PR or release
-gate. The manual `.github/workflows/benchmark.yml` workflow compares the
-committed baseline with `--baseline compare --baseline-tolerance 0.50` using a
-non-blocking step, then produces a candidate baseline artifact. Review timing
-changes on a stable runner and do not overwrite the committed baseline merely
-to hide a regression.
+The RSS fields come from Linux `/proc/self/status`: `VmRSS` before the run and
+process-wide monotonic `VmHWM` after it. Per-category RSS values are diagnostic
+high-water deltas, not isolated allocator ownership. Warm-up allocations remain
+part of the process lifetime peak, which is called out in the JSON rather than
+quietly presented as a per-sample number. Other operating systems may report
+null RSS fields.
 
-To record a candidate baseline locally:
+The ordinary correctness command is intentionally allowed to be a cheap
+single-run debug invocation. It emits a timing object labelled `debug`, which
+is not a release performance claim. Repeated timing is rejected unless the
+binary is optimized and `--release-timing` is supplied:
 
 ```bash
-CARGO_BUILD_JOBS=2 RAYON_NUM_THREADS=2 \
-  cargo run --locked --bin stitch-cli -- benchmark fixtures/ \
+CARGO_BUILD_JOBS=1 RAYON_NUM_THREADS=1 \
+  cargo run --release --locked --bin stitch-cli -- benchmark fixtures/ --json \
+    --release-timing --warmup-samples 2 --samples 7 \
+    --cancel-probe --cancel-samples 5
+```
+
+`--baseline compare` uses the old two-sided `--baseline-tolerance` only for
+historical schema-1 baselines. Schema-2 baselines use the explicit one-sided
+`--max-regression` allowance across timing medians/tails, RSS, and cancellation
+latency; MAD remains a reported stability diagnostic rather than a veto by
+itself. The manual `.github/workflows/benchmark.yml` workflow runs this
+comparison non-blocking and then uploads a refreshed candidate baseline.
+Review correctness and timing independently on a stable runner; never replace
+the committed baseline merely to conceal a regression or treat a laptop sample
+as a cross-machine throughput claim.
+
+To record a candidate baseline locally, use the same command with:
+
+```bash
     --baseline save --baseline-path fixtures/baseline.json
 ```
 
-Review the correctness fields and timing fields separately before replacing the
-committed file. Do not use timing values as a cross-machine performance claim.
+Keep the exact command, toolchain, profile, warm-up count, sample count, and
+host metadata with any performance discussion.
 
 ## Adding Evidence
 
@@ -89,7 +114,14 @@ committed file. Do not use timing values as a cross-machine performance claim.
    intentionally changes.
 
 Do not add personal screenshots, recordings, proprietary app captures, or
-secrets. Do not change timing fields by hand. There is no checked-in recording
-or HDR video fixture yet; that remains a coverage gap, not a passing
-placeholder. Add such evidence only with real inputs, expected outputs, and a
-runnable test path.
+secrets. Do not change timing fields, hashes, or codec metadata by hand. The
+recording fixtures are checked with:
+
+```bash
+python3 packaging/generate_video_fixtures.py --check
+```
+
+The checker requires the locally installed `ffprobe` to agree with the
+manifest. Regenerate only with the generator, then review the resulting
+metadata and hashes. A fixture binary without an extraction, selector, and
+cleanup oracle is not evidence.

@@ -19,7 +19,7 @@ chmod 0755 "${temporary}/bin/git"
 printf '%s\n' '#!/usr/bin/env bash' \
   'set -euo pipefail' \
   '[[ "${1:-}" == api ]] || exit 2' \
-  'printf '\''{"verification":{"verified":true,"reason":"valid","signature":"%s"},"object":{"type":"commit","sha":"%s"},"tagger":{"email":"%s"}}\n'\'' "${TAG_SIGNATURE:-}" "${GITHUB_SHA}" "${TAG_EMAIL:-release@example.test}"' > "${temporary}/bin/gh"
+  'printf '\''{"verification":{"verified":%s,"reason":"%s","signature":"%s"},"object":{"type":"commit","sha":"%s"},"tagger":{"email":"%s"}}\n'\'' "${TAG_VERIFIED:-true}" "${TAG_REASON:-valid}" "${TAG_SIGNATURE:-}" "${GITHUB_SHA}" "${TAG_EMAIL:-release@example.test}"' > "${temporary}/bin/gh"
 chmod 0755 "${temporary}/bin/gh"
 
 printf '%s\n' '#!/usr/bin/env bash' \
@@ -35,26 +35,45 @@ export GITHUB_REPOSITORY="example/stitcher"
 export GH_TOKEN="test-token"
 
 allowlist="${temporary}/allowlist"
-printf '%s\n' 'email:release@example.test' > "${allowlist}"
-TAG_EMAIL="release@example.test" TAG_SIGNATURE="" "${script}" "${allowlist}" >/dev/null
-
 printf '%s\n' 'fingerprint:0123456789abcdef0123456789abcdef01234567' > "${allowlist}"
 TAG_EMAIL="other@example.test" TAG_SIGNATURE="test-signature" "${script}" "${allowlist}" >/dev/null
 
-printf '%s\n' 'email:other@example.test' > "${allowlist}"
-if TAG_EMAIL="release@example.test" TAG_SIGNATURE="" "${script}" "${allowlist}" >/dev/null 2>&1; then
-  printf '%s\n' 'expected an unallowlisted tagger email to fail' >&2
+if TAG_EMAIL="other@example.test" TAG_SIGNATURE="" "${script}" "${allowlist}" >/dev/null 2>&1; then
+  printf '%s\n' 'expected a signed tag without a signature payload to fail' >&2
   exit 1
 fi
 
-if TAG_MODE=lightweight TAG_EMAIL="release@example.test" "${script}" "${allowlist}" >/dev/null 2>&1; then
+if TAG_EMAIL="other@example.test" TAG_SIGNATURE="test-signature" TAG_VERIFIED=false "${script}" "${allowlist}" >/dev/null 2>&1; then
+  printf '%s\n' 'expected a GitHub-unverified tag to fail' >&2
+  exit 1
+fi
+
+printf '%s\n' 'email:other@example.test' > "${allowlist}"
+if TAG_EMAIL="release@example.test" TAG_SIGNATURE="test-signature" "${script}" "${allowlist}" >/dev/null 2>&1; then
+  printf '%s\n' 'expected an email-only signer allowlist to fail' >&2
+  exit 1
+fi
+
+printf '%s\n' 'status: pending' > "${allowlist}"
+if TAG_EMAIL="release@example.test" TAG_SIGNATURE="test-signature" "${script}" "${allowlist}" >/dev/null 2>&1; then
+  printf '%s\n' 'expected pending signer enrollment to fail' >&2
+  exit 1
+fi
+
+printf '%s\n' 'fingerprint:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' > "${allowlist}"
+if TAG_EMAIL="release@example.test" TAG_SIGNATURE="test-signature" "${script}" "${allowlist}" >/dev/null 2>&1; then
+  printf '%s\n' 'expected an unallowlisted issuer fingerprint to fail' >&2
+  exit 1
+fi
+
+if TAG_MODE=lightweight TAG_EMAIL="release@example.test" TAG_SIGNATURE="test-signature" "${script}" "${allowlist}" >/dev/null 2>&1; then
   printf '%s\n' 'expected a lightweight tag to fail' >&2
   exit 1
 fi
 
-printf '%s\n' 'email:release@example.test' > "${allowlist}"
+printf '%s\n' 'fingerprint:0123456789abcdef0123456789abcdef01234567' > "${allowlist}"
 if TAG_COMMIT_SHA="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" \
-  TAG_EMAIL="release@example.test" "${script}" "${allowlist}" >/dev/null 2>&1; then
+  TAG_EMAIL="release@example.test" TAG_SIGNATURE="test-signature" "${script}" "${allowlist}" >/dev/null 2>&1; then
   printf '%s\n' 'expected a tag target SHA mismatch to fail' >&2
   exit 1
 fi

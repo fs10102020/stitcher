@@ -1033,17 +1033,6 @@ class $ExportPresetsTable extends ExportPresets
       'CHECK ("flatten_annotations" IN (0, 1))',
     ),
   );
-  static const VerificationMeta _createdAtUtcMeta = const VerificationMeta(
-    'createdAtUtc',
-  );
-  @override
-  late final GeneratedColumn<DateTime> createdAtUtc = GeneratedColumn<DateTime>(
-    'created_at_utc',
-    aliasedName,
-    false,
-    type: DriftSqlType.dateTime,
-    requiredDuringInsert: true,
-  );
   @override
   List<GeneratedColumn> get $columns => [
     id,
@@ -1054,7 +1043,6 @@ class $ExportPresetsTable extends ExportPresets
     sliceHeight,
     includeBorders,
     flattenAnnotations,
-    createdAtUtc,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -1135,17 +1123,6 @@ class $ExportPresetsTable extends ExportPresets
     } else if (isInserting) {
       context.missing(_flattenAnnotationsMeta);
     }
-    if (data.containsKey('created_at_utc')) {
-      context.handle(
-        _createdAtUtcMeta,
-        createdAtUtc.isAcceptableOrUnknown(
-          data['created_at_utc']!,
-          _createdAtUtcMeta,
-        ),
-      );
-    } else if (isInserting) {
-      context.missing(_createdAtUtcMeta);
-    }
     return context;
   }
 
@@ -1187,10 +1164,6 @@ class $ExportPresetsTable extends ExportPresets
         DriftSqlType.bool,
         data['${effectivePrefix}flatten_annotations'],
       )!,
-      createdAtUtc: attachedDatabase.typeMapping.read(
-        DriftSqlType.dateTime,
-        data['${effectivePrefix}created_at_utc'],
-      )!,
     );
   }
 
@@ -1209,7 +1182,6 @@ class ExportPresetRow extends DataClass implements Insertable<ExportPresetRow> {
   final int? sliceHeight;
   final bool includeBorders;
   final bool flattenAnnotations;
-  final DateTime createdAtUtc;
   const ExportPresetRow({
     required this.id,
     required this.name,
@@ -1219,7 +1191,6 @@ class ExportPresetRow extends DataClass implements Insertable<ExportPresetRow> {
     this.sliceHeight,
     required this.includeBorders,
     required this.flattenAnnotations,
-    required this.createdAtUtc,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -1238,7 +1209,6 @@ class ExportPresetRow extends DataClass implements Insertable<ExportPresetRow> {
     }
     map['include_borders'] = Variable<bool>(includeBorders);
     map['flatten_annotations'] = Variable<bool>(flattenAnnotations);
-    map['created_at_utc'] = Variable<DateTime>(createdAtUtc);
     return map;
   }
 
@@ -1258,7 +1228,6 @@ class ExportPresetRow extends DataClass implements Insertable<ExportPresetRow> {
           : Value(sliceHeight),
       includeBorders: Value(includeBorders),
       flattenAnnotations: Value(flattenAnnotations),
-      createdAtUtc: Value(createdAtUtc),
     );
   }
 
@@ -1276,7 +1245,6 @@ class ExportPresetRow extends DataClass implements Insertable<ExportPresetRow> {
       sliceHeight: serializer.fromJson<int?>(json['sliceHeight']),
       includeBorders: serializer.fromJson<bool>(json['includeBorders']),
       flattenAnnotations: serializer.fromJson<bool>(json['flattenAnnotations']),
-      createdAtUtc: serializer.fromJson<DateTime>(json['createdAtUtc']),
     );
   }
   @override
@@ -1291,7 +1259,6 @@ class ExportPresetRow extends DataClass implements Insertable<ExportPresetRow> {
       'sliceHeight': serializer.toJson<int?>(sliceHeight),
       'includeBorders': serializer.toJson<bool>(includeBorders),
       'flattenAnnotations': serializer.toJson<bool>(flattenAnnotations),
-      'createdAtUtc': serializer.toJson<DateTime>(createdAtUtc),
     };
   }
 
@@ -1304,7 +1271,6 @@ class ExportPresetRow extends DataClass implements Insertable<ExportPresetRow> {
     Value<int?> sliceHeight = const Value.absent(),
     bool? includeBorders,
     bool? flattenAnnotations,
-    DateTime? createdAtUtc,
   }) => ExportPresetRow(
     id: id ?? this.id,
     name: name ?? this.name,
@@ -1314,7 +1280,6 @@ class ExportPresetRow extends DataClass implements Insertable<ExportPresetRow> {
     sliceHeight: sliceHeight.present ? sliceHeight.value : this.sliceHeight,
     includeBorders: includeBorders ?? this.includeBorders,
     flattenAnnotations: flattenAnnotations ?? this.flattenAnnotations,
-    createdAtUtc: createdAtUtc ?? this.createdAtUtc,
   );
   ExportPresetRow copyWithCompanion(ExportPresetsCompanion data) {
     return ExportPresetRow(
@@ -1334,9 +1299,6 @@ class ExportPresetRow extends DataClass implements Insertable<ExportPresetRow> {
       flattenAnnotations: data.flattenAnnotations.present
           ? data.flattenAnnotations.value
           : this.flattenAnnotations,
-      createdAtUtc: data.createdAtUtc.present
-          ? data.createdAtUtc.value
-          : this.createdAtUtc,
     );
   }
 
@@ -1350,8 +1312,7 @@ class ExportPresetRow extends DataClass implements Insertable<ExportPresetRow> {
           ..write('maxDimension: $maxDimension, ')
           ..write('sliceHeight: $sliceHeight, ')
           ..write('includeBorders: $includeBorders, ')
-          ..write('flattenAnnotations: $flattenAnnotations, ')
-          ..write('createdAtUtc: $createdAtUtc')
+          ..write('flattenAnnotations: $flattenAnnotations')
           ..write(')'))
         .toString();
   }
@@ -1366,7 +1327,6 @@ class ExportPresetRow extends DataClass implements Insertable<ExportPresetRow> {
     sliceHeight,
     includeBorders,
     flattenAnnotations,
-    createdAtUtc,
   );
   @override
   bool operator ==(Object other) =>
@@ -1379,8 +1339,7 @@ class ExportPresetRow extends DataClass implements Insertable<ExportPresetRow> {
           other.maxDimension == this.maxDimension &&
           other.sliceHeight == this.sliceHeight &&
           other.includeBorders == this.includeBorders &&
-          other.flattenAnnotations == this.flattenAnnotations &&
-          other.createdAtUtc == this.createdAtUtc);
+          other.flattenAnnotations == this.flattenAnnotations);
 }
 
 class ExportPresetsCompanion extends UpdateCompanion<ExportPresetRow> {
@@ -1392,7 +1351,6 @@ class ExportPresetsCompanion extends UpdateCompanion<ExportPresetRow> {
   final Value<int?> sliceHeight;
   final Value<bool> includeBorders;
   final Value<bool> flattenAnnotations;
-  final Value<DateTime> createdAtUtc;
   final Value<int> rowid;
   const ExportPresetsCompanion({
     this.id = const Value.absent(),
@@ -1403,7 +1361,6 @@ class ExportPresetsCompanion extends UpdateCompanion<ExportPresetRow> {
     this.sliceHeight = const Value.absent(),
     this.includeBorders = const Value.absent(),
     this.flattenAnnotations = const Value.absent(),
-    this.createdAtUtc = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   ExportPresetsCompanion.insert({
@@ -1415,14 +1372,12 @@ class ExportPresetsCompanion extends UpdateCompanion<ExportPresetRow> {
     this.sliceHeight = const Value.absent(),
     required bool includeBorders,
     required bool flattenAnnotations,
-    required DateTime createdAtUtc,
     this.rowid = const Value.absent(),
   }) : id = Value(id),
        name = Value(name),
        format = Value(format),
        includeBorders = Value(includeBorders),
-       flattenAnnotations = Value(flattenAnnotations),
-       createdAtUtc = Value(createdAtUtc);
+       flattenAnnotations = Value(flattenAnnotations);
   static Insertable<ExportPresetRow> custom({
     Expression<String>? id,
     Expression<String>? name,
@@ -1432,7 +1387,6 @@ class ExportPresetsCompanion extends UpdateCompanion<ExportPresetRow> {
     Expression<int>? sliceHeight,
     Expression<bool>? includeBorders,
     Expression<bool>? flattenAnnotations,
-    Expression<DateTime>? createdAtUtc,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -1444,7 +1398,6 @@ class ExportPresetsCompanion extends UpdateCompanion<ExportPresetRow> {
       if (sliceHeight != null) 'slice_height': sliceHeight,
       if (includeBorders != null) 'include_borders': includeBorders,
       if (flattenAnnotations != null) 'flatten_annotations': flattenAnnotations,
-      if (createdAtUtc != null) 'created_at_utc': createdAtUtc,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -1458,7 +1411,6 @@ class ExportPresetsCompanion extends UpdateCompanion<ExportPresetRow> {
     Value<int?>? sliceHeight,
     Value<bool>? includeBorders,
     Value<bool>? flattenAnnotations,
-    Value<DateTime>? createdAtUtc,
     Value<int>? rowid,
   }) {
     return ExportPresetsCompanion(
@@ -1470,7 +1422,6 @@ class ExportPresetsCompanion extends UpdateCompanion<ExportPresetRow> {
       sliceHeight: sliceHeight ?? this.sliceHeight,
       includeBorders: includeBorders ?? this.includeBorders,
       flattenAnnotations: flattenAnnotations ?? this.flattenAnnotations,
-      createdAtUtc: createdAtUtc ?? this.createdAtUtc,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -1502,9 +1453,6 @@ class ExportPresetsCompanion extends UpdateCompanion<ExportPresetRow> {
     if (flattenAnnotations.present) {
       map['flatten_annotations'] = Variable<bool>(flattenAnnotations.value);
     }
-    if (createdAtUtc.present) {
-      map['created_at_utc'] = Variable<DateTime>(createdAtUtc.value);
-    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -1522,7 +1470,6 @@ class ExportPresetsCompanion extends UpdateCompanion<ExportPresetRow> {
           ..write('sliceHeight: $sliceHeight, ')
           ..write('includeBorders: $includeBorders, ')
           ..write('flattenAnnotations: $flattenAnnotations, ')
-          ..write('createdAtUtc: $createdAtUtc, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -2126,7 +2073,6 @@ typedef $$ExportPresetsTableCreateCompanionBuilder =
       Value<int?> sliceHeight,
       required bool includeBorders,
       required bool flattenAnnotations,
-      required DateTime createdAtUtc,
       Value<int> rowid,
     });
 typedef $$ExportPresetsTableUpdateCompanionBuilder =
@@ -2139,7 +2085,6 @@ typedef $$ExportPresetsTableUpdateCompanionBuilder =
       Value<int?> sliceHeight,
       Value<bool> includeBorders,
       Value<bool> flattenAnnotations,
-      Value<DateTime> createdAtUtc,
       Value<int> rowid,
     });
 
@@ -2189,11 +2134,6 @@ class $$ExportPresetsTableFilterComposer
 
   ColumnFilters<bool> get flattenAnnotations => $composableBuilder(
     column: $table.flattenAnnotations,
-    builder: (column) => ColumnFilters(column),
-  );
-
-  ColumnFilters<DateTime> get createdAtUtc => $composableBuilder(
-    column: $table.createdAtUtc,
     builder: (column) => ColumnFilters(column),
   );
 }
@@ -2246,11 +2186,6 @@ class $$ExportPresetsTableOrderingComposer
     column: $table.flattenAnnotations,
     builder: (column) => ColumnOrderings(column),
   );
-
-  ColumnOrderings<DateTime> get createdAtUtc => $composableBuilder(
-    column: $table.createdAtUtc,
-    builder: (column) => ColumnOrderings(column),
-  );
 }
 
 class $$ExportPresetsTableAnnotationComposer
@@ -2291,11 +2226,6 @@ class $$ExportPresetsTableAnnotationComposer
 
   GeneratedColumn<bool> get flattenAnnotations => $composableBuilder(
     column: $table.flattenAnnotations,
-    builder: (column) => column,
-  );
-
-  GeneratedColumn<DateTime> get createdAtUtc => $composableBuilder(
-    column: $table.createdAtUtc,
     builder: (column) => column,
   );
 }
@@ -2345,7 +2275,6 @@ class $$ExportPresetsTableTableManager
                 Value<int?> sliceHeight = const Value.absent(),
                 Value<bool> includeBorders = const Value.absent(),
                 Value<bool> flattenAnnotations = const Value.absent(),
-                Value<DateTime> createdAtUtc = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => ExportPresetsCompanion(
                 id: id,
@@ -2356,7 +2285,6 @@ class $$ExportPresetsTableTableManager
                 sliceHeight: sliceHeight,
                 includeBorders: includeBorders,
                 flattenAnnotations: flattenAnnotations,
-                createdAtUtc: createdAtUtc,
                 rowid: rowid,
               ),
           createCompanionCallback:
@@ -2369,7 +2297,6 @@ class $$ExportPresetsTableTableManager
                 Value<int?> sliceHeight = const Value.absent(),
                 required bool includeBorders,
                 required bool flattenAnnotations,
-                required DateTime createdAtUtc,
                 Value<int> rowid = const Value.absent(),
               }) => ExportPresetsCompanion.insert(
                 id: id,
@@ -2380,7 +2307,6 @@ class $$ExportPresetsTableTableManager
                 sliceHeight: sliceHeight,
                 includeBorders: includeBorders,
                 flattenAnnotations: flattenAnnotations,
-                createdAtUtc: createdAtUtc,
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0

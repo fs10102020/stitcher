@@ -1,6 +1,8 @@
 /// This is copied from Cargokit (which is the official way to use it currently)
 /// Details: https://fzyzcjy.github.io/flutter_rust_bridge/manual/integrate/builtin
 
+import 'dart:io';
+
 import 'package:collection/collection.dart';
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as path;
@@ -122,16 +124,29 @@ class RustBuilder {
     Rustup rustup,
   ) {
     final toolchain = _toolchain;
+    final offline = Platform.environment['CARGOKIT_OFFLINE'] == '1';
     if (rustup.installedTargets(toolchain) == null) {
+      if (offline) {
+        throw BuildException(
+            'Cargokit offline mode requires the Rust toolchain to be prepared.');
+      }
       rustup.installToolchain(toolchain);
     }
     if (toolchain == 'nightly') {
       rustup.installRustSrcForNightly();
     }
     if (!rustup.installedTargets(toolchain)!.contains(target.rust)) {
+      if (offline) {
+        throw BuildException(
+            'Cargokit offline mode requires the Rust target to be prepared: ${target.rust}');
+      }
       rustup.installTarget(target.rust, toolchain: toolchain);
     }
     if (environment.glibcVersion != null) {
+      if (offline) {
+        throw BuildException(
+            'Cargokit offline mode cannot install cargo-zigbuild.');
+      }
       rustup.installZigBuild(toolchain);
     }
   }
@@ -167,8 +182,15 @@ class RustBuilder {
                 : ""),
         '--target-dir',
         environment.targetTempDir,
+        '--locked',
       ],
-      environment: await _buildEnvironment(),
+      environment: {
+        ...await _buildEnvironment(),
+        'CARGO_NET_OFFLINE': 'true',
+        'CARGO_TERM_COLOR': 'never',
+        if (Platform.environment['SOURCE_DATE_EPOCH'] != null)
+          'SOURCE_DATE_EPOCH': Platform.environment['SOURCE_DATE_EPOCH']!,
+      },
     );
     return path.join(
       environment.targetTempDir,
@@ -201,6 +223,10 @@ class RustBuilder {
         target: target,
       );
       if (!env.ndkIsInstalled() && environment.javaHome != null) {
+        if (Platform.environment['CARGOKIT_OFFLINE'] == '1') {
+          throw BuildException(
+              'Cargokit offline mode requires the Android NDK to be prepared.');
+        }
         env.installNdk(javaHome: environment.javaHome!);
       }
       return env.buildEnvironment();

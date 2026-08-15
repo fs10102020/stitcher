@@ -13,7 +13,8 @@ and artifact evidence described in [RELEASING.md](RELEASING.md).
 - Added static fixture-manifest evidence and package/release validation to the
   quality workflow.
 - Clarified current platform evidence, recording backend prerequisites,
-  no-migration policy, deferred features, and local retention behavior.
+  no-migration policy, expanded capability targets, and local retention
+  behavior.
 - Added a persisted Linux three-source editing journey covering seam correction,
   opaque redaction, crop, reorder, export, close, and reopen.
 - Added independent real-engine PNG, JPEG, PDF, and sliced-PNG journeys with
@@ -23,6 +24,107 @@ and artifact evidence described in [RELEASING.md](RELEASING.md).
   single/multiple share-intent intake with durable queue acknowledgement.
 - Added a narrowly scoped, token-gated, read-only Android debug evidence seam;
   it is unavailable in non-debuggable builds.
+- Added deterministic SDR, PQ, and HLG recording fixtures with manifest,
+  timestamp, selection, direction-boundary, and HDR tone-map contracts.
+- Added real desktop recording staging/selection evidence for quota,
+  cancellation, malformed input, and cleanup, plus the API 34 Android native
+  SDR staging journey with explicit typed HDR decoder limitations.
+- Added the shared all-types annotation parity fixture with CJK text, crop
+  offsets, managed image overlays, effect halos, opaque redaction, and
+  representative 0.5x/1x/2x Rust region checks, plus compact/expanded/cropped
+  Flutter editor goldens using the real managed overlay asset.
+- Corrected Flutter annotation preview crop scaling, persisted rotation,
+  shape alpha, arrowheads, bundled CJK fallback, bounded blur/pixelate
+  previews, and z-order painting so overlapping annotations follow document
+  order instead of being flattened into a final vector layer.
+- Added sequential targeted LCOV gates for project/recovery validation,
+  operation cancellation, render budgets, release validators, and Android,
+  desktop, and platform adapters; generated FRB/Drift/localization records
+  are excluded from thresholds and stable Rust uses explicit line thresholds
+  plus branch-sensitive tests.
+- Replaced single-run debug benchmark timing with an explicit optimized,
+  warmed, serial fixture mode that reports median/p90/p95/MAD, process RSS
+  high-water semantics, typed cancellation latency distributions, and an
+  advisory one-sided schema-2 baseline comparison; the historical schema-1
+  correctness baseline remains readable.
+- Added a debug-only, token-gated Android memory evidence sampler for bounded
+  PNG/JPEG/PDF/sliced exports and SDR/PQ/HLG recording staging. The host runner
+  classifies physical devices with adb, caps sampling and never boots an
+  emulator; the current local run records a typed `no_connected_device`
+  receipt rather than claiming physical measurements.
+- Capped the Android verification profile for the constrained development host
+  at a 1.5 GiB emulator, Gradle `-Xmx2G`, one worker, and no Gradle daemon.
+- Replaced email-based release signer matching with exact full PGP issuer
+  fingerprints, added an explicit pending-enrollment block, and put the
+  Android, Windows, and publication jobs behind named GitHub Environments.
+- Added CODEOWNERS and a checked-in repository-security baseline for branch
+  protection, workflow/signing review, protected environments, and private
+  vulnerability reporting. GitHub-side settings remain explicitly open until
+  their administrative evidence exists.
+- Centralized final package trust checks: APK/AAB signer digests, exact Android
+  identity/version/ABI/permissions, desktop commit/source-epoch/Flutter
+  metadata, and bounded artifact-content scans for undeclared executables,
+  symbols, key material, caches, and bundled FFmpeg.
+- Added a deterministic CycloneDX SBOM and license policy covering the locked
+  Cargo, Dart, Gradle, toolchain, and commit-pinned workflow inputs. License
+  records with no SPDX metadata remain explicit `NOASSERTION` review items;
+  generated evidence is path-free and byte-stable for the same commit, epoch,
+  and toolchain.
+- Added commit-bound release provenance that hashes every platform asset,
+  checksum sidecar, and SBOM, plus a least-privilege GitHub provenance-
+  attestation job. Local provenance stays blocked until a real release signer
+  is enrolled; dry runs still generate and verify the complete local dossier.
+- Added a committed Android Gradle dependency lock, exact pins for Flutter's
+  dynamic integration-test AndroidX ranges, and a locked runner template for
+  Cargokit. The real Cargokit wrapper now has an offline/no-install probe and
+  refuses toolchain or SDK installation fallback when offline mode is active.
+- Added the store acceptance ledger, stable privacy URL contract, reviewed
+  `en-US` listing inventory, engineering screenshot candidates, 1024x500
+  feature graphic, AppStream pedantic check, Flatpak ownership boundary,
+  monotonic MSIX version mapping, and release-shaped AUR `.SRCINFO` generation
+  and validation.
+- Added the binding expanded-capability slice: a bounded OpenCV reference
+  receipt, real WebP/AVIF fixtures with malformed and oversized rejection,
+  explicit AVIF/HEIF decoder-unavailable errors, expanded platform MIME/file
+  associations, and streamed cloud/plugin cancellation, size, digest,
+  traversal, symlink, and temporary-file recovery tests.
+- Replaced desktop full-page web capture's tall-viewport approximation with a
+  bounded Chromium CDP scroll/stitch backend and loopback receipt; added the
+  fake-service Tools journey for capture, web capture, OCR copy, mockups,
+  cloud push, plugin approval/isolation, localized unavailable/error states,
+  and disposal cleanup. Added the machine-checked cross-platform capability
+  matrix and required HTTPS/bearer authentication for production cloud sync.
+- Refreshed the responsive home-shell and annotation-editor goldens for the
+  Tools destination and generative-removal fixture coverage; the serialized
+  local handoff now includes the full 97-test app suite, package gates, the
+  Linux debug build, and the real Linux integration journey.
+- Removed F-Droid recipe bootstrap/network operations, added the typed
+  network-restricted runner, and added shared package metadata links for the
+  checksum manifest, SBOM, provenance, and privacy policy. Provider, native
+  install, clean-environment, signing, and two-person review receipts remain
+  explicit release gates.
+- Hardened asynchronous Drift index recovery so failed repository-created
+  executors close before quarantine, isolated the intentional multi-instance
+  test warning, and added warning-free bootstrap/reopen coverage.
+- Added a checked-in Android host-gate wrapper that validates Flutter/Dart,
+  SDK, and JDK roots, keeps Cargokit offline, and bounds Gradle/Cargo work for
+  constrained hosts. The wrapper's unit and lint gates both pass locally.
+- Changed Linux bundle assembly to require a release-compatible CLI, strip
+  release symbols, and use single-threaded xz `-6` compression so release
+  packaging does not need the earlier high-memory `-9e` preset.
+- Closed the constrained-host local verification phase with warning-free Drift
+  recovery coverage, reproducible Android host gates, bounded Linux packaging,
+  33 packaging tests, 9 fixture tests, 97 app tests, 66 platform/desktop/iOS
+  tests, a passing Linux real-engine journey, and a post-failure serial CDP
+  loopback verification.
+- Added the hosted CI/repository administration audit to the release ledger:
+  historical workflow failures were compared with the current worktree, while
+  missing branch protection, environments, remote CODEOWNERS, hosted checks,
+  Windows HTTPS timestamp enforcement, and possible historical signing-secret
+  rotation remain explicit open gates.
+- Hardened Windows installer/MSIX timestamping to require HTTPS, removed the
+  workflow HTTP fallback, made the smoke workflow explicit, and added a
+  regression test covering both signing scripts and both workflows.
 
 ## 0.1.0 Metadata Baseline
 

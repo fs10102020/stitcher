@@ -298,6 +298,135 @@ class AppLocalizationsEs extends AppLocalizations {
   String get settingsVersion => 'Versión 0.1.0, compilación base';
 
   @override
+  String get tools => 'Herramientas';
+
+  @override
+  String get advancedToolsTitle => 'Captura y herramientas';
+
+  @override
+  String get advancedToolsDescription =>
+      'Usa servicios de plataforma acotados sin enviar píxeles de resolución completa a Flutter.';
+
+  @override
+  String get advancedToolsCaptureTitle => 'Captura de pantalla en directo';
+
+  @override
+  String get advancedToolsCaptureMessage =>
+      'Crea una grabación acotada mediante el permiso de la plataforma.';
+
+  @override
+  String get advancedToolsStartCapture => 'Iniciar captura';
+
+  @override
+  String get advancedToolsStopCapture => 'Detener y conservar la grabación';
+
+  @override
+  String advancedToolsCaptureSaved(Object name) {
+    return 'Grabación guardada: $name';
+  }
+
+  @override
+  String get advancedToolsWebTitle => 'Captura de página web';
+
+  @override
+  String get advancedToolsWebMessage =>
+      'Captura una página HTTPS en una ventana del navegador acotada.';
+
+  @override
+  String get advancedToolsWebUrlLabel => 'URL HTTPS';
+
+  @override
+  String get advancedToolsCapturePage => 'Capturar página';
+
+  @override
+  String get advancedToolsOcrTitle => 'OCR';
+
+  @override
+  String get advancedToolsOcrMessage =>
+      'Lee texto y cuadros de palabras de una imagen seleccionada.';
+
+  @override
+  String get advancedToolsRunOcr => 'Elegir una imagen y leer el texto';
+
+  @override
+  String get advancedToolsOcrResult => 'Texto reconocido';
+
+  @override
+  String get advancedToolsCopyText => 'Copiar texto';
+
+  @override
+  String get advancedToolsCopied => 'Texto OCR copiado';
+
+  @override
+  String get advancedToolsMockupsTitle => 'Marcos de dispositivos';
+
+  @override
+  String get advancedToolsMockupsMessage =>
+      'Coloca contenido acotado dentro de marcos de dispositivos incluidos.';
+
+  @override
+  String advancedToolsMockupBounds(Object height, Object width) {
+    return 'Área de pantalla: $width × $height';
+  }
+
+  @override
+  String get advancedToolsCloudTitle => 'Sincronización en la nube';
+
+  @override
+  String get advancedToolsPush => 'Subir';
+
+  @override
+  String get advancedToolsPull => 'Descargar';
+
+  @override
+  String get advancedToolsPluginsTitle => 'Catálogo de complementos';
+
+  @override
+  String advancedToolsPluginsAvailable(int count) {
+    return '$count disponibles';
+  }
+
+  @override
+  String get advancedToolsDiscover => 'Descubrir';
+
+  @override
+  String advancedToolsInstall(String name) {
+    return 'Instalar $name';
+  }
+
+  @override
+  String get advancedToolsPluginPermissionsTitle =>
+      'Revisar permisos del complemento';
+
+  @override
+  String advancedToolsPluginPermissionsMessage(String permissions) {
+    return 'Este complemento declara estos permisos: $permissions. El artefacto se guarda en un directorio de versión aislado y Stitcher no lo ejecutará automáticamente.';
+  }
+
+  @override
+  String get advancedToolsPluginNoPermissions =>
+      'No declara permisos adicionales.';
+
+  @override
+  String get advancedToolsPluginInstall => 'Instalar';
+
+  @override
+  String get advancedToolsCancel => 'Cancelar';
+
+  @override
+  String get advancedToolsOk => 'Aceptar';
+
+  @override
+  String advancedToolsUnavailable(Object name) {
+    return '$name no está disponible o no está configurado en esta plataforma.';
+  }
+
+  @override
+  String advancedToolsOperationFailed(Object name, Object reason) {
+    return '$name: $reason';
+  }
+
+  @override
   String get settingsRestoreFailed =>
       'No se pudieron restaurar las carpetas vigiladas guardadas.';
 
@@ -1549,6 +1678,9 @@ class AppLocalizationsEs extends AppLocalizations {
   String get annotationToolWatermark => 'Marca de agua';
 
   @override
+  String get annotationToolGenerativeRemoval => 'Eliminar contenido';
+
+  @override
   String annotationToolDisabled(String tool) {
     return '$tool requiere un proyecto cargado';
   }
@@ -1667,7 +1799,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get annotationImageUnsupportedFormat =>
-      'Las superposiciones de imagen solo admiten PNG y JPEG como recursos del proyecto.';
+      'Las superposiciones admiten recursos PNG, JPEG y WebP. AVIF requiere un decodificador disponible.';
 
   @override
   String get annotationImageNoLongerAvailable =>

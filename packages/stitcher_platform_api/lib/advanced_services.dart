@@ -1,0 +1,238 @@
+/// Cross-platform contracts for capabilities that sit beside the core stitch
+/// workflow. Implementations belong in platform adapter packages; the
+/// Flutter feature layer only sees these bounded, serializable values.
+
+enum LiveCaptureBackend {
+  androidMediaProjection,
+  windowsGraphicsCapture,
+  linuxPipeWire,
+  ffmpegFallback,
+}
+
+class LiveCaptureOptions {
+  final Duration maxDuration;
+  final int framesPerSecond;
+  final int maxWidth;
+  final int maxHeight;
+  final bool includeAudio;
+
+  const LiveCaptureOptions({
+    this.maxDuration = const Duration(minutes: 5),
+    this.framesPerSecond = 30,
+    this.maxWidth = 1920,
+    this.maxHeight = 1080,
+    this.includeAudio = false,
+  }) : assert(framesPerSecond > 0 && framesPerSecond <= 60),
+       assert(maxWidth > 0 && maxHeight > 0);
+}
+
+class CapturedMedia {
+  final String localPath;
+  final String displayName;
+  final String mimeType;
+  final DateTime capturedAtUtc;
+  final bool isTemporary;
+
+  const CapturedMedia({
+    required this.localPath,
+    required this.displayName,
+    required this.mimeType,
+    required this.capturedAtUtc,
+    this.isTemporary = true,
+  });
+}
+
+abstract interface class LiveCaptureHandle {
+  String get id;
+  LiveCaptureBackend get backend;
+
+  Future<CapturedMedia> stop();
+
+  Future<void> cancel();
+}
+
+abstract interface class LiveCaptureService {
+  bool get isAvailable;
+
+  LiveCaptureBackend get backend;
+
+  Future<LiveCaptureHandle> start({
+    LiveCaptureOptions options = const LiveCaptureOptions(),
+  });
+}
+
+class WebPageCaptureOptions {
+  final int viewportWidth;
+  final int viewportHeight;
+  final bool fullPage;
+  final int maxFullPageHeight;
+  final int maxFullPageTiles;
+  final int maxOutputPixels;
+  final Duration timeout;
+  final String? userAgent;
+
+  const WebPageCaptureOptions({
+    this.viewportWidth = 1280,
+    this.viewportHeight = 900,
+    this.fullPage = true,
+    this.maxFullPageHeight = 8192,
+    this.maxFullPageTiles = 16,
+    this.maxOutputPixels = 16 * 1024 * 1024,
+    this.timeout = const Duration(seconds: 30),
+    this.userAgent,
+  }) : assert(viewportWidth > 0 && viewportWidth <= 8192),
+       assert(viewportHeight > 0 && viewportHeight <= 8192),
+       assert(maxFullPageHeight >= viewportHeight && maxFullPageHeight <= 8192),
+       assert(maxFullPageTiles > 0 && maxFullPageTiles <= 64),
+       assert(maxOutputPixels > 0 && maxOutputPixels <= 64 * 1024 * 1024);
+}
+
+abstract interface class WebPageCaptureService {
+  bool get isAvailable;
+
+  Future<CapturedMedia> capture(
+    Uri uri, {
+    WebPageCaptureOptions options = const WebPageCaptureOptions(),
+  });
+}
+
+class OcrTextBlock {
+  final String text;
+  final double left;
+  final double top;
+  final double width;
+  final double height;
+  final double confidence;
+
+  const OcrTextBlock({
+    required this.text,
+    required this.left,
+    required this.top,
+    required this.width,
+    required this.height,
+    required this.confidence,
+  });
+}
+
+class OcrResult {
+  final String language;
+  final String text;
+  final List<OcrTextBlock> blocks;
+
+  OcrResult({
+    required this.language,
+    required this.text,
+    required List<OcrTextBlock> blocks,
+  }) : blocks = List.unmodifiable(blocks);
+}
+
+abstract interface class OcrService {
+  bool get isAvailable;
+
+  Future<OcrResult> recognize(String localPath, {String language = 'eng'});
+}
+
+/// Cooperative cancellation for streamed cloud and plugin operations.
+/// Implementations check it between bounded chunks; no full-resolution bytes
+/// are retained merely to make cancellation observable.
+class ServiceCancellationToken {
+  bool _cancelled = false;
+
+  bool get isCancelled => _cancelled;
+
+  void cancel() => _cancelled = true;
+}
+
+class CloudSyncReceipt {
+  final String projectId;
+  final String revision;
+  final DateTime completedAtUtc;
+  final bool uploaded;
+
+  const CloudSyncReceipt({
+    required this.projectId,
+    required this.revision,
+    required this.completedAtUtc,
+    required this.uploaded,
+  });
+}
+
+abstract interface class ProjectCloudSyncService {
+  bool get isConfigured;
+
+  Future<CloudSyncReceipt> pushProject({
+    required String projectId,
+    required String projectDirectory,
+    ServiceCancellationToken? cancellationToken,
+  });
+
+  Future<CloudSyncReceipt> pullProject({
+    required String projectId,
+    required String projectDirectory,
+    ServiceCancellationToken? cancellationToken,
+  });
+}
+
+class PluginManifest {
+  final String id;
+  final String name;
+  final String version;
+  final Uri artifactUri;
+  final String artifactSha256;
+  final List<String> permissions;
+
+  const PluginManifest({
+    required this.id,
+    required this.name,
+    required this.version,
+    required this.artifactUri,
+    required this.artifactSha256,
+    this.permissions = const [],
+  });
+}
+
+class InstalledPlugin {
+  final PluginManifest manifest;
+  final String localPath;
+
+  const InstalledPlugin({required this.manifest, required this.localPath});
+}
+
+abstract interface class PluginCatalogService {
+  bool get isConfigured;
+
+  Future<List<PluginManifest>> discover({
+    ServiceCancellationToken? cancellationToken,
+  });
+
+  Future<InstalledPlugin> install(
+    PluginManifest manifest, {
+    ServiceCancellationToken? cancellationToken,
+  });
+}
+
+class DeviceMockupDefinition {
+  final String id;
+  final String label;
+  final String assetPath;
+  final double screenLeft;
+  final double screenTop;
+  final double screenWidth;
+  final double screenHeight;
+  final double cornerRadius;
+
+  const DeviceMockupDefinition({
+    required this.id,
+    required this.label,
+    required this.assetPath,
+    required this.screenLeft,
+    required this.screenTop,
+    required this.screenWidth,
+    required this.screenHeight,
+    required this.cornerRadius,
+  });
+}
+
+abstract interface class DeviceMockupCatalogService {
+  List<DeviceMockupDefinition> get definitions;
+}

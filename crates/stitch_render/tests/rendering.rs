@@ -3,6 +3,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 
 use image::{Rgba, RgbaImage};
+use serde_json::Value;
 use stitch_core::types::{
     AlignmentResult, AlignmentStatus, Annotation, AnnotationGeometry, AnnotationStyle,
     AnnotationType, CompositionMode, CropRect, ExportFormat, ExportSettings, FloatingControlMode,
@@ -82,6 +83,343 @@ fn render_png(
     image::open(path)
         .expect("rendered output should decode")
         .into_rgba8()
+}
+
+const ANNOTATION_FIXTURE_MANIFEST: &str =
+    include_str!("../../../fixtures/annotations/manifest.json");
+
+fn annotation_fixture_manifest() -> Value {
+    serde_json::from_str(ANNOTATION_FIXTURE_MANIFEST)
+        .expect("annotation fixture manifest should be valid JSON")
+}
+
+fn fixture_number(value: &Value, key: &str) -> f64 {
+    value[key]
+        .as_f64()
+        .unwrap_or_else(|| panic!("fixture value {key} must be numeric"))
+}
+
+fn fixture_annotation(value: &Value) -> Annotation {
+    let geometry = &value["geometry"];
+    let style = &value["style"];
+    let points = geometry["points"].as_array().map(|values| {
+        values
+            .iter()
+            .map(|point| {
+                (
+                    point[0]
+                        .as_f64()
+                        .expect("fixture point x should be numeric"),
+                    point[1]
+                        .as_f64()
+                        .expect("fixture point y should be numeric"),
+                )
+            })
+            .collect()
+    });
+    let annotation_type = match value["annotationType"]
+        .as_str()
+        .expect("fixture annotation type should be a string")
+    {
+        "text" => AnnotationType::Text,
+        "line" => AnnotationType::Line,
+        "arrow" => AnnotationType::Arrow,
+        "rectangle" => AnnotationType::Rectangle,
+        "ellipse" => AnnotationType::Ellipse,
+        "freehandPath" => AnnotationType::FreehandPath,
+        "highlight" => AnnotationType::Highlight,
+        "blurRegion" => AnnotationType::BlurRegion,
+        "pixelateRegion" => AnnotationType::PixelateRegion,
+        "solidRedaction" => AnnotationType::SolidRedaction,
+        "imageOverlay" => AnnotationType::ImageOverlay,
+        "watermark" => AnnotationType::Watermark,
+        "generativeRemoval" => AnnotationType::GenerativeRemoval,
+        other => panic!("unknown fixture annotation type {other}"),
+    };
+    Annotation {
+        id: Uuid::new_v4(),
+        annotation_type,
+        geometry: AnnotationGeometry {
+            x: fixture_number(geometry, "x"),
+            y: fixture_number(geometry, "y"),
+            width: fixture_number(geometry, "width"),
+            height: fixture_number(geometry, "height"),
+            points,
+            rotation: fixture_number(geometry, "rotation"),
+        },
+        style: AnnotationStyle {
+            color: style["color"]
+                .as_str()
+                .expect("fixture annotation color should be a string")
+                .into(),
+            stroke_width: fixture_number(style, "strokeWidth"),
+            fill_color: style["fillColor"].as_str().map(str::to_owned),
+            font_size: style["fontSize"].as_f64(),
+            opacity: fixture_number(style, "opacity"),
+            blur_radius: fixture_number(style, "blurRadius"),
+            pixelate_block_size: fixture_number(style, "pixelateBlockSize"),
+        },
+        text: value["text"].as_str().map(str::to_owned),
+        z_order: value["zOrder"]
+            .as_i64()
+            .expect("fixture z-order should be an integer") as i32,
+        visible: value["visible"]
+            .as_bool()
+            .expect("fixture visibility should be boolean"),
+    }
+}
+
+fn annotation_fixture_document(directory: &TempDir) -> ProjectDocument {
+    let manifest = annotation_fixture_manifest();
+    let fixture_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+    let annotation_fixture_root = fixture_root.join("annotations");
+    let source_image =
+        image::open(annotation_fixture_root.join(manifest["source"].as_str().unwrap()))
+            .expect("annotation fixture source should decode")
+            .into_rgba8();
+    let source = write_source(
+        directory.path(),
+        "source.png",
+        &source_image,
+        "annotation-fixture-source",
+    );
+    let overlay_path = directory.path().join("annotations/assets/overlay.png");
+    fs::create_dir_all(overlay_path.parent().expect("overlay parent should exist"))
+        .expect("overlay directory should be writable");
+    fs::copy(
+        annotation_fixture_root.join(manifest["overlay"].as_str().unwrap()),
+        &overlay_path,
+    )
+    .expect("annotation overlay should copy into the managed asset root");
+
+    let crop = &manifest["crop"];
+    let mut document = document(vec![source], Vec::new());
+    document.crop = Some(CropRect {
+        x: crop["x"].as_u64().expect("crop x should be an integer") as u32,
+        y: crop["y"].as_u64().expect("crop y should be an integer") as u32,
+        width: crop["width"]
+            .as_u64()
+            .expect("crop width should be an integer") as u32,
+        height: crop["height"]
+            .as_u64()
+            .expect("crop height should be an integer") as u32,
+    });
+    document.annotations = manifest["annotations"]
+        .as_array()
+        .expect("fixture annotations should be an array")
+        .iter()
+        .map(fixture_annotation)
+        .collect();
+    document
+}
+
+fn scaled_fixture_region(
+    document_rect: [u32; 4],
+    crop: [u32; 4],
+    scale: f64,
+    width: u32,
+    height: u32,
+) -> (u32, u32, u32, u32) {
+    let left = (f64::from(document_rect[0].saturating_sub(crop[0])) * scale)
+        .floor()
+        .max(0.0) as u32;
+    let top = (f64::from(document_rect[1].saturating_sub(crop[1])) * scale)
+        .floor()
+        .max(0.0) as u32;
+    let right = (f64::from(
+        document_rect[0]
+            .saturating_add(document_rect[2])
+            .saturating_sub(crop[0]),
+    ) * scale)
+        .ceil()
+        .min(f64::from(width))
+        .max(0.0) as u32;
+    let bottom = (f64::from(
+        document_rect[1]
+            .saturating_add(document_rect[3])
+            .saturating_sub(crop[1]),
+    ) * scale)
+        .ceil()
+        .min(f64::from(height))
+        .max(0.0) as u32;
+    (left.min(right), top.min(bottom), right, bottom)
+}
+
+fn changed_pixels_in(before: &RgbaImage, after: &RgbaImage, bounds: (u32, u32, u32, u32)) -> usize {
+    let (left, top, right, bottom) = bounds;
+    (top..bottom)
+        .flat_map(|y| (left..right).map(move |x| (x, y)))
+        .filter(|&(x, y)| before.get_pixel(x, y) != after.get_pixel(x, y))
+        .count()
+}
+
+fn scale_annotation_fixture_document(
+    directory: &TempDir,
+    mut document: ProjectDocument,
+    scale: f64,
+) -> ProjectDocument {
+    if scale <= 1.0 {
+        return document;
+    }
+    let source_path = directory.path().join(&document.sources[0].local_path);
+    let source = image::open(&source_path)
+        .expect("fixture source should still exist before upscale")
+        .into_rgba8();
+    let width = (f64::from(source.width()) * scale).round() as u32;
+    let height = (f64::from(source.height()) * scale).round() as u32;
+    let enlarged =
+        image::imageops::resize(&source, width, height, image::imageops::FilterType::Nearest);
+    enlarged
+        .save(&source_path)
+        .expect("upscaled fixture source should be writable");
+    document.sources[0].width = width;
+    document.sources[0].height = height;
+    if let Some(crop) = &mut document.crop {
+        crop.x = (f64::from(crop.x) * scale).round() as u32;
+        crop.y = (f64::from(crop.y) * scale).round() as u32;
+        crop.width = (f64::from(crop.width) * scale).round() as u32;
+        crop.height = (f64::from(crop.height) * scale).round() as u32;
+    }
+    for annotation in &mut document.annotations {
+        annotation.geometry.x *= scale;
+        annotation.geometry.y *= scale;
+        annotation.geometry.width *= scale;
+        annotation.geometry.height *= scale;
+        if let Some(points) = &mut annotation.geometry.points {
+            for (x, y) in points {
+                *x *= scale;
+                *y *= scale;
+            }
+        }
+        annotation.style.stroke_width *= scale;
+        annotation.style.font_size = annotation.style.font_size.map(|size| size * scale);
+        annotation.style.blur_radius *= scale;
+        annotation.style.pixelate_block_size *= scale;
+    }
+    document
+}
+
+#[test]
+fn annotation_fixture_renders_all_types_with_crop_and_region_oracles() {
+    let manifest = annotation_fixture_manifest();
+    let crop = [12, 20, 72, 120];
+    let directory = tempfile::tempdir().expect("temporary directory");
+    for scale in [0.5, 1.0, 2.0] {
+        let mut document = scale_annotation_fixture_document(
+            &directory,
+            annotation_fixture_document(&directory),
+            scale,
+        );
+        if scale < 1.0 {
+            document.export_settings.max_dimension = Some((120.0 * scale) as u32);
+        }
+        let baseline = render_png(
+            &directory,
+            &document,
+            &CompositeOptions {
+                enable_annotations: false,
+                ..CompositeOptions::default()
+            },
+            &format!("annotations-baseline-{scale}.png"),
+        );
+        let rendered = render_png(
+            &directory,
+            &document,
+            &CompositeOptions::default(),
+            &format!("annotations-rendered-{scale}.png"),
+        );
+        assert_eq!(rendered.dimensions(), baseline.dimensions());
+
+        let redaction = scaled_fixture_region(
+            [56, 24, 16, 14],
+            crop,
+            scale,
+            rendered.width(),
+            rendered.height(),
+        );
+        let redaction_center = (
+            (redaction.0 + redaction.2) / 2,
+            (redaction.1 + redaction.3) / 2,
+        );
+        assert!(
+            redaction_center.0 < rendered.width() && redaction_center.1 < rendered.height(),
+            "redaction {:?} is outside {:?} at scale {scale}",
+            redaction,
+            rendered.dimensions()
+        );
+        assert_eq!(
+            rendered.get_pixel(redaction_center.0, redaction_center.1).0,
+            [0, 0, 0, 255],
+            "crop-local redaction must stay opaque at scale {scale}, dimensions {:?}, bounds {:?}",
+            rendered.dimensions(),
+            redaction
+        );
+
+        let text = scaled_fixture_region(
+            [14, 24, 42, 18],
+            crop,
+            scale,
+            rendered.width(),
+            rendered.height(),
+        );
+        assert!(
+            changed_pixels_in(&baseline, &rendered, text) > 20,
+            "CJK text must leave ink in its document-space region at scale {scale}"
+        );
+
+        let overlay = scaled_fixture_region(
+            [48, 64, 24, 20],
+            crop,
+            scale,
+            rendered.width(),
+            rendered.height(),
+        );
+        assert!(
+            changed_pixels_in(&baseline, &rendered, overlay) > 20,
+            "managed image overlay must affect its bounded region at scale {scale}"
+        );
+
+        let blur = scaled_fixture_region(
+            [1, 89, 26, 22],
+            crop,
+            scale,
+            rendered.width(),
+            rendered.height(),
+        );
+        assert!(
+            changed_pixels_in(&baseline, &rendered, blur) > 20,
+            "blur must affect its region and halo at scale {scale}"
+        );
+
+        let pixelate = scaled_fixture_region(
+            [30, 92, 20, 16],
+            crop,
+            scale,
+            rendered.width(),
+            rendered.height(),
+        );
+        assert!(
+            changed_pixels_in(&baseline, &rendered, pixelate) > 20,
+            "pixelation must affect its document region at scale {scale}"
+        );
+
+        let generative = scaled_fixture_region(
+            [56, 92, 20, 16],
+            crop,
+            scale,
+            rendered.width(),
+            rendered.height(),
+        );
+        assert!(
+            changed_pixels_in(&baseline, &rendered, generative) > 20,
+            "generative removal must replace its document region at scale {scale}"
+        );
+
+        let checked_regions = manifest["regionChecks"]
+            .as_array()
+            .expect("fixture region checks should be an array");
+        assert_eq!(checked_regions.len(), 6);
+    }
 }
 
 #[test]
@@ -245,6 +583,18 @@ fn seam_path_selects_the_source_on_each_side_of_the_join() {
         (output.get_pixel(1, 2), output.get_pixel(1, 3)),
         (&Rgba([255, 0, 0, 255]), &Rgba([0, 0, 255, 255]))
     );
+    for x in 0..output.width() {
+        assert_eq!(
+            output.get_pixel(x, 2),
+            &Rgba([255, 0, 0, 255]),
+            "seam band above the join changed at x={x}"
+        );
+        assert_eq!(
+            output.get_pixel(x, 3),
+            &Rgba([0, 0, 255, 255]),
+            "seam band below the join changed at x={x}"
+        );
+    }
 }
 
 #[test]

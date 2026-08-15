@@ -206,7 +206,24 @@ class DesktopTemporaryAssetService implements TemporaryAssetService {
       if (!await file.exists()) continue;
       await file.delete();
       released += 1;
+      await _pruneEmptyParents(root, p.dirname(path));
     }
     return released;
+  }
+
+  Future<void> _pruneEmptyParents(String root, String start) async {
+    var current = p.normalize(p.absolute(start));
+    while (current != root && p.isWithin(root, current)) {
+      final directory = Directory(current);
+      try {
+        if (!await directory.exists() || !await directory.list().isEmpty) {
+          return;
+        }
+        await directory.delete();
+      } on FileSystemException {
+        return;
+      }
+      current = p.dirname(current);
+    }
   }
 }

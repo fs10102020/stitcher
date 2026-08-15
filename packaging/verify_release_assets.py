@@ -15,6 +15,13 @@ import zipfile
 from collections import Counter
 from pathlib import Path, PurePosixPath
 
+from artifact_content_policy import (
+    validate_binary_file,
+    validate_tar_content,
+    validate_zip_content,
+)
+from verify_srcinfo import parse_srcinfo, validate as validate_srcinfo
+
 VERSION_PATTERN = re.compile(
     r"(?:0|[1-9][0-9]*)\."
     r"(?:0|[1-9][0-9]*)\."
@@ -27,7 +34,7 @@ ANDROID_PACKAGE_ID = "com.stitcher.stitcher"
 WINDOWS_PACKAGE_IDENTITY = "CrossPlatformStitch.Stitcher"
 
 
-def payload_names(version: str) -> tuple[str, ...]:
+def platform_payload_names(version: str) -> tuple[str, ...]:
     return (
         f"stitcher-{version}-android-universal.apk",
         f"stitcher-{version}-android-universal.apk.sha256",
@@ -36,6 +43,7 @@ def payload_names(version: str) -> tuple[str, ...]:
         f"stitcher-{version}-linux-x86_64.tar.xz",
         f"stitcher-{version}-linux-x86_64.tar.xz.sha256",
         f"stitcher-{version}-linux-x86_64.PKGBUILD",
+        f"stitcher-{version}-linux-x86_64.SRCINFO",
         f"stitcher-{version}-linux-x86_64.AppImage",
         f"stitcher-{version}-linux-x86_64.AppImage.sha256",
         f"stitcher-{version}-linux-x86_64.flatpak",
@@ -47,6 +55,33 @@ def payload_names(version: str) -> tuple[str, ...]:
         f"stitcher-{version}-windows-x86_64.msix",
         f"stitcher-{version}-windows-x86_64.msix.sha256",
     )
+
+
+def evidence_names(version: str) -> tuple[str, ...]:
+    return (
+        f"stitcher-{version}-sbom.cdx.json",
+        f"stitcher-{version}-sbom.cdx.json.sha256",
+        f"stitcher-{version}-provenance.json",
+        f"stitcher-{version}-provenance.json.sha256",
+    )
+
+
+def payload_names(version: str) -> tuple[str, ...]:
+    """Return every public release asset, including evidence documents."""
+
+    return platform_payload_names(version) + evidence_names(version)
+
+
+def provenance_subject_names(version: str) -> tuple[str, ...]:
+    """Return assets whose bytes are bound by the local provenance record.
+
+    The provenance document cannot contain its own digest, its sidecar, or the
+    combined manifest without a circular hash.  The SBOM and every platform
+    asset/sidecar are direct subjects; the final combined manifest verifies the
+    complete release directory separately.
+    """
+
+    return platform_payload_names(version) + (evidence_names(version)[0],)
 
 
 def manifest_name(version: str) -> str:
@@ -162,6 +197,10 @@ def verify_build_metadata(
     platform: str,
     errors: list[str],
     description: str,
+    *,
+    expected_commit_sha: str | None = None,
+    expected_source_date_epoch: int | None = None,
+    expected_flutter_version: str | None = None,
 ) -> None:
     try:
         text = data.decode("utf-8")
@@ -179,7 +218,17 @@ def verify_build_metadata(
         "Product": "Cross-Platform Stitch",
         "Version": version,
         "Platform": platform,
+        "Privacy-Policy": "https://github.com/fs10102020/stitcher/blob/main/PRIVACY.md",
+        "Checksum-Manifest": f"https://github.com/fs10102020/stitcher/releases/download/v{version}/stitcher-{version}-SHA256SUMS.txt",
+        "SBOM": f"https://github.com/fs10102020/stitcher/releases/download/v{version}/stitcher-{version}-sbom.cdx.json",
+        "Provenance": f"https://github.com/fs10102020/stitcher/releases/download/v{version}/stitcher-{version}-provenance.json",
     }
+    if expected_commit_sha is not None:
+        expected["Commit"] = expected_commit_sha
+    if expected_source_date_epoch is not None:
+        expected["Source-Date-Epoch"] = str(expected_source_date_epoch)
+    if expected_flutter_version is not None:
+        expected["Flutter"] = expected_flutter_version
     for key, expected_value in expected.items():
         if fields.get(key) != expected_value:
             errors.append(
@@ -196,6 +245,14 @@ def verify_android_packages(directory: Path, version: str, errors: list[str]) ->
         errors,
         "Android APK",
     )
+    if apk.is_file():
+        validate_zip_content(
+            apk,
+            errors,
+            "Android APK",
+            allowed_executables=(),
+            shared_library_prefixes=("lib",),
+        )
     aab = directory / f"stitcher-{version}-android.aab"
     inspect_zip(
         aab,
@@ -203,9 +260,25 @@ def verify_android_packages(directory: Path, version: str, errors: list[str]) ->
         errors,
         "Android App Bundle",
     )
+    if aab.is_file():
+        validate_zip_content(
+            aab,
+            errors,
+            "Android App Bundle",
+            allowed_executables=(),
+            shared_library_prefixes=("base/lib",),
+        )
 
 
-def verify_linux_archive(directory: Path, version: str, errors: list[str]) -> None:
+def verify_linux_archive(
+    directory: Path,
+    version: str,
+    errors: list[str],
+    *,
+    expected_commit_sha: str | None = None,
+    expected_source_date_epoch: int | None = None,
+    expected_flutter_version: str | None = None,
+) -> None:
     archive_path = directory / f"stitcher-{version}-linux-x86_64.tar.xz"
     required = {
         "CrossPlatformStitch/stitcher",
@@ -265,9 +338,33 @@ def verify_linux_archive(directory: Path, version: str, errors: list[str]) -> No
                             "linux-x86_64",
                             errors,
                             "Linux tar archive",
+                            expected_commit_sha=expected_commit_sha,
+                            expected_source_date_epoch=expected_source_date_epoch,
+                            expected_flutter_version=expected_flutter_version,
                         )
     except (OSError, tarfile.TarError) as exc:
         errors.append(f"Linux tar archive is invalid: {exc}")
+    if archive_path.is_file():
+        validate_tar_content(
+            archive_path,
+            errors,
+            "Linux tar archive",
+            allowed_executables=(
+                "CrossPlatformStitch/stitcher",
+                "CrossPlatformStitch/stitch-cli",
+            ),
+            shared_library_prefixes=("CrossPlatformStitch/lib",),
+        )
+
+
+def verify_aur_srcinfo(directory: Path, version: str, errors: list[str]) -> None:
+    path = directory / f"stitcher-{version}-linux-x86_64.SRCINFO"
+    try:
+        values = parse_srcinfo(path)
+    except (OSError, ValueError) as exc:
+        errors.append(f"AUR .SRCINFO is invalid: {exc}")
+        return
+    errors.extend(f"AUR .SRCINFO: {error}" for error in validate_srcinfo(values, version))
 
 
 def verify_appimage(directory: Path, version: str, errors: list[str]) -> None:
@@ -281,6 +378,8 @@ def verify_appimage(directory: Path, version: str, errors: list[str]) -> None:
             errors.append("AppImage is implausibly small")
     except OSError as exc:
         errors.append(f"cannot inspect AppImage: {exc}")
+    if path.is_file():
+        validate_binary_file(path, errors, "AppImage")
 
 
 def verify_flatpak(directory: Path, version: str, errors: list[str]) -> None:
@@ -299,9 +398,19 @@ def verify_flatpak(directory: Path, version: str, errors: list[str]) -> None:
             errors.append("Flatpak bundle is implausibly small")
     except OSError as exc:
         errors.append(f"cannot inspect Flatpak bundle: {exc}")
+    if path.is_file():
+        validate_binary_file(path, errors, "Flatpak bundle")
 
 
-def verify_windows_bundle(directory: Path, version: str, errors: list[str]) -> None:
+def verify_windows_bundle(
+    directory: Path,
+    version: str,
+    errors: list[str],
+    *,
+    expected_commit_sha: str | None = None,
+    expected_source_date_epoch: int | None = None,
+    expected_flutter_version: str | None = None,
+) -> None:
     path = directory / f"stitcher-{version}-windows-x86_64.zip"
     entries = inspect_zip(
         path,
@@ -320,6 +429,17 @@ def verify_windows_bundle(directory: Path, version: str, errors: list[str]) -> N
         data = entries.get(name)
         if data is not None and not data.startswith(b"MZ"):
             errors.append(f"Windows portable ZIP contains a non-PE executable: {name}")
+    if path.is_file():
+        validate_zip_content(
+            path,
+            errors,
+            "Windows portable ZIP",
+            allowed_executables=(
+                "CrossPlatformStitch/stitcher.exe",
+                "CrossPlatformStitch/stitch-cli.exe",
+            ),
+            shared_library_prefixes=("",),
+        )
     metadata = entries.get("CrossPlatformStitch/BUILD-METADATA.txt")
     if metadata is not None:
         verify_build_metadata(
@@ -328,6 +448,9 @@ def verify_windows_bundle(directory: Path, version: str, errors: list[str]) -> N
             "windows-x86_64",
             errors,
             "Windows portable ZIP",
+            expected_commit_sha=expected_commit_sha,
+            expected_source_date_epoch=expected_source_date_epoch,
+            expected_flutter_version=expected_flutter_version,
         )
 
 
@@ -439,6 +562,7 @@ def verify_windows_installer(directory: Path, version: str, errors: list[str]) -
         errors.append(f"cannot inspect Windows setup executable: {exc}")
         return
     verify_embedded_authenticode(path, errors)
+    validate_binary_file(path, errors, "Windows setup executable")
 
 
 def verify_msix(
@@ -446,6 +570,10 @@ def verify_msix(
     version: str,
     errors: list[str],
     expected_identity: str,
+    *,
+    expected_commit_sha: str | None = None,
+    expected_source_date_epoch: int | None = None,
+    expected_flutter_version: str | None = None,
 ) -> None:
     path = directory / f"stitcher-{version}-windows-x86_64.msix"
     required = {
@@ -463,6 +591,14 @@ def verify_msix(
         "Assets/Square310x310Logo.png",
     }
     entries = inspect_zip(path, required, errors, "MSIX package")
+    if path.is_file():
+        validate_zip_content(
+            path,
+            errors,
+            "MSIX package",
+            allowed_executables=("stitcher.exe", "stitch-cli.exe"),
+            shared_library_prefixes=("",),
+        )
     for name in ("stitcher.exe", "stitch-cli.exe"):
         data = entries.get(name)
         if data is not None and not data.startswith(b"MZ"):
@@ -563,6 +699,9 @@ def verify_msix(
             "windows-x86_64-msix",
             errors,
             "MSIX package",
+            expected_commit_sha=expected_commit_sha,
+            expected_source_date_epoch=expected_source_date_epoch,
+            expected_flutter_version=expected_flutter_version,
         )
 
 
@@ -571,14 +710,94 @@ def verify_payload_structures(
     version: str,
     errors: list[str],
     expected_windows_identity: str,
+    *,
+    expected_commit_sha: str | None = None,
+    expected_source_date_epoch: int | None = None,
+    expected_flutter_version: str | None = None,
 ) -> None:
     verify_android_packages(directory, version, errors)
-    verify_linux_archive(directory, version, errors)
+    verify_linux_archive(
+        directory,
+        version,
+        errors,
+        expected_commit_sha=expected_commit_sha,
+        expected_source_date_epoch=expected_source_date_epoch,
+        expected_flutter_version=expected_flutter_version,
+    )
+    verify_aur_srcinfo(directory, version, errors)
     verify_appimage(directory, version, errors)
     verify_flatpak(directory, version, errors)
-    verify_windows_bundle(directory, version, errors)
+    verify_windows_bundle(
+        directory,
+        version,
+        errors,
+        expected_commit_sha=expected_commit_sha,
+        expected_source_date_epoch=expected_source_date_epoch,
+        expected_flutter_version=expected_flutter_version,
+    )
     verify_windows_installer(directory, version, errors)
-    verify_msix(directory, version, errors, expected_windows_identity)
+    verify_msix(
+        directory,
+        version,
+        errors,
+        expected_windows_identity,
+        expected_commit_sha=expected_commit_sha,
+        expected_source_date_epoch=expected_source_date_epoch,
+        expected_flutter_version=expected_flutter_version,
+    )
+
+
+def verify_evidence_documents(
+    directory: Path,
+    version: str,
+    errors: list[str],
+    *,
+    expected_commit_sha: str | None = None,
+    expected_source_date_epoch: int | None = None,
+    expected_flutter_version: str | None = None,
+) -> None:
+    """Validate the commit-bound SBOM and checksum provenance documents."""
+
+    # These imports stay local because generate_provenance reuses the release
+    # asset naming contract from this module.
+    from generate_provenance import validate_document as validate_provenance
+    from generate_sbom import load_json, validate_document as validate_sbom
+
+    sbom_path = directory / evidence_names(version)[0]
+    try:
+        sbom = load_json(sbom_path)
+        errors.extend(f"SBOM: {error}" for error in validate_sbom(sbom))
+        metadata = sbom.get("metadata", {})
+        properties = {
+            item.get("name"): item.get("value")
+            for item in metadata.get("properties", [])
+            if isinstance(item, dict)
+        }
+        if expected_commit_sha is not None and properties.get("stitcher:commit-sha") != expected_commit_sha:
+            errors.append("SBOM commit property does not match the candidate commit")
+        if expected_source_date_epoch is not None and properties.get("stitcher:source-date-epoch") != str(expected_source_date_epoch):
+            errors.append("SBOM source-date-epoch property does not match the candidate commit")
+        if expected_flutter_version is not None and properties.get("stitcher:flutter-version") != expected_flutter_version:
+            errors.append("SBOM Flutter property does not match the release toolchain")
+    except (OSError, ValueError, UnicodeError) as exc:
+        errors.append(f"release SBOM is invalid: {exc}")
+
+    provenance_path = directory / evidence_names(version)[2]
+    try:
+        provenance = load_json(provenance_path)
+        errors.extend(
+            f"provenance: {error}"
+            for error in validate_provenance(
+                provenance,
+                directory,
+                version,
+                expected_commit_sha,
+                expected_source_date_epoch,
+                expected_flutter_version,
+            )
+        )
+    except (OSError, ValueError, UnicodeError) as exc:
+        errors.append(f"release provenance is invalid: {exc}")
 
 
 def render_manifest(directory: Path, version: str) -> str:
@@ -602,12 +821,31 @@ def main() -> int:
         default=os.environ.get("WINDOWS_PACKAGE_IDENTITY_NAME", WINDOWS_PACKAGE_IDENTITY),
         help="expected MSIX package identity name",
     )
+    parser.add_argument(
+        "--commit-sha",
+        help="require every desktop package metadata record to name this commit SHA",
+    )
+    parser.add_argument(
+        "--source-date-epoch",
+        type=int,
+        help="require every desktop package metadata record to name this source epoch",
+    )
+    parser.add_argument(
+        "--flutter-version",
+        help="require every desktop package metadata record to name this Flutter version",
+    )
     args = parser.parse_args()
 
     if VERSION_PATTERN.fullmatch(args.version) is None:
         parser.error("version must use semantic version syntax without a leading v")
     if re.fullmatch(r"[A-Za-z0-9.-]{3,50}", args.windows_package_identity) is None:
         parser.error("Windows package identity must be a valid 3-50 character MSIX name")
+    if args.commit_sha is not None and re.fullmatch(r"[0-9a-fA-F]{40}", args.commit_sha) is None:
+        parser.error("commit SHA must be exactly 40 hexadecimal characters")
+    if args.source_date_epoch is not None and args.source_date_epoch < 0:
+        parser.error("source date epoch must be non-negative")
+    if args.flutter_version is not None and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", args.flutter_version) is None:
+        parser.error("Flutter version must be a dotted numeric version")
     if not args.directory.is_dir():
         parser.error(f"release asset directory does not exist: {args.directory}")
 
@@ -633,6 +871,17 @@ def main() -> int:
         args.version,
         errors,
         args.windows_package_identity,
+        expected_commit_sha=args.commit_sha,
+        expected_source_date_epoch=args.source_date_epoch,
+        expected_flutter_version=args.flutter_version,
+    )
+    verify_evidence_documents(
+        args.directory,
+        args.version,
+        errors,
+        expected_commit_sha=args.commit_sha,
+        expected_source_date_epoch=args.source_date_epoch,
+        expected_flutter_version=args.flutter_version,
     )
 
     pkgbuild = args.directory / f"stitcher-{args.version}-linux-x86_64.PKGBUILD"

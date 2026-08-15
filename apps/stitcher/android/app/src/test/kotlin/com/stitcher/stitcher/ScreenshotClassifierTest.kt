@@ -26,39 +26,63 @@ class ScreenshotClassifierTest {
         assertEquals("evil_name.png", ScreenshotClassifier.safeFileName("../evil:name.png", "image"))
         assertEquals("jpg", ScreenshotClassifier.extensionFor("anything.bin", "image/jpeg"))
         assertEquals("pdf", ScreenshotClassifier.extensionFor("result.pdf", null))
-        assertEquals("img", ScreenshotClassifier.extensionFor("capture.webp", null))
+        assertEquals("webp", ScreenshotClassifier.extensionFor("capture.webp", null))
         assertEquals("img", ScreenshotClassifier.extensionFor("no-extension", null))
     }
 
     @Test
-    fun acceptsOnlyPngAndJpegImportMetadata() {
+    fun acceptsSupportedImageImportMetadata() {
         assertTrue(ScreenshotClassifier.mayContainSupportedInputImage("capture.bin", "image/png"))
         assertTrue(ScreenshotClassifier.mayContainSupportedInputImage("capture.jpeg", null))
         assertTrue(ScreenshotClassifier.mayContainSupportedInputImage(null, null))
-        assertFalse(ScreenshotClassifier.mayContainSupportedInputImage("capture.webp", null))
+        assertTrue(ScreenshotClassifier.mayContainSupportedInputImage("capture.webp", null))
+        assertTrue(ScreenshotClassifier.mayContainSupportedInputImage("capture.avif", "image/avif"))
         assertFalse(ScreenshotClassifier.mayContainSupportedInputImage("capture.jpg", "image/webp"))
         assertFalse(ScreenshotClassifier.mayContainSupportedInputImage("capture.gif", "image/gif"))
         assertFalse(ScreenshotClassifier.mayContainSupportedInputImage("capture.bmp", "image/bmp"))
-        assertFalse(ScreenshotClassifier.mayContainSupportedInputImage("capture.heic", "image/heic"))
+        assertTrue(ScreenshotClassifier.mayContainSupportedInputImage("capture.heic", "image/heic"))
         assertFalse(ScreenshotClassifier.mayContainSupportedInputImage("capture.tiff", "image/tiff"))
 
         assertTrue(ScreenshotClassifier.isSupportedInputImageReference("capture.png", null))
         assertTrue(ScreenshotClassifier.isSupportedInputImageReference(null, "image/jpeg"))
         assertFalse(ScreenshotClassifier.isSupportedInputImageReference(null, null))
-        assertFalse(ScreenshotClassifier.isSupportedInputImageReference("capture.webp", "image/*"))
+        assertTrue(ScreenshotClassifier.isSupportedInputImageReference("capture.webp", "image/*"))
     }
 
     @Test
-    fun detectsOnlyPngAndJpegStreamSignatures() {
+    fun detectsSupportedImageStreamSignatures() {
         val png = byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)
         val jpeg = byteArrayOf(0xff.toByte(), 0xd8.toByte(), 0xff.toByte(), 0xe0.toByte())
         val webp = "RIFF0000WEBP".encodeToByteArray()
+        val avif = byteArrayOf(0, 0, 0, 0) + "ftypavif".encodeToByteArray()
+        val heic = byteArrayOf(0, 0, 0, 0) + "ftypheic".encodeToByteArray()
         val gif = "GIF89a".encodeToByteArray()
 
         assertEquals(SupportedInputImageFormat.PNG, ScreenshotClassifier.detectInputImageFormat(png))
         assertEquals(SupportedInputImageFormat.JPEG, ScreenshotClassifier.detectInputImageFormat(jpeg))
-        assertEquals(null, ScreenshotClassifier.detectInputImageFormat(webp))
+        assertEquals(SupportedInputImageFormat.WEBP, ScreenshotClassifier.detectInputImageFormat(webp))
+        assertEquals(SupportedInputImageFormat.AVIF, ScreenshotClassifier.detectInputImageFormat(avif))
+        assertEquals(SupportedInputImageFormat.HEIF, ScreenshotClassifier.detectInputImageFormat(heic))
         assertEquals(null, ScreenshotClassifier.detectInputImageFormat(gif))
+    }
+
+    @Test
+    fun marksAvifAndHeifAsOptionalNativeDecoderFormats() {
+        assertFalse(
+            ScreenshotClassifier.requiresOptionalNativeDecoder(
+                SupportedInputImageFormat.PNG,
+            ),
+        )
+        assertTrue(
+            ScreenshotClassifier.requiresOptionalNativeDecoder(
+                SupportedInputImageFormat.AVIF,
+            ),
+        )
+        assertTrue(
+            ScreenshotClassifier.requiresOptionalNativeDecoder(
+                SupportedInputImageFormat.HEIF,
+            ),
+        )
     }
 
     @Test

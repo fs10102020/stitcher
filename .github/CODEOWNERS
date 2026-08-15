@@ -1,0 +1,9 @@
+# Security-sensitive paths require explicit review by the repository owner.
+# GitHub branch protection must require this CODEOWNERS review; this file alone
+# does not enable that repository setting.
+* @fs10102020
+/.github/workflows/ @fs10102020
+/packaging/signing-keys/ @fs10102020
+/packaging/ @fs10102020
+/SECURITY.md @fs10102020
+/PRIVACY.md @fs10102020

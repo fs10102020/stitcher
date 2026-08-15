@@ -447,16 +447,19 @@ mod tests {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/color-reference")
             .join(name);
-        let bytes =
-            std::fs::read(&path).unwrap_or_else(|_| panic!("{name} fixture missing; run packaging/generate_color_reference.py"));
+        let bytes = std::fs::read(&path).unwrap_or_else(|_| {
+            panic!("{name} fixture missing; run packaging/generate_color_reference.py")
+        });
         assert_eq!(bytes.len() % 6, 0, "{name} must be rgb48 rows");
         bytes
             .chunks_exact(6)
-            .map(|row| [
-                u16::from_be_bytes([row[0], row[1]]),
-                u16::from_be_bytes([row[2], row[3]]),
-                u16::from_be_bytes([row[4], row[5]]),
-            ])
+            .map(|row| {
+                [
+                    u16::from_be_bytes([row[0], row[1]]),
+                    u16::from_be_bytes([row[2], row[3]]),
+                    u16::from_be_bytes([row[4], row[5]]),
+                ]
+            })
             .collect()
     }
 
@@ -486,7 +489,10 @@ mod tests {
             );
             compared += 1;
         }
-        assert!(compared >= 128, "expected most of the ramp to be comparable, got {compared}");
+        assert!(
+            compared >= 128,
+            "expected most of the ramp to be comparable, got {compared}"
+        );
     }
 
     #[test]
@@ -514,7 +520,10 @@ mod tests {
             );
             compared += 1;
         }
-        assert!(compared >= 128, "expected most of the ramp to be comparable, got {compared}");
+        assert!(
+            compared >= 128,
+            "expected most of the ramp to be comparable, got {compared}"
+        );
     }
 
     #[test]

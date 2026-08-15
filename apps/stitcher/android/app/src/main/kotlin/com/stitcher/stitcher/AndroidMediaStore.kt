@@ -340,6 +340,9 @@ internal class AndroidMediaStore(private val context: Context) {
     private fun mimeTypeFor(displayName: String): String =
         when (ScreenshotClassifier.extensionFor(displayName, null)) {
             "jpg", "jpeg" -> "image/jpeg"
+            "webp" -> "image/webp"
+            "avif" -> "image/avif"
+            "heic", "heif" -> "image/heic"
             "pdf" -> "application/pdf"
             else -> "image/png"
         }

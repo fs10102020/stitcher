@@ -20,6 +20,10 @@ class BuildGradle {
   final CargokitUserOptions userOptions;
 
   Future<void> build() async {
+    if (Platform.environment['CARGOKIT_OFFLINE'] != '1') {
+      throw Exception(
+          'Cargokit requires CARGOKIT_OFFLINE=1 for reproducible Android builds');
+    }
     final targets = Environment.targetPlatforms.map((arch) {
       final target = Target.forFlutterName(arch);
       if (target == null) {

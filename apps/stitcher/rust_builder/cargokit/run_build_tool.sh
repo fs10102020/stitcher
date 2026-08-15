@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 
-set -e
+set -euo pipefail
 
-BASEDIR=$(dirname "$0")
+BASEDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 mkdir -p "$CARGOKIT_TOOL_TEMP_DIR"
 
@@ -13,6 +13,12 @@ cd "$CARGOKIT_TOOL_TEMP_DIR"
 # with .dart_tool contents.
 
 BUILD_TOOL_PKG_DIR="$BASEDIR/build_tool"
+RUNNER_LOCK_TEMPLATE="$BUILD_TOOL_PKG_DIR/runner_pubspec.lock"
+
+if [[ ! -f "$RUNNER_LOCK_TEMPLATE" ]]; then
+  echo "Cargokit runner_pubspec.lock is missing; refusing an unlocked build." >&2
+  exit 1
+fi
 
 if [[ -z $FLUTTER_ROOT ]]; then # not defined
   DART=dart
@@ -32,6 +38,13 @@ dependencies:
   build_tool:
     path: "$BUILD_TOOL_PKG_DIR"
 EOF
+
+# The runner lives in a temporary directory, but it must consume the
+# committed Cargokit lockfile. Without this copy, pub can resolve the path
+# package afresh and silently reach pub.dev during an Android build.
+cp "$RUNNER_LOCK_TEMPLATE" pubspec.lock
+escaped_build_tool_path="$(printf '%s\n' "$BUILD_TOOL_PKG_DIR" | sed 's/[&|]/\\&/g')"
+sed -i "s|__CARGOKIT_BUILD_TOOL_PATH__|${escaped_build_tool_path}|g" pubspec.lock
 
 mkdir -p "bin"
 
@@ -72,7 +85,7 @@ fi
 
 # Run pub get if needed.
 if [ ! -f "$PACKAGE_HASH_FILE" ]; then
-    "$DART" pub get --no-precompile
+    "$DART" pub get --offline --enforce-lockfile --no-precompile
     "$DART" compile kernel bin/build_tool_runner.dart
     echo "$PACKAGE_HASH" > "$PACKAGE_HASH_FILE"
 fi
@@ -90,7 +103,7 @@ exit_code=$?
 
 # 253 means invalid snapshot version.
 if [ $exit_code == 253 ]; then
-  "$DART" pub get --no-precompile
+  "$DART" pub get --offline --enforce-lockfile --no-precompile
   "$DART" compile kernel bin/build_tool_runner.dart
   "$DART" bin/build_tool_runner.dill "$@"
   exit_code=$?

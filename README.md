@@ -12,10 +12,14 @@ Maintainers should start with [CONTRIBUTING.md](CONTRIBUTING.md), [RELEASING.md]
 - `apps/stitcher/` — the adaptive Flutter application and native shells.
 - `packages/` — platform-neutral domain APIs plus Android and desktop adapters.
 - `fixtures/` — deterministic screenshot sequences used by engine tests.
+- `fixtures/annotations/` — the shared all-types annotation document, crop and
+  region contract used by Rust reference renders and Flutter editor goldens.
+- `fixtures/video/` — deterministic SDR/PQ/HLG recording fixtures and probes.
 - `packaging/` — Flatpak, AppImage, AUR, Windows installer, and F-Droid recipes.
+- `packaging/capability_matrix.json` — typed platform availability and evidence states for expanded capabilities.
 - `PLAN.md` — the product and architecture specification.
 
-Full-resolution image buffers never cross the Dart/Rust boundary. Flutter receives only bounded preview paths and portable metadata. The supported image codecs are deliberately limited to PNG and JPEG.
+Full-resolution image buffers never cross the Dart/Rust boundary. Flutter receives only bounded preview paths and portable metadata. PNG, JPEG, and lossless WebP are decoded and normalized by the shared Rust path. AVIF is content-probed with a bounded real fixture but reports a typed native-decoder-unavailable error in the current cached build; HEIF/HEIC follows the same explicit unavailable boundary rather than being relabeled as JPEG. The Android adapter may use platform-native AVIF/HEIF decoders when the device provides them.
 
 Screen-recording import uses platform media decoders to stage timestamped PNG
 frames, then the shared Rust engine removes duplicates, detects pauses and
@@ -25,7 +29,10 @@ while staging so Rust can tone-map into its sRGB working space. Desktop builds
 discover user-installed `ffmpeg` and `ffprobe` beside the application or on
 `PATH` (or through `STITCHER_FFMPEG` / `STITCHER_FFPROBE`); FFmpeg is not
 bundled, and the video control is hidden when those optional tools are
-unavailable.
+unavailable. The checked-in manifest and probes make the desktop timestamp,
+selection, cleanup, and HDR working-space contracts reproducible; Android
+uses its native decoder and reports typed limitations when a system image
+cannot decode PQ/HLG.
 
 ## Build and test
 
@@ -47,6 +54,16 @@ flutter test ../../packages/stitcher_platform_api/test
 flutter test ../../packages/stitcher_widgets/test
 flutter build linux --debug         # Windows and Android builds run on their supported hosts
 ```
+
+Targeted coverage is a separate, sequential gate because generated bindings
+and platform-specific code should not distort product thresholds. The exact
+LCOV paths, minimums, generated-file exclusions, and stable-Rust line-only
+rule are checked by
+[`packaging/validate_coverage.py`](packaging/validate_coverage.py) against
+[`packaging/coverage_contract.json`](packaging/coverage_contract.json).
+Run the coverage commands in [CONTRIBUTING.md](CONTRIBUTING.md) when changing
+project validation, cancellation, rendering budgets, release validators, or
+platform adapters.
 
 Android host tests run from `apps/stitcher/android` with
 `./gradlew :app:testDebugUnitTest` and `./gradlew :app:lintDebug`. Linux runs a

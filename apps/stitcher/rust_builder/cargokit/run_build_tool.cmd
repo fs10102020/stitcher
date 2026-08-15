@@ -11,7 +11,17 @@ if not exist "%CARGOKIT_TOOL_TEMP_DIR%" (
 cd /D "%CARGOKIT_TOOL_TEMP_DIR%"
 
 SET BUILD_TOOL_PKG_DIR=%BASEDIR%build_tool
+SET RUNNER_LOCK_TEMPLATE=%BUILD_TOOL_PKG_DIR%runner_pubspec.lock
 SET DART=%FLUTTER_ROOT%\bin\cache\dart-sdk\bin\dart
+
+if not exist "%RUNNER_LOCK_TEMPLATE%" (
+    echo Cargokit runner_pubspec.lock is missing; refusing an unlocked build.
+    exit /b 1
+)
+if not "%CARGOKIT_OFFLINE%"=="1" (
+    echo Cargokit requires CARGOKIT_OFFLINE=1 for reproducible builds.
+    exit /b 1
+)
 
 set BUILD_TOOL_PKG_DIR_POSIX=%BUILD_TOOL_PKG_DIR:\=/%
 
@@ -27,6 +37,10 @@ set BUILD_TOOL_PKG_DIR_POSIX=%BUILD_TOOL_PKG_DIR:\=/%
     echo   build_tool:
     echo     path: %BUILD_TOOL_PKG_DIR_POSIX%
 ) >pubspec.yaml
+
+copy /Y "%RUNNER_LOCK_TEMPLATE%" pubspec.lock > nul
+set "CARGOKIT_BUILD_TOOL_PATH=%BUILD_TOOL_PKG_DIR_POSIX%"
+powershell -NoProfile -NonInteractive -Command "$path = 'pubspec.lock'; $text = Get-Content -Raw $path; $text = $text.Replace('__CARGOKIT_BUILD_TOOL_PATH__', $env:CARGOKIT_BUILD_TOOL_PATH); [IO.File]::WriteAllText($path, $text, [Text.UTF8Encoding]::new($false))"
 
 if not exist bin (
     mkdir bin
@@ -77,7 +91,7 @@ REM There is no CUR_PACKAGE_INFO it was renamed in previous step to %PREV_PACKAG
 REM which means  we need to do pub get and precompile
 if not exist "%PRECOMPILED%" (
     echo Running pub get in "%cd%"
-    "%DART%" pub get --no-precompile
+    "%DART%" pub get --offline --enforce-lockfile --no-precompile
     "%DART%" compile kernel bin/build_tool_runner.dart
 )
 
@@ -85,7 +99,7 @@ if not exist "%PRECOMPILED%" (
 
 REM 253 means invalid snapshot version.
 If %ERRORLEVEL% equ 253 (
-    "%DART%" pub get --no-precompile
+    "%DART%" pub get --offline --enforce-lockfile --no-precompile
     "%DART%" compile kernel bin/build_tool_runner.dart
     "%DART%" "%PRECOMPILED%" %*
 )

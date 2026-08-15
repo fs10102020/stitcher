@@ -22,6 +22,14 @@ is enabled for the repository:
 
 <https://github.com/fs10102020/stitcher/security/advisories/new>
 
+This URL is the intended monitored intake path, but the GitHub repository
+setting is external state and is not claimed as enabled by this file. The
+checked-in [repository security baseline](.github/REPOSITORY_SECURITY_BASELINE.md)
+records that activation is still required. Until the setting is enabled, use
+an available private GitHub maintainer channel and do not put sensitive report
+details in a public issue. No mailbox is invented here: this project has no
+separately published security email address.
+
 Do not disclose private source images, recordings, credentials, signing keys,
 content URIs, exploit steps, or a working proof of concept in a public issue or
 pull request. If private reporting is unavailable, contact the repository
@@ -38,7 +46,8 @@ Include:
 
 There is currently no separately published security email address or guaranteed
 response-time commitment. The private GitHub route is preferred because it
-keeps the report and attachments access-controlled.
+keeps the report and attachments access-controlled once the repository setting
+is enabled.
 
 ## In-Scope Risks
 

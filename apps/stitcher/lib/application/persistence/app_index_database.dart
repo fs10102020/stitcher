@@ -45,7 +45,6 @@ class ExportPresets extends Table {
   IntColumn get sliceHeight => integer().nullable()();
   BoolColumn get includeBorders => boolean()();
   BoolColumn get flattenAnnotations => boolean()();
-  DateTimeColumn get createdAtUtc => dateTime()();
 
   @override
   Set<Column<Object>> get primaryKey => {id};

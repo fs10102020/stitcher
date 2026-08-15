@@ -59,9 +59,9 @@ impl RenderError {
             RenderError::JpegDimensionLimit { .. } => "jpegDimensionLimit",
             RenderError::MemoryBudgetExceeded(_) => "memoryBudgetExceeded",
             RenderError::SourceDecodeFailed { .. } => "sourceDecodeFailed",
-            RenderError::Io { .. }
-            | RenderError::Invalid(_)
-            | RenderError::Overflow(_) => "renderFailed",
+            RenderError::Io { .. } | RenderError::Invalid(_) | RenderError::Overflow(_) => {
+                "renderFailed"
+            }
         }
     }
 
@@ -166,8 +166,16 @@ mod tests {
                 "renderFailed",
                 false,
             ),
-            (RenderError::invalid("slice height is zero"), "renderFailed", true),
-            (RenderError::overflow("size overflow"), "renderFailed", false),
+            (
+                RenderError::invalid("slice height is zero"),
+                "renderFailed",
+                true,
+            ),
+            (
+                RenderError::overflow("size overflow"),
+                "renderFailed",
+                false,
+            ),
         ];
         for (error, expected_code, expected_recoverable) in cases {
             assert_eq!(error.code(), expected_code);

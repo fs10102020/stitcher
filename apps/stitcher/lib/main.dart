@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:stitcher_android/stitcher_android.dart';
 import 'package:stitcher_desktop/stitcher_desktop.dart';
 import 'package:stitcher_domain/stitcher_domain.dart';
+import 'package:stitcher_ios/stitcher_ios.dart';
 import 'package:stitcher_platform_api/stitcher_platform_api.dart';
 
 import 'application/app.dart';
@@ -136,7 +137,7 @@ Future<PlatformServiceBundle> _createPlatformServices() async {
       StitchPlatform.windows,
     ),
     TargetPlatform.linux => createDesktopPlatformServices(StitchPlatform.linux),
-    TargetPlatform.iOS => PlatformServiceBundle.unsupported('iOS'),
+    TargetPlatform.iOS => await createIosPlatformServices(),
     TargetPlatform.macOS => PlatformServiceBundle.unsupported('macOS'),
     TargetPlatform.fuchsia => PlatformServiceBundle.unsupported('Fuchsia'),
   };

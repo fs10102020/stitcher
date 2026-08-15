@@ -7,6 +7,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:stitcher/l10n/app_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 import 'package:stitcher/application/providers.dart';
 import 'package:stitcher/features/annotation_editor/annotation_editor_screen.dart';
 import 'package:stitcher_domain/stitcher_domain.dart';
@@ -330,6 +331,139 @@ void main() {
     preview.complete('/tmp/annotation-preview-does-not-exist.png');
     await tester.pump();
   });
+
+  testWidgets('annotation canvas golden uses the shared document fixture', (
+    tester,
+  ) async {
+    if (Platform.operatingSystem != 'linux') return;
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.binding.setSurfaceSize(const Size(240, 368));
+    final fixtureRoot = Directory.current.path == '/'
+        ? Directory.current.path
+        : p.normalize(p.join(Directory.current.path, '..', '..', 'fixtures'));
+    final manifest =
+        jsonDecode(
+              File(
+                p.join(fixtureRoot, 'annotations', 'manifest.json'),
+              ).readAsStringSync(),
+            )
+            as Map<String, dynamic>;
+    final annotations = (manifest['annotations'] as List<dynamic>)
+        .cast<Map<String, dynamic>>();
+    final previewPath = p.join(
+      fixtureRoot,
+      'annotations',
+      manifest['source'] as String,
+    );
+    late final Directory goldenProjectDirectory;
+    await tester.runAsync(() async {
+      goldenProjectDirectory = await Directory.systemTemp.createTemp(
+        'stitch-annotation-golden-',
+      );
+      final overlay = File(
+        p.join(fixtureRoot, 'annotations', manifest['overlay'] as String),
+      );
+      final managedOverlay = File(
+        p.join(
+          goldenProjectDirectory.path,
+          'annotations',
+          'assets',
+          'overlay.png',
+        ),
+      );
+      await managedOverlay.parent.create(recursive: true);
+      await overlay.copy(managedOverlay.path);
+    });
+    addTearDown(() => goldenProjectDirectory.delete(recursive: true));
+    final goldenProject = ProjectSummary(
+      id: project.id,
+      displayName: project.displayName,
+      projectPath: goldenProjectDirectory.path,
+      lastOpenedAtUtc: project.lastOpenedAtUtc,
+      sourceCount: project.sourceCount,
+    );
+    final descriptor = ProjectDescriptor(
+      projectId: project.id,
+      projectPath: goldenProjectDirectory.path,
+      sourceCount: 1,
+      stitchCount: 0,
+      annotationCount: annotations.length,
+      documentWidth: 96,
+      documentHeight: 160,
+      canvasWidth: 96,
+      canvasHeight: 160,
+      schemaVersion: '1',
+      engineVersion: 'annotation-golden',
+      compositionMode: CompositionMode.vertical,
+      floatingControlMode: FloatingControlMode.removeRepeated,
+      joins: const [],
+      annotations: annotations,
+    );
+    final gateway = _AnnotationGateway(
+      descriptor: descriptor,
+      previewPath: previewPath,
+    );
+    await _pumpEditor(
+      tester,
+      project: goldenProject,
+      gateway: gateway,
+      previewImageProvider: MemoryImage(File(previewPath).readAsBytesSync()),
+    );
+    await tester.runAsync(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+    });
+    await tester.pumpAndSettle(const Duration(milliseconds: 250));
+    expect(File(previewPath).existsSync(), isTrue);
+    expect(find.byType(Image), findsAtLeastNWidgets(1));
+
+    await expectLater(
+      find.byKey(const Key('annotation-canvas-render')),
+      matchesGoldenFile('goldens/annotation_editor_fixture.png'),
+    );
+    await tester.binding.setSurfaceSize(const Size(1280, 900));
+    await tester.pumpAndSettle(const Duration(milliseconds: 250));
+    await expectLater(
+      find.byKey(const Key('annotation-canvas-render')),
+      matchesGoldenFile('goldens/annotation_editor_fixture_expanded.png'),
+    );
+
+    final croppedDescriptor = ProjectDescriptor(
+      projectId: project.id,
+      projectPath: goldenProjectDirectory.path,
+      sourceCount: 1,
+      stitchCount: 0,
+      annotationCount: annotations.length,
+      documentWidth: 96,
+      documentHeight: 160,
+      canvasWidth: 72,
+      canvasHeight: 120,
+      schemaVersion: '1',
+      engineVersion: 'annotation-golden-crop',
+      compositionMode: CompositionMode.vertical,
+      floatingControlMode: FloatingControlMode.removeRepeated,
+      crop: const CropRect(x: 12, y: 20, width: 72, height: 120),
+      joins: const [],
+      annotations: annotations,
+    );
+    await tester.binding.setSurfaceSize(const Size(240, 368));
+    await _pumpEditor(
+      tester,
+      project: goldenProject,
+      gateway: _AnnotationGateway(
+        descriptor: croppedDescriptor,
+        previewPath: previewPath,
+      ),
+      previewImageProvider: MemoryImage(File(previewPath).readAsBytesSync()),
+    );
+    await tester.runAsync(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+    });
+    await tester.pumpAndSettle(const Duration(milliseconds: 250));
+    await expectLater(
+      find.byKey(const Key('annotation-canvas-render')),
+      matchesGoldenFile('goldens/annotation_editor_fixture_crop.png'),
+    );
+  });
 }
 
 Future<void> _pumpEditor(
@@ -337,6 +471,7 @@ Future<void> _pumpEditor(
   required ProjectSummary project,
   required _AnnotationGateway gateway,
   PlatformServiceBundle? services,
+  ImageProvider<Object>? previewImageProvider,
 }) async {
   await tester.pumpWidget(
     ProviderScope(
@@ -345,7 +480,12 @@ Future<void> _pumpEditor(
         if (services != null)
           platformServicesProvider.overrideWithValue(services),
       ],
-      child: _wrapApp(AnnotationEditorScreen(project: project)),
+      child: _wrapApp(
+        AnnotationEditorScreen(
+          project: project,
+          previewImageProvider: previewImageProvider,
+        ),
+      ),
     ),
   );
   await tester.pump();
@@ -375,11 +515,15 @@ Future<void> _save(WidgetTester tester) async {
 class _AnnotationGateway extends UnavailableStitchEngineGateway {
   final String projectPath;
   final Completer<String>? preview;
+  final String? previewPath;
+  final ProjectDescriptor? descriptor;
   String? savedJson;
 
   _AnnotationGateway({
     this.projectPath = '/projects/annotations',
     this.preview,
+    this.previewPath,
+    this.descriptor,
   });
 
   @override
@@ -425,7 +569,7 @@ class _AnnotationGateway extends UnavailableStitchEngineGateway {
     bool includeAnnotations = true,
   }) =>
       preview?.future ??
-      Future.value('/tmp/annotation-preview-does-not-exist.png');
+      Future.value(previewPath ?? '/tmp/annotation-preview-does-not-exist.png');
 
   @override
   Future<ProjectDescriptor> updateCrop(String projectId, CropRect? crop) =>
@@ -439,6 +583,7 @@ class _AnnotationGateway extends UnavailableStitchEngineGateway {
 
   @override
   Future<ProjectDescriptor> loadProject(String projectId) async =>
+      descriptor ??
       ProjectDescriptor(
         projectId: 'annotation-project',
         projectPath: projectPath,

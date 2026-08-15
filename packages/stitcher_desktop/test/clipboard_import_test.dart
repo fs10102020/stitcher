@@ -83,6 +83,18 @@ void main() {
       expect(assets.single.mimeType, 'image/png');
       expect(assets.single.sourcePlatform, StitchPlatform.windows);
       expect(assets.single.isTemporary, isFalse);
+
+      final temporary = File(p.join(managedRoot.path, 'capture.png'));
+      await temporary.parent.create(recursive: true);
+      await temporary.writeAsBytes([0x89, 0x50, 0x4e, 0x47]);
+      final temporaryAware = DesktopExternalFileImportService(
+        StitchPlatform.windows,
+        temporaryRoot: () async => managedRoot,
+      );
+      final temporaryAssets = await temporaryAware.importPaths([
+        temporary.path,
+      ]);
+      expect(temporaryAssets.single.isTemporary, isTrue);
     },
   );
 }

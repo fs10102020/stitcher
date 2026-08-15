@@ -554,6 +554,222 @@ abstract class AppLocalizations {
   /// **'Version 0.1.0 foundation build'**
   String get settingsVersion;
 
+  /// No description provided for @tools.
+  ///
+  /// In en, this message translates to:
+  /// **'Tools'**
+  String get tools;
+
+  /// No description provided for @advancedToolsTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Capture and tools'**
+  String get advancedToolsTitle;
+
+  /// No description provided for @advancedToolsDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Use bounded platform services without sending full-resolution pixels through Flutter.'**
+  String get advancedToolsDescription;
+
+  /// No description provided for @advancedToolsCaptureTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Live screen capture'**
+  String get advancedToolsCaptureTitle;
+
+  /// No description provided for @advancedToolsCaptureMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Capture a bounded recording through the platform permission flow.'**
+  String get advancedToolsCaptureMessage;
+
+  /// No description provided for @advancedToolsStartCapture.
+  ///
+  /// In en, this message translates to:
+  /// **'Start capture'**
+  String get advancedToolsStartCapture;
+
+  /// No description provided for @advancedToolsStopCapture.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop and keep recording'**
+  String get advancedToolsStopCapture;
+
+  /// No description provided for @advancedToolsCaptureSaved.
+  ///
+  /// In en, this message translates to:
+  /// **'Recording saved: {name}'**
+  String advancedToolsCaptureSaved(Object name);
+
+  /// No description provided for @advancedToolsWebTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Web-page capture'**
+  String get advancedToolsWebTitle;
+
+  /// No description provided for @advancedToolsWebMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Capture an HTTPS page in a bounded browser viewport.'**
+  String get advancedToolsWebMessage;
+
+  /// No description provided for @advancedToolsWebUrlLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'HTTPS URL'**
+  String get advancedToolsWebUrlLabel;
+
+  /// No description provided for @advancedToolsCapturePage.
+  ///
+  /// In en, this message translates to:
+  /// **'Capture page'**
+  String get advancedToolsCapturePage;
+
+  /// No description provided for @advancedToolsOcrTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'OCR'**
+  String get advancedToolsOcrTitle;
+
+  /// No description provided for @advancedToolsOcrMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Read text and word boxes from a selected image.'**
+  String get advancedToolsOcrMessage;
+
+  /// No description provided for @advancedToolsRunOcr.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose an image and read text'**
+  String get advancedToolsRunOcr;
+
+  /// No description provided for @advancedToolsOcrResult.
+  ///
+  /// In en, this message translates to:
+  /// **'Recognized text'**
+  String get advancedToolsOcrResult;
+
+  /// No description provided for @advancedToolsCopyText.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy text'**
+  String get advancedToolsCopyText;
+
+  /// No description provided for @advancedToolsCopied.
+  ///
+  /// In en, this message translates to:
+  /// **'OCR text copied'**
+  String get advancedToolsCopied;
+
+  /// No description provided for @advancedToolsMockupsTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Device mockups'**
+  String get advancedToolsMockupsTitle;
+
+  /// No description provided for @advancedToolsMockupsMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Place bounded content inside checked-in device frames.'**
+  String get advancedToolsMockupsMessage;
+
+  /// No description provided for @advancedToolsMockupBounds.
+  ///
+  /// In en, this message translates to:
+  /// **'Screen area: {width} × {height}'**
+  String advancedToolsMockupBounds(Object height, Object width);
+
+  /// No description provided for @advancedToolsCloudTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Cloud synchronization'**
+  String get advancedToolsCloudTitle;
+
+  /// No description provided for @advancedToolsPush.
+  ///
+  /// In en, this message translates to:
+  /// **'Push'**
+  String get advancedToolsPush;
+
+  /// No description provided for @advancedToolsPull.
+  ///
+  /// In en, this message translates to:
+  /// **'Pull'**
+  String get advancedToolsPull;
+
+  /// No description provided for @advancedToolsPluginsTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Plugin catalog'**
+  String get advancedToolsPluginsTitle;
+
+  /// No description provided for @advancedToolsPluginsAvailable.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} available'**
+  String advancedToolsPluginsAvailable(int count);
+
+  /// No description provided for @advancedToolsDiscover.
+  ///
+  /// In en, this message translates to:
+  /// **'Discover'**
+  String get advancedToolsDiscover;
+
+  /// No description provided for @advancedToolsInstall.
+  ///
+  /// In en, this message translates to:
+  /// **'Install {name}'**
+  String advancedToolsInstall(String name);
+
+  /// No description provided for @advancedToolsPluginPermissionsTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Review plugin permissions'**
+  String get advancedToolsPluginPermissionsTitle;
+
+  /// No description provided for @advancedToolsPluginPermissionsMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'This plugin declares these permissions: {permissions}. The artifact is stored in an isolated version directory and Stitcher will not run it automatically.'**
+  String advancedToolsPluginPermissionsMessage(String permissions);
+
+  /// No description provided for @advancedToolsPluginNoPermissions.
+  ///
+  /// In en, this message translates to:
+  /// **'No additional permissions declared.'**
+  String get advancedToolsPluginNoPermissions;
+
+  /// No description provided for @advancedToolsPluginInstall.
+  ///
+  /// In en, this message translates to:
+  /// **'Install'**
+  String get advancedToolsPluginInstall;
+
+  /// No description provided for @advancedToolsCancel.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel'**
+  String get advancedToolsCancel;
+
+  /// No description provided for @advancedToolsOk.
+  ///
+  /// In en, this message translates to:
+  /// **'OK'**
+  String get advancedToolsOk;
+
+  /// No description provided for @advancedToolsUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} is unavailable or not configured on this platform.'**
+  String advancedToolsUnavailable(Object name);
+
+  /// No description provided for @advancedToolsOperationFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} failed: {reason}'**
+  String advancedToolsOperationFailed(Object name, Object reason);
+
   /// No description provided for @settingsRestoreFailed.
   ///
   /// In en, this message translates to:
@@ -2546,6 +2762,12 @@ abstract class AppLocalizations {
   /// **'Watermark'**
   String get annotationToolWatermark;
 
+  /// No description provided for @annotationToolGenerativeRemoval.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove content'**
+  String get annotationToolGenerativeRemoval;
+
   /// No description provided for @annotationToolDisabled.
   ///
   /// In en, this message translates to:
@@ -2729,7 +2951,7 @@ abstract class AppLocalizations {
   /// No description provided for @annotationImageUnsupportedFormat.
   ///
   /// In en, this message translates to:
-  /// **'Image overlays support PNG and JPEG project assets.'**
+  /// **'Image overlays support PNG, JPEG, and WebP project assets. AVIF requires an available decoder.'**
   String get annotationImageUnsupportedFormat;
 
   /// No description provided for @annotationImageNoLongerAvailable.

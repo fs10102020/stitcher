@@ -69,7 +69,7 @@ pub struct VideoFrameInput {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum BridgePairDecision {
+enum BridgePairDecision {
     Selected,
     RejectedDimensions,
     RejectedDecode,
@@ -100,9 +100,13 @@ impl From<stitch_core::grouping::PairDecision> for BridgePairDecision {
     }
 }
 
+/// Private JSON-only grouping evidence. Flutter receives the validated JSON
+/// through `take_operation_result`, but these rich diagnostics are not a
+/// typed FRB surface. Keeping the wire shape private prevents accidentally
+/// expanding the bridge with a second, unused representation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct GroupingAlignmentDescriptor {
+struct GroupingAlignmentDescriptor {
     pub offset_x: i32,
     pub offset_y: i32,
     pub confidence: f64,
@@ -113,7 +117,7 @@ pub struct GroupingAlignmentDescriptor {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct GroupingPairEvidenceDescriptor {
+struct GroupingPairEvidenceDescriptor {
     pub above_source_id: String,
     pub below_source_id: String,
     pub time_score: f64,
@@ -130,14 +134,14 @@ pub struct GroupingPairEvidenceDescriptor {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ScreenshotGroupDescriptor {
+struct ScreenshotGroupDescriptor {
     pub source_ids: Vec<String>,
     pub confidence: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct GroupingResultDescriptor {
+struct GroupingResultDescriptor {
     pub groups: Vec<ScreenshotGroupDescriptor>,
     pub ungrouped_source_ids: Vec<String>,
     pub pair_evidence: Vec<GroupingPairEvidenceDescriptor>,
@@ -744,17 +748,15 @@ pub fn import_annotation_asset(
         ));
     }
 
-    let probed = stitch_formats::probe_image_metadata(&source_path).map_err(|error| {
-        BridgeError::recoverable(
-            "annotationAssetInvalid",
-            "the selected annotation image could not be decoded",
-        )
-        .with_details(error.to_string())
-    })?;
-    if probed.mime_type != "image/png" && probed.mime_type != "image/jpeg" {
+    let probed = stitch_formats::probe_image_metadata(&source_path)
+        .map_err(annotation_asset_decode_error)?;
+    if !matches!(
+        probed.mime_type,
+        "image/png" | "image/jpeg" | "image/webp" | "image/avif"
+    ) {
         return Err(BridgeError::recoverable(
             "annotationAssetFormatUnsupported",
-            "image overlays support PNG and JPEG images",
+            "image overlays support PNG, JPEG, WebP, and AVIF images",
         ));
     }
     let pixels = u64::from(probed.width)
@@ -779,17 +781,15 @@ pub fn import_annotation_asset(
     let _project_write = project_access
         .write()
         .map_err(|_| crate::project_access::write_failed())?;
-    let decoded = stitch_formats::decode_image_with_metadata(&source_path).map_err(|error| {
-        BridgeError::recoverable(
-            "annotationAssetInvalid",
-            "the selected annotation image could not be normalized",
-        )
-        .with_details(error.to_string())
-    })?;
-    if !matches!(decoded.format, ImageFormat::Png | ImageFormat::Jpeg) {
+    let decoded = stitch_formats::decode_image_with_metadata(&source_path)
+        .map_err(annotation_asset_decode_error)?;
+    if !matches!(
+        decoded.format,
+        ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP | ImageFormat::Avif
+    ) {
         return Err(BridgeError::recoverable(
             "annotationAssetFormatUnsupported",
-            "image overlays support PNG and JPEG images",
+            "image overlays support PNG, JPEG, WebP, and AVIF images",
         ));
     }
 
@@ -2281,6 +2281,28 @@ fn project_delete_error(error: stitch_core::StitchError) -> BridgeError {
 
 fn core_error(code: &str, error: impl std::fmt::Display) -> BridgeError {
     BridgeError::new(code, error.to_string())
+}
+
+fn annotation_asset_decode_error(error: stitch_formats::FormatError) -> BridgeError {
+    let details = error.to_string();
+    let decoder_unavailable = matches!(
+        &error,
+        stitch_formats::FormatError::UnsupportedFormat(message)
+            if message.starts_with("avif_decoder_unavailable")
+                || message.starts_with("heif_decoder_unavailable")
+    );
+    let (code, message) = if decoder_unavailable {
+        (
+            "annotationAssetDecoderUnavailable",
+            "the selected annotation image needs a native codec that is unavailable on this host",
+        )
+    } else {
+        (
+            "annotationAssetInvalid",
+            "the selected annotation image could not be decoded",
+        )
+    };
+    BridgeError::recoverable(code, message).with_details(details)
 }
 
 fn render_bridge_error(code: &str, error: stitch_render::RenderError) -> BridgeError {
@@ -4126,10 +4148,7 @@ mod tests {
 
         // Exhaustive coverage: every variant maps to a stable code.
         for (error, expected) in [
-            (
-                stitch_render::RenderError::Cancelled,
-                "operationCancelled",
-            ),
+            (stitch_render::RenderError::Cancelled, "operationCancelled"),
             (
                 stitch_render::RenderError::JoinRequiresReview {
                     above_source: "a".into(),

@@ -39,7 +39,17 @@ AUR source package only after both commands pass:
 ```bash
 makepkg --verifysource -p "dist/linux/stitcher-${release_version}-linux-x86_64.PKGBUILD"
 makepkg --printsrcinfo -p "dist/linux/stitcher-${release_version}-linux-x86_64.PKGBUILD" > dist/linux/.SRCINFO
+python3 packaging/verify_srcinfo.py dist/linux/.SRCINFO --expected-version "${release_version}"
 ```
 
 Publish the archive and checksum sidecar to the matching immutable GitHub
 release before submitting the generated `PKGBUILD` and `.SRCINFO` to AUR.
+The release workflow also publishes the versioned `.SRCINFO` beside the
+archive, and uses `packaging/generate_srcinfo.py` only on builders that do not
+ship Arch's `makepkg`.
+
+The repository cannot prove a clean Arch install from a non-isolated desktop
+host. `packaging/run_store_validation.py` exercises the `.SRCINFO` generator
+and `makepkg --printsrcinfo` on a release-shaped fixture; the final package
+install and AUR ownership receipt remain part of the manual store checklist in
+`packaging/store/STORE_ACCEPTANCE.md`.

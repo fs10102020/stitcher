@@ -8,6 +8,6 @@ Icon=com.crossplatformstitch.Stitcher
 Terminal=false
 StartupNotify=true
 Categories=Graphics;Utility;
-MimeType=image/png;image/jpeg;
+MimeType=image/png;image/jpeg;image/webp;image/avif;image/heic;image/heif;
 Keywords=screenshot;stitch;image;alignment;
 X-GNOME-UsesNotifications=true

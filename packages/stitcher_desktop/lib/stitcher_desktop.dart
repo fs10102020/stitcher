@@ -4,6 +4,7 @@ export 'clipboard_import.dart';
 export 'file_drop.dart';
 export 'media_discovery.dart';
 export 'video_import.dart';
+export 'advanced_services.dart';
 
 import 'dart:async';
 import 'dart:io';
@@ -20,6 +21,7 @@ import 'package:stitcher_platform_api/stitcher_platform_api.dart';
 import 'package:uuid/uuid.dart';
 
 import 'clipboard_import.dart';
+import 'advanced_services.dart';
 import 'file_drop.dart';
 import 'media_discovery.dart';
 import 'portal_file_dialogs.dart';
@@ -31,6 +33,12 @@ PlatformServiceBundle createDesktopPlatformServices(
   Future<Directory> Function()? documentsDirectory,
   ExportDestinationService? exportDestinationService,
   SlicedExportDestinationService? slicedExportDestinationService,
+  LiveCaptureService? liveCaptureService,
+  WebPageCaptureService? webPageCaptureService,
+  OcrService? ocrService,
+  ProjectCloudSyncService? cloudSyncService,
+  PluginCatalogService? pluginCatalogService,
+  DeviceMockupCatalogService? deviceMockupCatalogService,
 }) {
   assert(
     platform == StitchPlatform.linux || platform == StitchPlatform.windows,
@@ -57,7 +65,10 @@ PlatformServiceBundle createDesktopPlatformServices(
   final clipboardImageImportService = DesktopClipboardImageImportService(
     platform,
   );
-  final externalFileImportService = DesktopExternalFileImportService(platform);
+  final externalFileImportService = DesktopExternalFileImportService(
+    platform,
+    temporaryRoot: defaultDesktopTemporaryAssetRoot,
+  );
   final ffmpeg = findDesktopMediaExecutable('ffmpeg');
   final ffprobe = findDesktopMediaExecutable('ffprobe');
   final videoImportService = DesktopVideoImportService(
@@ -65,6 +76,24 @@ PlatformServiceBundle createDesktopPlatformServices(
     ffmpegExecutable: ffmpeg,
     ffprobeExecutable: ffprobe,
   );
+  final defaultLiveCaptureService = DesktopLiveCaptureService(
+    platform: platform,
+    ffmpegExecutable: ffmpeg,
+    temporaryDirectory: defaultDesktopTemporaryAssetRoot,
+  );
+  final defaultWebPageCaptureService = DesktopWebPageCaptureService(
+    chromiumExecutable: findDesktopMediaExecutable('chromium'),
+    temporaryDirectory: defaultDesktopTemporaryAssetRoot,
+  );
+  final defaultOcrService = DesktopOcrService(
+    tesseractExecutable: findDesktopMediaExecutable('tesseract'),
+  );
+  const defaultDeviceMockupCatalogService = DesktopDeviceMockupCatalogService();
+  final liveCapture = liveCaptureService ?? defaultLiveCaptureService;
+  final webCapture = webPageCaptureService ?? defaultWebPageCaptureService;
+  final ocr = ocrService ?? defaultOcrService;
+  final mockups =
+      deviceMockupCatalogService ?? defaultDeviceMockupCatalogService;
   final supportsFileSharing = platform == StitchPlatform.windows;
   return PlatformServiceBundle(
     platform: platform,
@@ -79,6 +108,14 @@ PlatformServiceBundle createDesktopPlatformServices(
       if (videoImportService.isAvailable) PlatformCapability.canImportVideo,
       PlatformCapability.canReferenceExternalSources,
       if (supportsFileSharing) PlatformCapability.canShareFiles,
+      if (liveCapture.isAvailable) PlatformCapability.canLiveCapture,
+      if (webCapture.isAvailable) PlatformCapability.canCaptureWebPages,
+      if (ocr.isAvailable) PlatformCapability.canOcr,
+      if (cloudSyncService?.isConfigured == true)
+        PlatformCapability.canCloudSync,
+      if (pluginCatalogService?.isConfigured == true)
+        PlatformCapability.canInstallPlugins,
+      PlatformCapability.canUseDeviceMockups,
     },
     importService: DesktopImportService(platform, portalDialogs: portalDialogs),
     mediaDiscoveryService: mediaDiscoveryService,
@@ -102,6 +139,12 @@ PlatformServiceBundle createDesktopPlatformServices(
     externalFileImportService: externalFileImportService,
     fileDropTargetService: const DesktopFileDropTargetService(),
     videoImportService: videoImportService,
+    liveCaptureService: liveCapture,
+    webPageCaptureService: webCapture,
+    ocrService: ocr,
+    cloudSyncService: cloudSyncService,
+    pluginCatalogService: pluginCatalogService,
+    deviceMockupCatalogService: mockups,
   );
 }
 
@@ -235,8 +278,11 @@ class DesktopImportService implements ImportService {
                   (0, '*.png'),
                   (0, '*.jpg'),
                   (0, '*.jpeg'),
-                  (1, 'image/png'),
-                  (1, 'image/jpeg'),
+                  (0, '*.webp'),
+                  (0, '*.avif'),
+                  (0, '*.heic'),
+                  (0, '*.heif'),
+                  (1, 'image/*'),
                 ],
               ),
             ],
@@ -251,7 +297,7 @@ class DesktopImportService implements ImportService {
     final result = await FilePicker.platform.pickFiles(
       allowMultiple: allowMultiple,
       type: FileType.custom,
-      allowedExtensions: const ['png', 'jpg', 'jpeg'],
+      allowedExtensions: storage_helpers.supportedImageExtensions,
       withData: false,
     );
     if (result == null) return const [];
@@ -272,13 +318,25 @@ class DesktopImportService implements ImportService {
 
 class DesktopExternalFileImportService implements ExternalFileImportService {
   final StitchPlatform platform;
+  final DesktopTemporaryDirectoryProvider? temporaryRoot;
 
-  const DesktopExternalFileImportService(this.platform);
+  const DesktopExternalFileImportService(this.platform, {this.temporaryRoot});
 
   @override
   Future<List<PlatformAsset>> importPaths(List<String> paths) async {
     final assets = <PlatformAsset>[];
     final seen = <String>{};
+    String? normalizedTemporaryRoot;
+    final temporaryRootProvider = temporaryRoot;
+    if (temporaryRootProvider != null) {
+      try {
+        normalizedTemporaryRoot = p.normalize(
+          p.absolute((await temporaryRootProvider()).path),
+        );
+      } catch (_) {
+        // A temporary-root lookup must not make ordinary file import fail.
+      }
+    }
     for (final rawPath in paths) {
       final path = p.normalize(p.absolute(rawPath));
       final mimeType = storage_helpers.mimeTypeFor(path);
@@ -297,6 +355,9 @@ class DesktopExternalFileImportService implements ExternalFileImportService {
           byteLength: stat.size,
           mimeType: mimeType,
           sourcePlatform: platform,
+          isTemporary:
+              normalizedTemporaryRoot != null &&
+              p.isWithin(normalizedTemporaryRoot, path),
         ),
       );
     }

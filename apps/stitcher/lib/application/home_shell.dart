@@ -11,6 +11,7 @@ import '../features/automatic_discovery/discovery_screen.dart';
 import '../features/manual_import/manual_import_screen.dart';
 import '../features/project_browser/project_browser_screen.dart';
 import '../features/settings/settings_screen.dart';
+import '../features/tools/advanced_tools_screen.dart';
 import 'providers.dart';
 import 'shared_image_intake.dart';
 
@@ -106,6 +107,12 @@ class _HomeShellState extends ConsumerState<HomeShell> {
         icon: Icons.settings_outlined,
         selectedIcon: Icons.settings,
         body: const SettingsScreen(embedded: true),
+      ),
+      _HomeDestination(
+        label: strings.tools,
+        icon: Icons.build_outlined,
+        selectedIcon: Icons.build,
+        body: const AdvancedToolsScreen(embedded: true),
       ),
     ];
     final discoveryIndex = destinations.indexWhere(

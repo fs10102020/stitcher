@@ -16,4 +16,5 @@ stitch_core = { path = "../stitch_core" }
 stitch_formats = { path = "../stitch_formats" }
 
 [dev-dependencies]
+serde_json.workspace = true
 tempfile.workspace = true

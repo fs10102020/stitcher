@@ -254,10 +254,14 @@ pub(crate) fn render_annotations_with_assets_at(
                 .and_then(|height| width.checked_mul(height))
         })
         .and_then(|pixels| pixels.checked_mul(4))
-        .ok_or_else(|| RenderError::invalid("annotation canvas memory estimate overflows this platform"))?;
+        .ok_or_else(|| {
+            RenderError::invalid("annotation canvas memory estimate overflows this platform")
+        })?;
     let _pixmap_reservation = cache.reserve_scratch(pixmap_bytes)?;
     let Some(mut pixmap) = Pixmap::new(canvas.width(), canvas.height()) else {
-        return Err(RenderError::invalid("annotation canvas dimensions are unsupported"));
+        return Err(RenderError::invalid(
+            "annotation canvas dimensions are unsupported",
+        ));
     };
     copy_image_to_pixmap(canvas, &mut pixmap);
 
@@ -358,6 +362,12 @@ pub(crate) fn render_annotations_with_assets_at(
                     _ => unreachable!(),
                 }
             }
+            AnnotationType::GenerativeRemoval => {
+                let Some(rect) = annotation_rect(annotation, scale) else {
+                    continue;
+                };
+                apply_content_aware_fill(&mut pixmap, rect);
+            }
             AnnotationType::Text => render_text(&mut pixmap, annotation, scale)?,
             AnnotationType::ImageOverlay => {
                 render_image_overlay(&mut pixmap, annotation, scale, asset_root, cache, false)?;
@@ -427,7 +437,11 @@ fn font_chain() -> Result<&'static [FaceEntry], RenderError> {
     }
 }
 
-fn render_text(pixmap: &mut Pixmap, annotation: &Annotation, scale: f64) -> Result<(), RenderError> {
+fn render_text(
+    pixmap: &mut Pixmap,
+    annotation: &Annotation,
+    scale: f64,
+) -> Result<(), RenderError> {
     let Some(text) = annotation.text.as_deref().filter(|text| !text.is_empty()) else {
         return Ok(());
     };
@@ -616,6 +630,86 @@ fn blend_pixmap_pixel(pixmap: &mut Pixmap, x: i32, y: i32, source: Rgba<u8>) {
         ColorU8::from_rgba(output[0], output[1], output[2], output[3]).premultiply();
 }
 
+/// Fills a protected rectangle from its surrounding pixels without allocating
+/// a second canvas or consulting a network/model service. This is deliberately
+/// deterministic: the four boundary samples are linearly interpolated in
+/// premultiplied RGBA space and averaged. It is a useful offline removal tool,
+/// not a claim of semantic object understanding.
+fn apply_content_aware_fill(pixmap: &mut Pixmap, rect: Rect) {
+    let width = pixmap.width();
+    let height = pixmap.height();
+    if width == 0 || height == 0 {
+        return;
+    }
+    let left = (rect.left().floor() as i64).clamp(0, i64::from(width)) as u32;
+    let top = (rect.top().floor() as i64).clamp(0, i64::from(height)) as u32;
+    let right = (rect.right().ceil() as i64).clamp(0, i64::from(width)) as u32;
+    let bottom = (rect.bottom().ceil() as i64).clamp(0, i64::from(height)) as u32;
+    if left >= right || top >= bottom {
+        return;
+    }
+
+    let mix = |above: [u8; 4], below: [u8; 4], ratio: f32| {
+        let ratio = ratio.clamp(0.0, 1.0);
+        std::array::from_fn(|index| {
+            (f32::from(above[index]) * (1.0 - ratio) + f32::from(below[index]) * ratio).round()
+                as u8
+        })
+    };
+    let average = |values: &[[u8; 4]]| {
+        std::array::from_fn(|index| {
+            (values
+                .iter()
+                .map(|value| u64::from(value[index]))
+                .sum::<u64>()
+                / values.len() as u64) as u8
+        })
+    };
+
+    for y in top..bottom {
+        for x in left..right {
+            let horizontal = if left > 0 && right < width {
+                let ratio = (x - left + 1) as f32 / (right - left + 1) as f32;
+                Some(mix(
+                    pixmap_rgba(pixmap, left - 1, y),
+                    pixmap_rgba(pixmap, right, y),
+                    ratio,
+                ))
+            } else {
+                None
+            };
+            let vertical = if top > 0 && bottom < height {
+                let ratio = (y - top + 1) as f32 / (bottom - top + 1) as f32;
+                Some(mix(
+                    pixmap_rgba(pixmap, x, top - 1),
+                    pixmap_rgba(pixmap, x, bottom),
+                    ratio,
+                ))
+            } else {
+                None
+            };
+            let replacement = match (horizontal, vertical) {
+                (Some(horizontal), Some(vertical)) => average(&[horizontal, vertical]),
+                (Some(horizontal), None) => horizontal,
+                (None, Some(vertical)) => vertical,
+                (None, None) => pixmap_rgba(pixmap, left.saturating_sub(1), top.saturating_sub(1)),
+            };
+            pixmap.pixels_mut()[(y * width + x) as usize] = ColorU8::from_rgba(
+                replacement[0],
+                replacement[1],
+                replacement[2],
+                replacement[3],
+            )
+            .premultiply();
+        }
+    }
+}
+
+fn pixmap_rgba(pixmap: &Pixmap, x: u32, y: u32) -> [u8; 4] {
+    let color = pixmap.pixels()[(y * pixmap.width() + x) as usize].demultiply();
+    [color.red(), color.green(), color.blue(), color.alpha()]
+}
+
 fn render_image_overlay(
     pixmap: &mut Pixmap,
     annotation: &Annotation,
@@ -624,10 +718,9 @@ fn render_image_overlay(
     cache: &mut AnnotationAssetCache,
     watermark: bool,
 ) -> Result<(), RenderError> {
-    let raw_path = annotation
-        .text
-        .as_deref()
-        .ok_or_else(|| RenderError::invalid("image annotation is missing its project-relative asset path"))?;
+    let raw_path = annotation.text.as_deref().ok_or_else(|| {
+        RenderError::invalid("image annotation is missing its project-relative asset path")
+    })?;
     let raw_path = raw_path.strip_prefix("image:").unwrap_or(raw_path);
     let path = resolve_asset_path(asset_root, raw_path)?;
     let Some(rect) = annotation_rect(annotation, scale) else {
@@ -669,7 +762,9 @@ fn draw_image_overlay(
     let resized =
         image::imageops::resize(image, width, height, image::imageops::FilterType::Lanczos3);
     let Some(mut overlay) = Pixmap::new(width, height) else {
-        return Err(RenderError::invalid("image annotation dimensions are unsupported"));
+        return Err(RenderError::invalid(
+            "image annotation dimensions are unsupported",
+        ));
     };
     copy_image_to_pixmap(&resized, &mut overlay);
     let paint = PixmapPaint {
@@ -738,15 +833,17 @@ fn resolve_asset_path(asset_root: Option<&Path>, raw_path: &str) -> Result<PathB
     })?;
     let relative = Path::new(raw_path);
     if relative.is_absolute() {
-        return Err(RenderError::invalid("image annotation asset paths must be project-relative"));
+        return Err(RenderError::invalid(
+            "image annotation asset paths must be project-relative",
+        ));
     }
     let canonical_root = root
         .canonicalize()
         .map_err(|error| RenderError::io(root, format!("resolve project asset root: {error}")))?;
     let candidate = canonical_root.join(relative);
-    let canonical = candidate
-        .canonicalize()
-        .map_err(|error| RenderError::io(candidate, format!("resolve annotation asset: {error}")))?;
+    let canonical = candidate.canonicalize().map_err(|error| {
+        RenderError::io(candidate, format!("resolve annotation asset: {error}"))
+    })?;
     if !canonical.starts_with(&canonical_root) {
         return Err(RenderError::invalid(format!(
             "annotation asset {} escapes the project directory",
@@ -963,7 +1060,9 @@ fn validate_annotation_for_render(annotation: &Annotation) -> Result<(), RenderE
     if annotation.geometry.rotation != 0.0
         && matches!(
             annotation.annotation_type,
-            AnnotationType::BlurRegion | AnnotationType::PixelateRegion
+            AnnotationType::BlurRegion
+                | AnnotationType::PixelateRegion
+                | AnnotationType::GenerativeRemoval
         )
     {
         return Err(RenderError::invalid(format!(
@@ -974,7 +1073,9 @@ fn validate_annotation_for_render(annotation: &Annotation) -> Result<(), RenderE
     Ok(())
 }
 
-pub(crate) fn validate_annotations_for_render(annotations: &[Annotation]) -> Result<(), RenderError> {
+pub(crate) fn validate_annotations_for_render(
+    annotations: &[Annotation],
+) -> Result<(), RenderError> {
     annotations
         .iter()
         .filter(|annotation| annotation.visible)
@@ -1161,9 +1262,9 @@ fn apply_box_blur(
     let Some(intermediate_len) = expanded_width.checked_mul(expanded_height) else {
         return Ok(());
     };
-    let scratch_bytes = intermediate_len
-        .checked_mul(4)
-        .ok_or_else(|| RenderError::invalid("blur scratch memory estimate overflows this platform"))?;
+    let scratch_bytes = intermediate_len.checked_mul(4).ok_or_else(|| {
+        RenderError::invalid("blur scratch memory estimate overflows this platform")
+    })?;
     let _scratch_reservation = cache.reserve_scratch(scratch_bytes)?;
     let mut horizontal = vec![[0u8; 4]; intermediate_len];
 
@@ -1339,6 +1440,32 @@ mod tests {
         render_annotations(&mut image, &[], 1.0);
 
         assert_eq!(image.get_pixel(0, 0).0, [100, 149, 199, 128]);
+    }
+
+    #[test]
+    fn generative_removal_is_bounded_deterministic_and_uses_surrounding_pixels() {
+        let mut first = RgbaImage::from_fn(32, 24, |x, y| {
+            Rgba([
+                ((x * 19 + y * 7 + x * y) % 251) as u8,
+                ((y * 23 + x * x + 3) % 251) as u8,
+                ((x * 11 + y * y * 5) % 251) as u8,
+                255,
+            ])
+        });
+        let mut second = first.clone();
+        let mut entry = annotation(AnnotationType::GenerativeRemoval);
+        entry.geometry = AnnotationGeometry {
+            x: 8.0,
+            y: 6.0,
+            width: 12.0,
+            height: 8.0,
+            ..AnnotationGeometry::default()
+        };
+        let original = first.get_pixel(12, 10).0;
+        render_annotations(&mut first, &[entry.clone()], 1.0);
+        render_annotations(&mut second, &[entry], 1.0);
+        assert_ne!(first.get_pixel(12, 10).0, original);
+        assert_eq!(first, second);
     }
 
     #[test]
@@ -1626,7 +1753,10 @@ mod tests {
         )
         .expect_err("escaping image asset should fail closed");
 
-        assert!(matches!(error, RenderError::Io { .. } | RenderError::Invalid(_)));
+        assert!(matches!(
+            error,
+            RenderError::Io { .. } | RenderError::Invalid(_)
+        ));
         assert!(
             error.to_string().contains("resolve annotation asset")
                 || error.to_string().contains("escapes")

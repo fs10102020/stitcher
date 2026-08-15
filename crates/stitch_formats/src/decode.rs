@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use chrono::{DateTime, NaiveDateTime, Utc};
 use flate2::read::ZlibDecoder;
 use image::metadata::Orientation;
-use image::{DynamicImage, ImageFormat, ImageReader, Rgba, RgbaImage};
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Rgba, RgbaImage};
 use sha2::{Digest, Sha256};
 
 use crate::color::{
@@ -22,6 +22,13 @@ use crate::color::{
 use crate::{FormatError, FormatResult};
 
 const MAX_COLOR_METADATA_BYTES: usize = MAX_ICC_PROFILE_BYTES + 64 * 1024;
+const MAX_CONTAINER_PROBE_BYTES: usize = 4 * 1024;
+const MAX_AVIF_PROBE_BYTES: usize = 4 * 1024 * 1024;
+/// A decoded RGBA8 image at this bound is at most 256 MiB before decoder
+/// scratch space. This keeps hostile WebP/AVIF dimensions from turning a
+/// header-only import probe into an unbounded allocation on low-memory hosts.
+pub const MAX_IMAGE_PIXELS: u64 = 64 * 1024 * 1024;
+pub const MAX_IMAGE_DIMENSION: u32 = 100_000;
 pub const MAX_DISCOVERY_THUMBNAIL_DIMENSION: u32 = 512;
 const DISCOVERY_CACHE_PREFIX: &str = "stitcher-discovery-thumbnail-v1-";
 const DISCOVERY_TEMP_PREFIX: &str = ".stitcher-discovery-thumbnail-";
@@ -57,6 +64,7 @@ pub struct ProbedImageMetadata {
 /// JPEG orientation is applied to the reported dimensions; PNG is assumed
 /// upright (matching [`decode_image_with_metadata`]).
 pub fn probe_image_metadata(path: &Path) -> FormatResult<ProbedImageMetadata> {
+    reject_heif_container(path)?;
     let reader = ImageReader::open(path)
         .map_err(|error| FormatError::io(format!("failed to open {}", path.display()), error))?
         .with_guessed_format()
@@ -70,12 +78,17 @@ pub fn probe_image_metadata(path: &Path) -> FormatResult<ProbedImageMetadata> {
     let mime_type = mime_type_for(format).ok_or_else(|| {
         FormatError::unsupported_format(format!("unsupported image format {:?}", format))
     })?;
-    let (width, height) = reader.into_dimensions().map_err(|error| {
-        FormatError::image(
-            format!("failed to read dimensions {}", path.display()),
-            error,
-        )
-    })?;
+    let (width, height) = if format == ImageFormat::Avif {
+        probe_avif_dimensions(path)?
+    } else {
+        reader.into_dimensions().map_err(|error| {
+            FormatError::image(
+                format!("failed to read dimensions {}", path.display()),
+                error,
+            )
+        })?
+    };
+    validate_image_dimensions(width, height)?;
     let orientation = if format == ImageFormat::Jpeg {
         read_jpeg_exif(path)?.orientation.unwrap_or(1)
     } else {
@@ -95,6 +108,7 @@ pub fn probe_image_metadata(path: &Path) -> FormatResult<ProbedImageMetadata> {
 /// Decode an image using its content signature, normalize its EXIF
 /// orientation, and collect capture metadata.
 pub fn decode_image_with_metadata(path: &Path) -> FormatResult<DecodedImage> {
+    reject_heif_container(path)?;
     let reader = ImageReader::open(path)
         .map_err(|error| FormatError::io(format!("failed to open {}", path.display()), error))?
         .with_guessed_format()
@@ -110,9 +124,18 @@ pub fn decode_image_with_metadata(path: &Path) -> FormatResult<DecodedImage> {
             FormatError::unsupported_format(format!("unsupported image format {:?}", format))
         })?
         .to_owned();
+    if format == ImageFormat::Avif {
+        let (width, height) = probe_avif_dimensions(path)?;
+        validate_image_dimensions(width, height)?;
+        return Err(FormatError::unsupported_format(
+            "avif_decoder_unavailable: this build has bounded AVIF encoding and probing but no native AV1 decoder",
+        ));
+    }
     let decoder = reader.into_decoder().map_err(|error| {
         FormatError::image(format!("failed to decode {}", path.display()), error)
     })?;
+    let (width, height) = decoder.dimensions();
+    validate_image_dimensions(width, height)?;
     let exif = read_jpeg_exif(path)?;
     let mut image = DynamicImage::from_decoder(decoder).map_err(|error| {
         FormatError::image(format!("failed to decode {}", path.display()), error)
@@ -744,8 +767,102 @@ fn mime_type_for(format: ImageFormat) -> Option<&'static str> {
     match format {
         ImageFormat::Png => Some("image/png"),
         ImageFormat::Jpeg => Some("image/jpeg"),
+        ImageFormat::WebP => Some("image/webp"),
+        ImageFormat::Avif => Some("image/avif"),
         _ => None,
     }
+}
+
+fn validate_image_dimensions(width: u32, height: u32) -> FormatResult<()> {
+    let pixels = u64::from(width)
+        .checked_mul(u64::from(height))
+        .ok_or_else(|| FormatError::invalid_input("image dimensions overflow"))?;
+    if width == 0
+        || height == 0
+        || width > MAX_IMAGE_DIMENSION
+        || height > MAX_IMAGE_DIMENSION
+        || pixels > MAX_IMAGE_PIXELS
+    {
+        return Err(FormatError::invalid_input(format!(
+            "image_dimensions_too_large: {width}x{height} exceeds the bounded image limit"
+        )));
+    }
+    Ok(())
+}
+
+fn reject_heif_container(path: &Path) -> FormatResult<()> {
+    let mut file = fs::File::open(path)
+        .map_err(|error| FormatError::io(format!("failed to open {}", path.display()), error))?;
+    let mut header = vec![0u8; MAX_CONTAINER_PROBE_BYTES];
+    let length = file
+        .read(&mut header)
+        .map_err(|error| FormatError::io(format!("failed to inspect {}", path.display()), error))?;
+    header.truncate(length);
+    if is_heif_ftyp(&header) {
+        return Err(FormatError::unsupported_format(
+            "heif_decoder_unavailable: this build has no native HEIF decoder; the source was not relabeled as JPEG",
+        ));
+    }
+    Ok(())
+}
+
+fn is_heif_ftyp(header: &[u8]) -> bool {
+    if header.len() < 16 || &header[4..8] != b"ftyp" {
+        return false;
+    }
+    if matches!(&header[8..12], b"avif" | b"avis") {
+        return false;
+    }
+    let is_heif_brand = |brand: &[u8]| {
+        matches!(
+            brand,
+            b"heic"
+                | b"heix"
+                | b"hevc"
+                | b"hevx"
+                | b"heim"
+                | b"heis"
+                | b"hevm"
+                | b"hevs"
+                | b"mif1"
+                | b"msf1"
+        )
+    };
+    is_heif_brand(&header[8..12]) || header[16..].chunks_exact(4).any(is_heif_brand)
+}
+
+/// Read AVIF dimensions from the bounded ISO-BMFF `ispe` property without
+/// requiring a native AV1 decoder. The decoder remains a separate capability;
+/// probing must still be content-based and must not allocate the whole file.
+fn probe_avif_dimensions(path: &Path) -> FormatResult<(u32, u32)> {
+    let metadata = fs::metadata(path)
+        .map_err(|error| FormatError::io("failed to inspect AVIF metadata", error))?;
+    let length = metadata.len().min(MAX_AVIF_PROBE_BYTES as u64) as usize;
+    let file = fs::File::open(path)
+        .map_err(|error| FormatError::io("failed to open AVIF metadata", error))?;
+    let mut bytes = Vec::with_capacity(length);
+    file.take(length as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|error| FormatError::io("failed to read AVIF metadata", error))?;
+    for index in 0..bytes.len().saturating_sub(16) {
+        if bytes.get(index..index + 4) != Some(b"ispe") {
+            continue;
+        }
+        let Some(width_bytes) = bytes.get(index + 8..index + 12) else {
+            continue;
+        };
+        let Some(height_bytes) = bytes.get(index + 12..index + 16) else {
+            continue;
+        };
+        let width = u32::from_be_bytes(width_bytes.try_into().expect("slice length"));
+        let height = u32::from_be_bytes(height_bytes.try_into().expect("slice length"));
+        if width > 0 && height > 0 {
+            return Ok((width, height));
+        }
+    }
+    Err(FormatError::unsupported_format(
+        "AVIF dimensions are unavailable in the bounded container header",
+    ))
 }
 
 fn apply_orientation(image: &mut DynamicImage, value: u8) {
@@ -1782,6 +1899,31 @@ mod tests {
     }
 
     #[test]
+    fn committed_video_hdr_probes_are_tone_mapped_into_expected_srgb_pixels() {
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/video/probes");
+        let cases = [
+            ("pq-first.png", HdrTransfer::Pq, [99, 185, 187]),
+            ("hlg-first.png", HdrTransfer::Hlg, [99, 184, 185]),
+        ];
+
+        for (name, transfer, expected) in cases {
+            let path = root.join(name);
+            let source = color_source_for_path(&path)
+                .expect("read committed video probe metadata")
+                .expect("video probe must declare HDR color");
+            assert_eq!(source, ColorSource::Hdr(transfer));
+            let image = decode_image_with_metadata(&path)
+                .expect("decode committed video probe")
+                .image
+                .into_rgba8();
+            let pixel = image.get_pixel(64, 48).0;
+            assert_eq!(&pixel[..3], &expected, "unexpected tone-mapped {name}");
+            assert_eq!(pixel[3], 255);
+        }
+    }
+
+    #[test]
     fn malformed_icc_metadata_is_rejected_without_unbounded_profile_parsing() {
         assert_eq!(
             ColorSource::from_icc(&vec![0u8; MAX_ICC_PROFILE_BYTES + 1]),
@@ -1872,8 +2014,8 @@ mod tests {
         // packaging/generate_color_reference.py (transicc -t 1 -b, matching
         // the RelativeColorimetric + black-point-compensation transform the
         // product builds).
-        let reference_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../fixtures/color-reference");
+        let reference_dir =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/color-reference");
         let profile_bytes = fs::read(reference_dir.join("adobe-rgb.icc"))
             .expect("adobe-rgb.icc fixture must exist; run packaging/generate_color_reference.py");
         let reference = fs::read_to_string(reference_dir.join("icc-reference.txt"))

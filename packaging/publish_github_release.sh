@@ -16,9 +16,20 @@ asset_directory="$4"
 [[ "$commit_sha" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid commit SHA." >&2; exit 2; }
 [[ -d "$asset_directory" ]] || { echo "Asset directory does not exist: $asset_directory" >&2; exit 2; }
 : "${GH_TOKEN:?GH_TOKEN is required}"
+: "${FLUTTER_VERSION:?FLUTTER_VERSION is required}"
 
 version="${tag#v}"
-python3 packaging/verify_release_assets.py "$asset_directory" "$version"
+source_date_epoch="$(git show --no-patch --format=%ct "${commit_sha}")"
+[[ "${source_date_epoch}" =~ ^[0-9]+$ ]] || {
+  echo "Could not resolve the release source date epoch." >&2
+  exit 1
+}
+metadata_args=(
+  --commit-sha "${commit_sha}"
+  --source-date-epoch "${source_date_epoch}"
+  --flutter-version "${FLUTTER_VERSION}"
+)
+python3 packaging/verify_release_assets.py "$asset_directory" "$version" "${metadata_args[@]}"
 
 temporary_root="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/stitcher-publish.XXXXXX")"
 cleanup() {
@@ -82,7 +93,7 @@ verify_remote_bytes() {
       exit 1
     }
   done < "$temporary_root/expected-names"
-  python3 packaging/verify_release_assets.py "$remote_assets" "$version"
+  python3 packaging/verify_release_assets.py "$remote_assets" "$version" "${metadata_args[@]}"
 }
 
 if load_release; then

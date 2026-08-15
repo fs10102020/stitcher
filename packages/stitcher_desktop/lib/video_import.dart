@@ -104,9 +104,11 @@ Future<String?> pickDesktopVideoFile() async {
 /// beside the executable take precedence over PATH; environment overrides are
 /// useful for development and distribution recipes that keep FFmpeg separate.
 String? findDesktopMediaExecutable(String name) {
-  final overrideName = name == 'ffmpeg'
-      ? 'STITCHER_FFMPEG'
-      : 'STITCHER_FFPROBE';
+  final overrideName = switch (name) {
+    'ffmpeg' => 'STITCHER_FFMPEG',
+    'ffprobe' => 'STITCHER_FFPROBE',
+    _ => 'STITCHER_${name.toUpperCase()}',
+  };
   final override = Platform.environment[overrideName];
   if (override != null && _isRunnableDesktopExecutable(override)) {
     return override;
@@ -241,8 +243,8 @@ class DesktopVideoImportService implements VideoImportService {
           .clamp(2, effectiveMaximum)
           .toInt();
       final framesPerSecond = (targetFrameCount - 1) * 1000 / probe.durationMs;
-      final progress = _VideoImportProgressReporter(
-        totalFrames: targetFrameCount,
+      final progress = VideoImportProgressReporter(
+        totalFrameLimit: targetFrameCount,
         byteQuota: byteQuota,
         onProgress: onProgress,
       );
@@ -257,13 +259,13 @@ class DesktopVideoImportService implements VideoImportService {
         // Keep SDR extraction on the existing 8-bit sRGB path.
         DesktopVideoTransfer.sdr => <String>[
           '-vf',
-          'fps=${framesPerSecond.toStringAsFixed(8)},format=rgb24',
+          'fps=${framesPerSecond.toStringAsFixed(8)},tpad=stop_mode=clone:stop_duration=1,format=rgb24',
         ],
         // HDR recordings must keep their transfer metadata so the PNG
         // encoder embeds a cICP chunk the Rust engine tone maps to sRGB.
         DesktopVideoTransfer.pq => <String>[
           '-vf',
-          'fps=${framesPerSecond.toStringAsFixed(8)},format=rgb48be',
+          'fps=${framesPerSecond.toStringAsFixed(8)},tpad=stop_mode=clone:stop_duration=1,format=rgb48be',
           '-color_primaries',
           'bt2020',
           '-color_trc',
@@ -271,7 +273,7 @@ class DesktopVideoImportService implements VideoImportService {
         ],
         DesktopVideoTransfer.hlg => <String>[
           '-vf',
-          'fps=${framesPerSecond.toStringAsFixed(8)},format=rgb48be',
+          'fps=${framesPerSecond.toStringAsFixed(8)},tpad=stop_mode=clone:stop_duration=1,format=rgb48be',
           '-color_primaries',
           'bt2020',
           '-color_trc',
@@ -416,7 +418,7 @@ class DesktopVideoImportService implements VideoImportService {
     int byteQuota,
     int totalFrames,
     VideoImportCancellationToken? cancellationToken,
-    _VideoImportProgressReporter progress,
+    VideoImportProgressReporter progress,
     DesktopRunningProcess process,
   ) async {
     while (true) {
@@ -555,49 +557,13 @@ class DesktopVideoImportService implements VideoImportService {
     try {
       if (await directory.exists()) {
         await directory.delete(recursive: true);
+        final parent = Directory(p.dirname(directory.path));
+        if (await parent.exists() && await parent.list().isEmpty) {
+          await parent.delete();
+        }
       }
     } catch (_) {
       // Staging cleanup is best effort and must not mask the import error.
-    }
-  }
-}
-
-class _VideoImportProgressReporter {
-  final int totalFrames;
-  final int byteQuota;
-  final void Function(VideoImportProgress progress)? onProgress;
-  var _extractedFrames = 0;
-  var _stagedBytes = 0;
-
-  _VideoImportProgressReporter({
-    required this.totalFrames,
-    required this.byteQuota,
-    required this.onProgress,
-  });
-
-  void report({
-    required int extractedFrames,
-    required int totalFrames,
-    required int stagedBytes,
-  }) {
-    final callback = onProgress;
-    if (callback == null || totalFrames <= 0) return;
-    final boundedFrames = extractedFrames.clamp(0, this.totalFrames).toInt();
-    final boundedBytes = stagedBytes.clamp(0, byteQuota).toInt();
-    _extractedFrames = boundedFrames < _extractedFrames
-        ? _extractedFrames
-        : boundedFrames;
-    _stagedBytes = boundedBytes < _stagedBytes ? _stagedBytes : boundedBytes;
-    try {
-      callback(
-        VideoImportProgress(
-          extractedFrames: _extractedFrames,
-          totalFrames: this.totalFrames,
-          stagedBytes: _stagedBytes,
-        ),
-      );
-    } catch (_) {
-      // Progress reporting must not interrupt process cleanup or extraction.
     }
   }
 }

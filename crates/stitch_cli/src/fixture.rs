@@ -5,8 +5,6 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use stitch_core::types::AlignmentStatus;
 
-pub const MANIFEST_FILE: &str = "manifest.json";
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FixtureManifest {

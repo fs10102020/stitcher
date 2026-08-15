@@ -91,6 +91,10 @@ Commit: $git_sha
 Platform: linux-$architecture-flatpak
 Source-Date-Epoch: $source_date_epoch
 Flutter: $flutter_version
+Privacy-Policy: https://github.com/fs10102020/stitcher/blob/main/PRIVACY.md
+Checksum-Manifest: https://github.com/fs10102020/stitcher/releases/download/v$version/stitcher-$version-SHA256SUMS.txt
+SBOM: https://github.com/fs10102020/stitcher/releases/download/v$version/stitcher-$version-sbom.cdx.json
+Provenance: https://github.com/fs10102020/stitcher/releases/download/v$version/stitcher-$version-provenance.json
 Runtime: org.gnome.Platform//$runtime_version
 EOF
 find "$stage_root" -exec touch -h --date="@$source_date_epoch" {} +

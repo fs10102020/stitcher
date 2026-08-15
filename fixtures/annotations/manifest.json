@@ -1,0 +1,368 @@
+{
+  "schemaVersion": 1,
+  "canvas": {
+    "width": 96,
+    "height": 160
+  },
+  "source": "../patterned-backgrounds/01.png",
+  "overlay": "../liquid-glass/01.png",
+  "crop": {
+    "x": 12,
+    "y": 20,
+    "width": 72,
+    "height": 120
+  },
+  "scales": [
+    0.5,
+    1.0,
+    2.0
+  ],
+  "annotations": [
+    {
+      "id": "rectangle-fill",
+      "annotationType": "rectangle",
+      "geometry": {
+        "x": 4,
+        "y": 24,
+        "width": 18,
+        "height": 16,
+        "points": null,
+        "rotation": 12
+      },
+      "style": {
+        "color": "#e53935",
+        "strokeWidth": 2,
+        "fillColor": "#1565c0",
+        "fontSize": null,
+        "opacity": 0.75,
+        "blurRadius": 4,
+        "pixelateBlockSize": 4
+      },
+      "text": null,
+      "zOrder": 0,
+      "visible": true
+    },
+    {
+      "id": "ellipse-stroke",
+      "annotationType": "ellipse",
+      "geometry": {
+        "x": 28,
+        "y": 24,
+        "width": 20,
+        "height": 16,
+        "points": null,
+        "rotation": 0
+      },
+      "style": {
+        "color": "#43a047",
+        "strokeWidth": 2,
+        "fillColor": null,
+        "fontSize": null,
+        "opacity": 0.9,
+        "blurRadius": 4,
+        "pixelateBlockSize": 4
+      },
+      "text": null,
+      "zOrder": 1,
+      "visible": true
+    },
+    {
+      "id": "line",
+      "annotationType": "line",
+      "geometry": {
+        "x": 0,
+        "y": 0,
+        "width": 1,
+        "height": 1,
+        "points": [[6, 50], [28, 60]],
+        "rotation": 0
+      },
+      "style": {
+        "color": "#8e24aa",
+        "strokeWidth": 2,
+        "fillColor": null,
+        "fontSize": null,
+        "opacity": 1,
+        "blurRadius": 4,
+        "pixelateBlockSize": 4
+      },
+      "text": null,
+      "zOrder": 2,
+      "visible": true
+    },
+    {
+      "id": "arrow",
+      "annotationType": "arrow",
+      "geometry": {
+        "x": 0,
+        "y": 0,
+        "width": 1,
+        "height": 1,
+        "points": [[35, 50], [60, 58]],
+        "rotation": 0
+      },
+      "style": {
+        "color": "#fb8c00",
+        "strokeWidth": 2,
+        "fillColor": null,
+        "fontSize": null,
+        "opacity": 1,
+        "blurRadius": 4,
+        "pixelateBlockSize": 4
+      },
+      "text": null,
+      "zOrder": 3,
+      "visible": true
+    },
+    {
+      "id": "freehand",
+      "annotationType": "freehandPath",
+      "geometry": {
+        "x": 0,
+        "y": 0,
+        "width": 1,
+        "height": 1,
+        "points": [[8, 70], [14, 74], [20, 70], [26, 76]],
+        "rotation": 0
+      },
+      "style": {
+        "color": "#00897b",
+        "strokeWidth": 2,
+        "fillColor": null,
+        "fontSize": null,
+        "opacity": 1,
+        "blurRadius": 4,
+        "pixelateBlockSize": 4
+      },
+      "text": null,
+      "zOrder": 4,
+      "visible": true
+    },
+    {
+      "id": "highlight",
+      "annotationType": "highlight",
+      "geometry": {
+        "x": 32,
+        "y": 68,
+        "width": 24,
+        "height": 14,
+        "points": null,
+        "rotation": 0
+      },
+      "style": {
+        "color": "#111111",
+        "strokeWidth": 1,
+        "fillColor": null,
+        "fontSize": null,
+        "opacity": 0.8,
+        "blurRadius": 4,
+        "pixelateBlockSize": 4
+      },
+      "text": null,
+      "zOrder": 5,
+      "visible": true
+    },
+    {
+      "id": "blur",
+      "annotationType": "blurRegion",
+      "geometry": {
+        "x": 4,
+        "y": 92,
+        "width": 20,
+        "height": 16,
+        "points": null,
+        "rotation": 0
+      },
+      "style": {
+        "color": "#000000",
+        "strokeWidth": 1,
+        "fillColor": null,
+        "fontSize": null,
+        "opacity": 1,
+        "blurRadius": 3,
+        "pixelateBlockSize": 4
+      },
+      "text": null,
+      "zOrder": 6,
+      "visible": true
+    },
+    {
+      "id": "pixelate",
+      "annotationType": "pixelateRegion",
+      "geometry": {
+        "x": 30,
+        "y": 92,
+        "width": 20,
+        "height": 16,
+        "points": null,
+        "rotation": 0
+      },
+      "style": {
+        "color": "#000000",
+        "strokeWidth": 1,
+        "fillColor": null,
+        "fontSize": null,
+        "opacity": 1,
+        "blurRadius": 4,
+        "pixelateBlockSize": 4
+      },
+      "text": null,
+      "zOrder": 7,
+      "visible": true
+    },
+    {
+      "id": "solid-redaction",
+      "annotationType": "solidRedaction",
+      "geometry": {
+        "x": 56,
+        "y": 24,
+        "width": 16,
+        "height": 14,
+        "points": null,
+        "rotation": 0
+      },
+      "style": {
+        "color": "#e53935",
+        "strokeWidth": 1,
+        "fillColor": "#000000",
+        "fontSize": null,
+        "opacity": 0.2,
+        "blurRadius": 4,
+        "pixelateBlockSize": 4
+      },
+      "text": null,
+      "zOrder": 8,
+      "visible": true
+    },
+    {
+      "id": "generative-removal",
+      "annotationType": "generativeRemoval",
+      "geometry": {
+        "x": 56,
+        "y": 92,
+        "width": 20,
+        "height": 16,
+        "points": null,
+        "rotation": 0
+      },
+      "style": {
+        "color": "#000000",
+        "strokeWidth": 1,
+        "fillColor": null,
+        "fontSize": null,
+        "opacity": 1,
+        "blurRadius": 4,
+        "pixelateBlockSize": 4
+      },
+      "text": null,
+      "zOrder": 9,
+      "visible": true
+    },
+    {
+      "id": "text-cjk",
+      "annotationType": "text",
+      "geometry": {
+        "x": 14,
+        "y": 24,
+        "width": 42,
+        "height": 18,
+        "points": null,
+        "rotation": 0
+      },
+      "style": {
+        "color": "#123456",
+        "strokeWidth": 1,
+        "fillColor": null,
+        "fontSize": 12,
+        "opacity": 1,
+        "blurRadius": 4,
+        "pixelateBlockSize": 4
+      },
+      "text": "Stitch 你好",
+      "zOrder": 10,
+      "visible": true
+    },
+    {
+      "id": "image-overlay",
+      "annotationType": "imageOverlay",
+      "geometry": {
+        "x": 48,
+        "y": 64,
+        "width": 24,
+        "height": 20,
+        "points": null,
+        "rotation": 0
+      },
+      "style": {
+        "color": "#000000",
+        "strokeWidth": 1,
+        "fillColor": null,
+        "fontSize": null,
+        "opacity": 0.8,
+        "blurRadius": 4,
+        "pixelateBlockSize": 4
+      },
+      "text": "image:annotations/assets/overlay.png",
+      "zOrder": 11,
+      "visible": true
+    },
+    {
+      "id": "watermark",
+      "annotationType": "watermark",
+      "geometry": {
+        "x": 4,
+        "y": 120,
+        "width": 80,
+        "height": 30,
+        "points": null,
+        "rotation": 0
+      },
+      "style": {
+        "color": "#000000",
+        "strokeWidth": 1,
+        "fillColor": null,
+        "fontSize": 10,
+        "opacity": 0.35,
+        "blurRadius": 4,
+        "pixelateBlockSize": 4
+      },
+      "text": "WM",
+      "zOrder": 12,
+      "visible": true
+    }
+  ],
+  "regionChecks": [
+    {
+      "name": "solid-redaction",
+      "documentRect": [56, 24, 16, 14],
+      "expect": "opaque-fill"
+    },
+    {
+      "name": "blur",
+      "documentRect": [4, 92, 20, 16],
+      "halo": 3,
+      "expect": "changed-with-halo"
+    },
+    {
+      "name": "pixelate",
+      "documentRect": [30, 92, 20, 16],
+      "blockSize": 4,
+      "expect": "uniform-document-blocks"
+    },
+    {
+      "name": "generative-removal",
+      "documentRect": [56, 92, 20, 16],
+      "expect": "changed-with-boundary-fill"
+    },
+    {
+      "name": "text-cjk",
+      "documentRect": [14, 24, 42, 18],
+      "expect": "ink-in-region"
+    },
+    {
+      "name": "image-overlay",
+      "documentRect": [48, 64, 24, 20],
+      "expect": "asset-changes-region"
+    }
+  ]
+}

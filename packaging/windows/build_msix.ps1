@@ -12,7 +12,7 @@ param(
     [Parameter(Mandatory = $true)] [string]$CertificatePath,
     [Parameter(Mandatory = $true)] [string]$CertificatePassword,
     [string]$PublisherDisplayName = "",
-    [string]$TimestampUrl = "http://timestamp.digicert.com",
+    [string]$TimestampUrl = "https://timestamp.digicert.com",
     [string]$MakeAppxPath = "",
     [string]$SignToolPath = "",
     [string]$IconPath = ""
@@ -100,9 +100,19 @@ if ([string]::IsNullOrEmpty($suffix)) {
     $revision = 65535
 }
 else {
-    $versionBytes = [System.Text.Encoding]::UTF8.GetBytes($Version)
-    $digest = [System.Security.Cryptography.SHA256]::HashData($versionBytes)
-    $revision = 1 + (([int]$digest[0] * 256 + [int]$digest[1]) % 65534)
+    if ($suffix -notmatch '^(alpha|beta|rc)(?:\.([0-9]+))?$') {
+        throw "MSIX prerelease suffix must be alpha, beta, or rc with an optional numeric sequence: $suffix"
+    }
+    $stage = $Matches[1]
+    $sequence = if ($Matches[2]) { [int]$Matches[2] } else { 0 }
+    if ($sequence -gt 9999) { throw "MSIX prerelease sequence must be no greater than 9999: $suffix" }
+    $base = switch ($stage) {
+        "alpha" { 1 }
+        "beta" { 10001 }
+        "rc" { 20001 }
+        default { throw "Unsupported MSIX prerelease stage: $stage" }
+    }
+    $revision = $base + $sequence
 }
 $packageVersion = "$major.$minor.$patch.$revision"
 
@@ -111,7 +121,7 @@ if ($SourceDateEpoch -lt 0) { throw "SourceDateEpoch must be non-negative." }
 if ($IdentityName -notmatch '^[A-Za-z0-9.-]{3,50}$') {
     throw "IdentityName must be the reserved 3-50 character MSIX package identity."
 }
-if ($TimestampUrl -notmatch '^https?://') { throw "TimestampUrl must use HTTP(S)." }
+if ($TimestampUrl -notmatch '^https://') { throw "TimestampUrl must use HTTPS." }
 
 $resolvedBundle = (Resolve-Path -LiteralPath $BundleDir).Path
 $resolvedCli = (Resolve-Path -LiteralPath $CliPath).Path
@@ -215,6 +225,10 @@ try {
         "Platform: windows-$Architecture-msix"
         "Source-Date-Epoch: $SourceDateEpoch"
         "Flutter: $FlutterVersion"
+        "Privacy-Policy: https://github.com/fs10102020/stitcher/blob/main/PRIVACY.md"
+        "Checksum-Manifest: https://github.com/fs10102020/stitcher/releases/download/v$Version/stitcher-$Version-SHA256SUMS.txt"
+        "SBOM: https://github.com/fs10102020/stitcher/releases/download/v$Version/stitcher-$Version-sbom.cdx.json"
+        "Provenance: https://github.com/fs10102020/stitcher/releases/download/v$Version/stitcher-$Version-provenance.json"
         ""
     ) -join "`n"
     [System.IO.File]::WriteAllText((Join-Path $packageRoot "BUILD-METADATA.txt"), $metadata, $utf8NoBom)

@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import io
+import json
 import re
 import struct
 import subprocess
@@ -17,7 +18,9 @@ import zipfile
 from itertools import pairwise
 from pathlib import Path
 
-from verify_release_assets import manifest_name, payload_names
+from validate_signing_policy import signer_entries
+from validate_feature_contract import validate as validate_feature_contract
+from verify_release_assets import evidence_names, manifest_name, payload_names
 from verify_release_version import workspace_version
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -145,6 +148,8 @@ def write_release_sidecars(directory: Path, version: str) -> None:
         if not name.endswith(".sha256"):
             continue
         target = directory / name.removesuffix(".sha256")
+        if not target.is_file():
+            continue
         (directory / name).write_text(
             f"{hashlib.sha256(target.read_bytes()).hexdigest()}  {target.name}\n",
             encoding="ascii",
@@ -236,6 +241,10 @@ def write_structural_release_fixture(directory: Path, version: str) -> None:
                     "Product: Cross-Platform Stitch\n"
                     f"Version: {version}\n"
                     "Platform: linux-x86_64\n"
+                    "Privacy-Policy: https://github.com/fs10102020/stitcher/blob/main/PRIVACY.md\n"
+                    f"Checksum-Manifest: https://github.com/fs10102020/stitcher/releases/download/v{version}/stitcher-{version}-SHA256SUMS.txt\n"
+                    f"SBOM: https://github.com/fs10102020/stitcher/releases/download/v{version}/stitcher-{version}-sbom.cdx.json\n"
+                    f"Provenance: https://github.com/fs10102020/stitcher/releases/download/v{version}/stitcher-{version}-provenance.json\n"
                 ).encode(),
                 0o644,
             ),
@@ -252,6 +261,29 @@ def write_structural_release_fixture(directory: Path, version: str) -> None:
         f"pkgname=stitcher-bin\npkgver={version}\n"
         "sha256sums=('0123456789abcdef0123456789abcdef"
         "0123456789abcdef0123456789abcdef')\n",
+        encoding="utf-8",
+    )
+    (directory / f"stitcher-{version}-linux-x86_64.SRCINFO").write_text(
+        f"""pkgbase = stitcher-bin
+pkgdesc = Align and stitch screenshots into one document
+pkgver = {version}
+pkgrel = 1
+url = https://github.com/fs10102020/stitcher
+arch = x86_64
+license = MIT
+depends = gtk3
+depends = libglvnd
+depends = ffmpeg
+source = stitcher-{version}-linux-x86_64.tar.xz::https://github.com/fs10102020/stitcher/releases/download/v{version}/stitcher-{version}-linux-x86_64.tar.xz
+source = com.crossplatformstitch.Stitcher.desktop::https://raw.githubusercontent.com/fs10102020/stitcher/v{version}/packaging/linux/com.crossplatformstitch.Stitcher.desktop
+source = com.crossplatformstitch.Stitcher.metainfo.xml::https://raw.githubusercontent.com/fs10102020/stitcher/v{version}/packaging/linux/com.crossplatformstitch.Stitcher.metainfo.xml
+source = com.crossplatformstitch.Stitcher.svg::https://raw.githubusercontent.com/fs10102020/stitcher/v{version}/packaging/linux/com.crossplatformstitch.Stitcher.svg
+sha256sums = {"0" * 64}
+sha256sums = {"1" * 64}
+sha256sums = {"2" * 64}
+sha256sums = {"3" * 64}
+pkgname = stitcher-bin
+""",
         encoding="utf-8",
     )
     appimage = b"\x7fELF\x02\x01\x01\x00AI\x02" + bytes(8192)
@@ -274,6 +306,10 @@ def write_structural_release_fixture(directory: Path, version: str) -> None:
             "Product: Cross-Platform Stitch\n"
             f"Version: {version}\n"
             "Platform: windows-x86_64\n"
+            "Privacy-Policy: https://github.com/fs10102020/stitcher/blob/main/PRIVACY.md\n"
+            f"Checksum-Manifest: https://github.com/fs10102020/stitcher/releases/download/v{version}/stitcher-{version}-SHA256SUMS.txt\n"
+            f"SBOM: https://github.com/fs10102020/stitcher/releases/download/v{version}/stitcher-{version}-sbom.cdx.json\n"
+            f"Provenance: https://github.com/fs10102020/stitcher/releases/download/v{version}/stitcher-{version}-provenance.json\n"
         ).encode(),
     }
     write_zip(
@@ -307,7 +343,9 @@ def write_structural_release_fixture(directory: Path, version: str) -> None:
   <Extensions><uap:Extension Category="windows.fileTypeAssociation">
    <uap:FileTypeAssociation Name="images"><uap:SupportedFileTypes>
     <uap:FileType>.png</uap:FileType><uap:FileType>.jpg</uap:FileType>
-    <uap:FileType>.jpeg</uap:FileType>
+    <uap:FileType>.jpeg</uap:FileType><uap:FileType>.webp</uap:FileType>
+    <uap:FileType>.avif</uap:FileType><uap:FileType>.heic</uap:FileType>
+    <uap:FileType>.heif</uap:FileType>
    </uap:SupportedFileTypes></uap:FileTypeAssociation>
   </uap:Extension></Extensions>
  </Application></Applications>
@@ -324,6 +362,10 @@ def write_structural_release_fixture(directory: Path, version: str) -> None:
             "Product: Cross-Platform Stitch\n"
             f"Version: {version}\n"
             "Platform: windows-x86_64-msix\n"
+            "Privacy-Policy: https://github.com/fs10102020/stitcher/blob/main/PRIVACY.md\n"
+            f"Checksum-Manifest: https://github.com/fs10102020/stitcher/releases/download/v{version}/stitcher-{version}-SHA256SUMS.txt\n"
+            f"SBOM: https://github.com/fs10102020/stitcher/releases/download/v{version}/stitcher-{version}-sbom.cdx.json\n"
+            f"Provenance: https://github.com/fs10102020/stitcher/releases/download/v{version}/stitcher-{version}-provenance.json\n"
         ).encode(),
         "stitcher.exe": b"MZ" + bytes(1024),
         "stitch-cli.exe": b"MZ" + bytes(1024),
@@ -338,6 +380,62 @@ def write_structural_release_fixture(directory: Path, version: str) -> None:
         msix_entries,
     )
     write_release_sidecars(directory, version)
+    write_structural_evidence(directory, version)
+    write_release_sidecars(directory, version)
+
+
+def write_structural_evidence(directory: Path, version: str) -> None:
+    """Add small deterministic evidence files to the structural release fixture."""
+
+    from generate_provenance import build_document
+
+    application = {
+        "bom-ref": "pkg:generic/cross-platform-stitch@0.1.0",
+        "type": "application",
+        "name": "cross-platform-stitch",
+        "version": "0.1.0",
+        "purl": "pkg:generic/cross-platform-stitch@0.1.0",
+        "licenses": [{"expression": "MIT"}],
+        "properties": [
+            {"name": "stitcher:directness", "value": "application"},
+            {"name": "stitcher:license-evidence", "value": "LICENSE"},
+            {"name": "stitcher:license-review", "value": "not-required"},
+            {"name": "stitcher:lock-status", "value": "workspace-path"},
+            {"name": "stitcher:source", "value": "workspace"},
+        ],
+    }
+    sbom = {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.5",
+        "serialNumber": "urn:uuid:00000000-0000-0000-0000-000000000000",
+        "version": 1,
+        "metadata": {
+            "timestamp": "1970-01-01T00:00:00Z",
+            "component": application,
+            "properties": [
+                {"name": "stitcher:commit-sha", "value": "a" * 40},
+                {"name": "stitcher:flutter-version", "value": "3.44.7"},
+                {"name": "stitcher:source-date-epoch", "value": "0"},
+            ],
+        },
+        "components": [application],
+    }
+    sbom_path = directory / evidence_names(version)[0]
+    sbom_path.write_text(
+        json.dumps(sbom, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n",
+        encoding="utf-8",
+    )
+    provenance_path = directory / evidence_names(version)[2]
+    provenance_path.write_text(
+        json.dumps(
+            build_document(directory, version, "a" * 40, 0, "3.44.7"),
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        + "\n",
+        encoding="utf-8",
+    )
 
 
 def main() -> int:
@@ -346,7 +444,21 @@ def main() -> int:
     args = parser.parse_args()
     errors: list[str] = []
 
+    errors.extend(validate_feature_contract(ROOT))
     validate_repository_urls(ROOT, errors)
+
+    expanded_contract_files = (
+        ROOT / "packaging" / "feature_contract.json",
+        ROOT / "packaging" / "validate_feature_contract.py",
+        ROOT / "packaging" / "run_opencv_reference.py",
+        ROOT / "fixtures" / "opencv-reference" / "manifest.json",
+    )
+    for path in expanded_contract_files:
+        require(
+            path.is_file(),
+            f"missing expanded capability evidence file: {path.relative_to(ROOT)}",
+            errors,
+        )
 
     linux = ROOT / "packaging" / "linux"
     required_linux = [
@@ -364,6 +476,26 @@ def main() -> int:
         require(
             path.is_file(),
             f"missing distribution file: {path.relative_to(ROOT)}",
+            errors,
+        )
+
+    store_files = (
+        ROOT / "packaging" / "store" / "STORE_METADATA.json",
+        ROOT / "packaging" / "store" / "STORE_ACCEPTANCE.md",
+        ROOT / "packaging" / "store" / "FLATHUB_OWNERSHIP.md",
+        ROOT / "packaging" / "store" / "MSIX_VERSIONING.md",
+        ROOT / "packaging" / "store" / "feature-graphic.svg",
+        ROOT / "packaging" / "store" / "feature-graphic.png",
+        ROOT / "packaging" / "store" / "msix_upgrade_sequence.json",
+        ROOT / "packaging" / "run_fdroid_restricted.py",
+        ROOT / "packaging" / "run_store_validation.py",
+        ROOT / "packaging" / "verify_srcinfo.py",
+        ROOT / "packaging" / "verify_msix_version.py",
+    )
+    for path in store_files:
+        require(
+            path.is_file(),
+            f"missing store contract file: {path.relative_to(ROOT)}",
             errors,
         )
 
@@ -388,7 +520,7 @@ def main() -> int:
         "Type=Application",
         "Exec=stitcher %F",
         "Icon=com.crossplatformstitch.Stitcher",
-        "MimeType=image/png;image/jpeg;",
+        "MimeType=image/png;image/jpeg;image/webp;image/avif;image/heic;image/heif;",
     ):
         require(key in desktop, f"desktop entry is missing {key!r}", errors)
 
@@ -604,7 +736,7 @@ def main() -> int:
             errors,
         )
     iss = installer.read_text(encoding="utf-8") if installer.is_file() else ""
-    for extension in (".png", ".jpg", ".jpeg"):
+    for extension in (".png", ".jpg", ".jpeg", ".webp", ".avif", ".heic", ".heif"):
         require(
             f"Software\\Classes\\{extension}\\OpenWithProgids" in iss
             and 'ValueName: "CrossPlatformStitch.Image"' in iss,
@@ -653,6 +785,10 @@ def main() -> int:
         ".png",
         ".jpg",
         ".jpeg",
+        ".webp",
+        ".avif",
+        ".heic",
+        ".heif",
     ):
         require(key in appx_text, f"MSIX manifest template is missing {key!r}", errors)
     if appx_manifest.is_file():
@@ -680,6 +816,7 @@ def main() -> int:
         "metadata/android/en-US/title.txt",
         "metadata/android/en-US/short_description.txt",
         "metadata/android/en-US/full_description.txt",
+        "metadata/android/en-US/changelogs/1.txt",
     ):
         path = fastlane / filename
         require(
@@ -699,6 +836,8 @@ def main() -> int:
         "Fastfile must remain validation-only",
         errors,
     )
+    for token in ("STORE_METADATA.json", "manualReview", "policyUrl"):
+        require(token in fastfile, f"Fastfile is missing store contract token {token!r}", errors)
 
     pubspec_path = ROOT / "apps" / "stitcher" / "pubspec.yaml"
     pubspec_text = (
@@ -755,6 +894,54 @@ def main() -> int:
             errors,
         )
 
+    android_manifest_path = (
+        ROOT / "apps" / "stitcher" / "android" / "app" / "src" / "main" / "AndroidManifest.xml"
+    )
+    expected_android_permissions = {
+        "android.permission.READ_EXTERNAL_STORAGE": "32",
+        "android.permission.READ_MEDIA_IMAGES": None,
+        "android.permission.READ_MEDIA_VISUAL_USER_SELECTED": None,
+        "android.permission.WRITE_EXTERNAL_STORAGE": "28",
+    }
+    if android_manifest_path.is_file():
+        try:
+            android_root = ET.parse(android_manifest_path).getroot()
+            android_namespace = "{http://schemas.android.com/apk/res/android}"
+            permission_nodes = android_root.findall("uses-permission")
+            permission_names = [
+                node.get(f"{android_namespace}name", "") for node in permission_nodes
+            ]
+            require(
+                len(permission_names) == len(set(permission_names)),
+                "Android manifest permission declarations must be unique",
+                errors,
+            )
+            actual_permissions = {
+                node.get(f"{android_namespace}name", ""): node.get(
+                    f"{android_namespace}maxSdkVersion"
+                )
+                for node in permission_nodes
+            }
+            require(
+                actual_permissions == expected_android_permissions,
+                "Android manifest permissions must match the exact name/maxSdkVersion allowlist",
+                errors,
+            )
+            for node in permission_nodes:
+                unexpected_attributes = set(node.attrib) - {
+                    f"{android_namespace}name",
+                    f"{android_namespace}maxSdkVersion",
+                }
+                require(
+                    not unexpected_attributes,
+                    "Android manifest permission declarations contain unexpected attributes",
+                    errors,
+                )
+        except ET.ParseError as exc:
+            errors.append(f"AndroidManifest.xml is invalid XML: {exc}")
+    else:
+        errors.append("missing AndroidManifest.xml")
+
     fdroid = ROOT / "packaging" / "fdroid" / "com.stitcher.stitcher.yml"
     require(
         fdroid.is_file(),
@@ -776,9 +963,14 @@ def main() -> int:
         "output: build/app/outputs/flutter-apk/app-release.apk",
         "flutter@3.44.7",
         "rustup@1.28.2",
-        "--default-toolchain 1.96.0",
-        "flutter pub get --enforce-lockfile",
+        "1.96.0",
+        "flutter pub get --offline --enforce-lockfile",
+        "dart pub get --offline --enforce-lockfile",
         "flutter build apk --release",
+        "CARGOKIT_OFFLINE=1",
+        "CARGO_NET_OFFLINE=true",
+        "rustup toolchain list",
+        "rustup target list --installed",
         "ndk: 28.2.13676358",
         "UpdateCheckMode: Tags",
         "CurrentVersion:",
@@ -790,6 +982,12 @@ def main() -> int:
         "F-Droid metadata must be a runnable recipe, not a skeleton",
         errors,
     )
+    for forbidden in ("apt-get", "rustup-init.sh", "curl ", "wget "):
+        require(
+            forbidden not in fdroid_text,
+            f"F-Droid recipe must not perform network/bootstrap operation {forbidden!r}",
+            errors,
+        )
     require(
         "gradle:\n      - yes" not in fdroid_text,
         "F-Droid Flutter recipe must invoke the pinned Flutter toolchain explicitly",
@@ -868,12 +1066,119 @@ def main() -> int:
             f"missing release publication helper: {path.relative_to(ROOT)}",
             errors,
         )
-    for path in release_scripts[:1]:
+    release_python_helpers = (
+        packaging / "verify_release_assets.py",
+        packaging / "artifact_content_policy.py",
+        packaging / "verify_android_package.py",
+        packaging / "verify_extracted_tree.py",
+        packaging / "generate_sbom.py",
+        packaging / "generate_provenance.py",
+        packaging / "probe_cargokit_offline.py",
+        packaging / "run_fdroid_restricted.py",
+        packaging / "run_store_validation.py",
+        packaging / "generate_srcinfo.py",
+        packaging / "verify_srcinfo.py",
+        packaging / "verify_msix_version.py",
+    )
+    for path in release_python_helpers:
+        require(
+            path.is_file(),
+            f"missing release content helper: {path.relative_to(ROOT)}",
+            errors,
+        )
         if path.is_file():
             try:
                 compile(path.read_text(encoding="utf-8"), str(path), "exec")
             except SyntaxError as exc:
                 errors.append(f"invalid Python release helper {path.name}: {exc}")
+    for policy_path in (
+        packaging / "dependency_policy.json",
+        packaging / "sbom_schema.json",
+    ):
+        require(
+            policy_path.is_file(),
+            f"missing dependency evidence policy: {policy_path.relative_to(ROOT)}",
+            errors,
+        )
+        if policy_path.is_file():
+            try:
+                json.loads(policy_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                errors.append(f"invalid dependency evidence policy {policy_path.name}: {exc}")
+
+    store_validation = packaging / "run_store_validation.py"
+    if store_validation.is_file():
+        with tempfile.TemporaryDirectory(prefix="stitcher-store-validator-") as temporary:
+            receipt_path = Path(temporary) / "receipt.json"
+            result = subprocess.run(
+                [sys.executable, str(store_validation), "--output", str(receipt_path)],
+                cwd=ROOT,
+                text=True,
+                capture_output=True,
+                check=False,
+                timeout=90,
+            )
+            require(
+                result.returncode == 0,
+                "store validation failed: " + result.stderr.strip(),
+                errors,
+            )
+            if receipt_path.is_file():
+                try:
+                    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError) as exc:
+                    errors.append(f"store validation receipt is invalid: {exc}")
+                else:
+                    require(
+                        receipt.get("status") == "passed",
+                        "store validation receipt is not passed",
+                        errors,
+                    )
+
+    android_lock = ROOT / "apps" / "stitcher" / "android" / "app" / "gradle.lockfile"
+    require(
+        android_lock.is_file(),
+        "Android release dependency locking requires app/gradle.lockfile",
+        errors,
+    )
+    if android_lock.is_file():
+        lock_text = android_lock.read_text(encoding="utf-8")
+        for configuration in (
+            "debugCompileClasspath",
+            "debugRuntimeClasspath",
+            "releaseCompileClasspath",
+            "releaseRuntimeClasspath",
+        ):
+            require(
+                configuration in lock_text,
+                f"Android Gradle lockfile is missing {configuration}",
+                errors,
+            )
+    android_root_build = ROOT / "apps" / "stitcher" / "android" / "build.gradle.kts"
+    root_build_text = (
+        android_root_build.read_text(encoding="utf-8")
+        if android_root_build.is_file()
+        else ""
+    )
+    require(
+        "dependencyLocking" in root_build_text and "lockAllConfigurations" in root_build_text,
+        "Android root build must activate dependency locking for every configuration",
+        errors,
+    )
+    cargokit_lock = (
+        ROOT
+        / "apps"
+        / "stitcher"
+        / "rust_builder"
+        / "cargokit"
+        / "build_tool"
+        / "runner_pubspec.lock"
+    )
+    require(
+        cargokit_lock.is_file() and "__CARGOKIT_BUILD_TOOL_PATH__" in cargokit_lock.read_text(encoding="utf-8"),
+        "Cargokit runner must carry the checked-in lock template",
+        errors,
+    )
     publisher_script = release_scripts[1]
     publisher_text = (
         publisher_script.read_text(encoding="utf-8")
@@ -885,6 +1190,9 @@ def main() -> int:
         "--verify-tag",
         "verify_remote_bytes",
         "verify_release_assets.py",
+        "--commit-sha",
+        "--source-date-epoch",
+        "--flutter-version",
         "--draft=false",
     ):
         require(
@@ -914,6 +1222,32 @@ def main() -> int:
         "v*",
         "contents: read",
         "packaging/verify_signed_tag.sh",
+        "packaging/validate_signing_policy.py",
+        "--require-enrolled",
+        "Require a v-tag ref for production releases",
+        "GITHUB_REF_TYPE",
+        "packaging/verify_android_package.py",
+        "packaging/verify_extracted_tree.py",
+        "packaging/generate_sbom.py",
+        "packaging/generate_provenance.py",
+        "packaging/generate_srcinfo.py",
+        "packaging/verify_srcinfo.py",
+        "packaging/verify_msix_version.py",
+        "actions/attest-build-provenance",
+        "id-token: write",
+        "attestations: write",
+        "subject-checksums",
+        "release evidence",
+        "stitcher-${{ steps.release_metadata.outputs.release_version }}-release-evidence",
+        "gradle.lockfile",
+        "dependencyLocking",
+        "lockAllConfigurations",
+        "runner_pubspec.lock",
+        "CARGOKIT_OFFLINE",
+        "cargo fetch --locked",
+        "--commit-sha",
+        "--source-date-epoch",
+        "--flutter-version",
         "packaging/verify_release_version.py",
         "packaging/validate_distribution.py",
         "jobs:",
@@ -921,8 +1255,13 @@ def main() -> int:
         "android:",
         "linux:",
         "windows:",
+        "attest:",
         "publish:",
-        "needs: [android, linux, windows]",
+        "environment:",
+        "name: android-signing",
+        "name: windows-signing",
+        "name: release-publish",
+        "needs: [android, linux, windows, attest]",
         "stitcher-${{ steps.release_metadata.outputs.release_version }}-android",
         "android-universal.apk.sha256",
         "android.aab.sha256",
@@ -930,10 +1269,14 @@ def main() -> int:
         "stitcher-${{ steps.release_metadata.outputs.release_version }}-linux-x86_64",
         "linux-x86_64.tar.xz.sha256",
         "linux-x86_64.PKGBUILD",
+        "linux-x86_64.SRCINFO",
         "linux-x86_64.AppImage.sha256",
         "linux-x86_64.flatpak.sha256",
         "packaging/linux/build_appimage.sh",
         "packaging/linux/build_flatpak.sh",
+        "packaging/generate_srcinfo.py",
+        "packaging/verify_srcinfo.py",
+        "packaging/verify_msix_version.py",
         "LINUXDEPLOY_SHA256",
         "flatpak build-import-bundle",
         "stitcher-${{ steps.release_metadata.outputs.release_version }}-windows-x86_64",
@@ -951,10 +1294,14 @@ def main() -> int:
         "actions/download-artifact",
         "packaging/verify_release_assets.py",
         "apksigner",
+        "aapt2",
+        "packaging/verify_android_package.py",
+        "packaging/verify_extracted_tree.py",
         "jarsigner -verify -strict",
         "osslsigncode verify",
         "windows-x86_64-setup.exe",
         "--appimage-extract",
+        "ostree --repo=\"${verification_repo}\" checkout",
         "packaging/publish_github_release.sh",
         "cancel-in-progress: false",
         "Quality gates",
@@ -981,6 +1328,30 @@ def main() -> int:
         require(
             token in release_text,
             f"release.yml is missing release safety token {token!r}",
+            errors,
+        )
+    checks_workflow = workflows / "checks.yml"
+    require(
+        checks_workflow.is_file(),
+        "missing consolidated Quality gates workflow",
+        errors,
+    )
+    checks_text = (
+        checks_workflow.read_text(encoding="utf-8")
+        if checks_workflow.is_file()
+        else ""
+    )
+    for token in (
+        "packaging/generate_sbom.py",
+        "packaging/probe_cargokit_offline.py",
+        "cargokit-offline-receipt.json",
+        "gradle.lockfile",
+        "runner_pubspec.lock",
+        "--enforce-lockfile",
+    ):
+        require(
+            token in checks_text,
+            f"checks.yml is missing dependency evidence token {token!r}",
             errors,
         )
     for forbidden in (
@@ -1078,23 +1449,80 @@ def main() -> int:
         f"missing release signer allowlist: {signer_allowlist.relative_to(ROOT)}",
         errors,
     )
-    signer_entries = [
-        line.split("#", maxsplit=1)[0].strip()
-        for line in signer_allowlist.read_text(encoding="utf-8").splitlines()
-        if line.split("#", maxsplit=1)[0].strip()
-    ]
-    require(
-        bool(signer_entries)
-        and all(
-            re.fullmatch(
-                r"email:[^\s@]+@[^\s@]+|fingerprint:[0-9A-Fa-f]{40}(?:[0-9A-Fa-f]{24})?",
-                entry,
+    if signer_allowlist.is_file():
+        try:
+            enrolled_signers, pending_signer_enrollment = signer_entries(
+                signer_allowlist
             )
-            for entry in signer_entries
-        ),
-        "the release signer allowlist must contain exact email or full fingerprint entries",
+        except (OSError, ValueError) as error:
+            errors.append(f"release signer policy is invalid: {error}")
+        else:
+            require(
+                pending_signer_enrollment or bool(enrolled_signers),
+                "release signer policy must have a pending status or enrolled fingerprint",
+                errors,
+            )
+
+    codeowners = ROOT / ".github" / "CODEOWNERS"
+    require(codeowners.is_file(), "missing .github/CODEOWNERS", errors)
+    codeowners_text = (
+        codeowners.read_text(encoding="utf-8") if codeowners.is_file() else ""
+    )
+    for ownership_rule in (
+        "* @fs10102020",
+        "/.github/workflows/ @fs10102020",
+        "/packaging/signing-keys/ @fs10102020",
+        "/SECURITY.md @fs10102020",
+    ):
+        require(
+            ownership_rule in codeowners_text,
+            f"CODEOWNERS is missing security ownership rule {ownership_rule!r}",
+            errors,
+        )
+
+    security_policy = ROOT / "SECURITY.md"
+    require(security_policy.is_file(), "missing SECURITY.md", errors)
+    security_text = (
+        security_policy.read_text(encoding="utf-8")
+        if security_policy.is_file()
+        else ""
+    )
+    for security_control in (
+        "private vulnerability reporting",
+        "security/advisories/new",
+        "no separately published security email address",
+        "no account, analytics, telemetry",
+    ):
+        require(
+            security_control in security_text,
+            f"SECURITY.md is missing reporting/privacy control {security_control!r}",
+            errors,
+        )
+
+    security_baseline = ROOT / ".github" / "REPOSITORY_SECURITY_BASELINE.md"
+    require(
+        security_baseline.is_file(),
+        "missing repository security baseline receipt",
         errors,
     )
+    baseline_text = (
+        security_baseline.read_text(encoding="utf-8")
+        if security_baseline.is_file()
+        else ""
+    )
+    for baseline_control in (
+        "main` is protected",
+        "android-signing",
+        "windows-signing",
+        "release-publish",
+        "private vulnerability reporting/security advisories are enabled",
+        "--require-enrolled",
+    ):
+        require(
+            baseline_control in baseline_text,
+            f"repository security baseline is missing control {baseline_control!r}",
+            errors,
+        )
 
     checks_workflow = workflows / "checks.yml"
     checks_text = (
@@ -1111,10 +1539,25 @@ def main() -> int:
             f"quality workflow does not run local package tests: {package_tests}",
             errors,
         )
+    for coverage_control in (
+        "name: Targeted coverage gates",
+        "flutter test --coverage --branch-coverage --concurrency=1",
+        "cargo llvm-cov -p stitch_core -p stitch_render",
+        "python3 packaging/validate_coverage.py",
+    ):
+        require(
+            coverage_control in checks_text,
+            f"quality workflow does not run targeted coverage control: {coverage_control}",
+            errors,
+        )
     for release_control_test in (
         "python3 packaging/validate_distribution.py",
+        "python3 packaging/validate_signing_policy.py",
         "python3 -m unittest discover -s packaging/tests",
         "bash packaging/tests/verify_signed_tag_test.sh",
+        "python3 packaging/run_store_validation.py",
+        "python3 packaging/run_fdroid_restricted.py",
+        "python3 packaging/run_opencv_reference.py",
     ):
         require(
             release_control_test in checks_text,

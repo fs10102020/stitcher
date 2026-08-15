@@ -21,6 +21,8 @@ dependencies:
     path: rust_builder
   stitcher_android:
     path: ../../packages/stitcher_android
+  stitcher_ios:
+    path: ../../packages/stitcher_ios
   stitcher_desktop:
     path: ../../packages/stitcher_desktop
   stitcher_domain:
@@ -32,7 +34,9 @@ dependencies:
 
 dev_dependencies:
   build_runner: ^2.12.2
+  coverage: ^1.15.0
   drift_dev: ^2.34.2
+  file_picker: ^8.3.7
   flutter_test:
     sdk: flutter
   flutter_driver:
@@ -48,3 +52,6 @@ flutter:
     - family: NotoSans
       fonts:
         - asset: ../../assets/fonts/NotoSans-Regular.ttf
+    - family: NotoSansCJK
+      fonts:
+        - asset: ../../assets/fonts/NotoSansCJK-Regular.ttc

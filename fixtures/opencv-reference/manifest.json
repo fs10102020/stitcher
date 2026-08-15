@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "category": "opencv-reference",
+  "pairs": [
+    {
+      "above": "../../fixtures/patterned-backgrounds/03.png",
+      "below": "../../fixtures/patterned-backgrounds/01.png",
+      "expectedOffsetY": 48
+    },
+    {
+      "above": "../../fixtures/patterned-backgrounds/01.png",
+      "below": "../../fixtures/patterned-backgrounds/02.png",
+      "expectedOffsetY": 48
+    }
+  ],
+  "offsetTolerance": 2,
+  "minimumNcc": 0.99
+}

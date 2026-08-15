@@ -103,10 +103,24 @@ Future<List<ManagedProjectDirectory>> listManagedProjectDirectories(
 String normalizeManagedProjectPath(String path) =>
     p.normalize(p.absolute(path));
 
+const supportedImageExtensions = <String>[
+  'png',
+  'jpg',
+  'jpeg',
+  'webp',
+  'avif',
+  'heic',
+  'heif',
+];
+
 String? mimeTypeFor(String name) {
   final lower = name.toLowerCase();
   if (lower.endsWith('.png')) return 'image/png';
   if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.avif')) return 'image/avif';
+  if (lower.endsWith('.heic')) return 'image/heic';
+  if (lower.endsWith('.heif')) return 'image/heif';
   if (lower.endsWith('.pdf')) return 'application/pdf';
   return null;
 }

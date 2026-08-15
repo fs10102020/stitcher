@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -29,7 +30,15 @@ final annotationStrokeWidthProvider = StateProvider.autoDispose<double>((ref) {
 class AnnotationEditorScreen extends ConsumerStatefulWidget {
   final ProjectSummary? project;
 
-  const AnnotationEditorScreen({super.key, this.project});
+  /// Optional in-memory provider used by deterministic widget goldens. The
+  /// product path remains the bounded Rust preview file.
+  final ImageProvider<Object>? previewImageProvider;
+
+  const AnnotationEditorScreen({
+    super.key,
+    this.project,
+    this.previewImageProvider,
+  });
 
   @override
   ConsumerState<AnnotationEditorScreen> createState() =>
@@ -330,6 +339,7 @@ class _AnnotationEditorScreenState
             pixelateBlockSize: _pixelateBlockSize,
             annotationText: _toolText[activeTool] ?? '',
             imageAssetPath: _imageAssetPath,
+            previewImageProvider: widget.previewImageProvider,
             onSelectionChanged: _onSelectionChanged,
           );
           final properties = _AnnotationProperties(
@@ -659,6 +669,7 @@ class _AnnotationCanvas extends StatefulWidget {
   final double pixelateBlockSize;
   final String annotationText;
   final String? imageAssetPath;
+  final ImageProvider<Object>? previewImageProvider;
   final ValueChanged<_EditorAnnotation?> onSelectionChanged;
 
   const _AnnotationCanvas({
@@ -675,6 +686,7 @@ class _AnnotationCanvas extends StatefulWidget {
     required this.pixelateBlockSize,
     required this.annotationText,
     required this.imageAssetPath,
+    required this.previewImageProvider,
     required this.onSelectionChanged,
   });
 
@@ -1120,6 +1132,10 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
       color: Theme.of(context).colorScheme.surfaceContainerLowest,
       child: LayoutBuilder(
         builder: (context, constraints) {
+          final renderAnnotations = <_EditorAnnotation>[
+            ..._annotations,
+            if (_draft case final _EditorAnnotation draft) draft,
+          ]..sort((left, right) => left.zOrder.compareTo(right.zOrder));
           final available = Size(
             math.max(1, constraints.maxWidth - 48).toDouble(),
             math.max(1, constraints.maxHeight - 48).toDouble(),
@@ -1146,65 +1162,80 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
               child: SizedBox(
                 width: displaySize.width,
                 height: displaySize.height,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    if (_previewPath case final String previewPath)
-                      Image.file(
-                        File(previewPath),
-                        fit: BoxFit.fill,
-                        errorBuilder: (context, error, stackTrace) =>
-                            ColoredBox(
-                              color: Colors.black12,
-                              child: Center(
-                                child: Text(
-                                  strings.annotationPreviewUnavailable,
-                                ),
-                              ),
-                            ),
-                      )
-                    else
-                      ColoredBox(
-                        color: Colors.black12,
-                        child: Center(
-                          child: _previewError == null
-                              ? const CircularProgressIndicator()
-                              : Padding(
-                                  padding: const EdgeInsets.all(24),
+                child: RepaintBoundary(
+                  key: const Key('annotation-canvas-render'),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      // Keep the bounded editor surface opaque while a file
+                      // preview is decoding or when a platform image loader
+                      // returns a transparent frame.
+                      const ColoredBox(color: Colors.white),
+                      if (_previewPath case final String previewPath)
+                        Image(
+                          image:
+                              widget.previewImageProvider ??
+                              FileImage(File(previewPath)),
+                          fit: BoxFit.fill,
+                          errorBuilder: (context, error, stackTrace) =>
+                              ColoredBox(
+                                color: Colors.black12,
+                                child: Center(
                                   child: Text(
-                                    _previewError!,
-                                    textAlign: TextAlign.center,
+                                    strings.annotationPreviewUnavailable,
                                   ),
                                 ),
+                              ),
+                        )
+                      else
+                        ColoredBox(
+                          color: Colors.black12,
+                          child: Center(
+                            child: _previewError == null
+                                ? const CircularProgressIndicator()
+                                : Padding(
+                                    padding: const EdgeInsets.all(24),
+                                    child: Text(
+                                      _previewError!,
+                                      textAlign: TextAlign.center,
+                                    ),
+                                  ),
+                          ),
                         ),
-                      ),
-                    for (final annotation in [
-                      ..._annotations,
-                      if (_draft case final _EditorAnnotation draft) draft,
-                    ])
-                      if (annotation.tool == AnnotationTool.imageOverlay)
-                        _buildImageOverlay(
-                          annotation,
-                          scale,
-                          cropOffset,
-                          strings,
+                      for (final annotation in renderAnnotations) ...[
+                        if (annotation.tool == AnnotationTool.imageOverlay ||
+                            annotation.tool == AnnotationTool.blur ||
+                            annotation.tool == AnnotationTool.pixelate)
+                          _buildAnnotationVisual(
+                            annotation,
+                            scale,
+                            cropOffset,
+                            descriptor,
+                            _previewPath,
+                            strings,
+                          ),
+                        // Keep the vector body, effect outline, image border,
+                        // and selection handle at the annotation's z-order.
+                        // A single final CustomPaint would force every vector
+                        // above later image/effect annotations.
+                        CustomPaint(
+                          painter: _AnnotationPainter(
+                            annotations: [annotation],
+                            selectedId: _selectedId,
+                            viewportWidth: descriptor.canvasWidth.toDouble(),
+                            viewportHeight: descriptor.canvasHeight.toDouble(),
+                            documentWidth: descriptor.documentWidth.toDouble(),
+                            documentHeight: descriptor.documentHeight
+                                .toDouble(),
+                            cropOffset: cropOffset,
+                          ),
                         ),
-                    CustomPaint(
-                      painter: _AnnotationPainter(
-                        annotations: [
-                          ..._annotations,
-                          if (_draft case final _EditorAnnotation draft) draft,
-                        ],
-                        selectedId: _selectedId,
-                        canvasWidth: descriptor.canvasWidth.toDouble(),
-                        canvasHeight: descriptor.canvasHeight.toDouble(),
-                        cropOffset: cropOffset,
-                      ),
-                    ),
-                    if (_interaction == _CanvasInteraction.none &&
-                        _selectedId != null)
-                      const IgnorePointer(child: SizedBox.shrink()),
-                  ],
+                      ],
+                      if (_interaction == _CanvasInteraction.none &&
+                          _selectedId != null)
+                        const IgnorePointer(child: SizedBox.shrink()),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -1257,6 +1288,76 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
             opacity: annotation.opacity.clamp(0, 1).toDouble(),
             child: image,
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAnnotationVisual(
+    _EditorAnnotation annotation,
+    double scale,
+    Offset cropOffset,
+    ProjectDescriptor descriptor,
+    String? previewPath,
+    AppLocalizations strings,
+  ) {
+    if (annotation.tool == AnnotationTool.imageOverlay) {
+      return _buildImageOverlay(annotation, scale, cropOffset, strings);
+    }
+    if (previewPath == null) return const SizedBox.shrink();
+
+    final effectRadius = annotation.tool == AnnotationTool.blur
+        ? annotation.blurRadius
+        : annotation.pixelateBlockSize;
+    final halo = math.max(1.0, effectRadius) * scale;
+    final rect = Rect.fromLTRB(
+      (annotation.geometry.left - cropOffset.dx) * scale - halo,
+      (annotation.geometry.top - cropOffset.dy) * scale - halo,
+      (annotation.geometry.right - cropOffset.dx) * scale + halo,
+      (annotation.geometry.bottom - cropOffset.dy) * scale + halo,
+    );
+    final clipper = _AnnotationRectClipper(rect);
+
+    if (annotation.tool == AnnotationTool.blur) {
+      // BackdropFilter keeps the annotation-free Rust preview as the source
+      // image and applies a bounded live effect over the requested region.
+      // It is intentionally clipped to the halo so the editor has the same
+      // edge behavior as Rust's halo-aware export without duplicating pixels.
+      return Positioned.fill(
+        child: ClipRect(
+          clipper: clipper,
+          child: BackdropFilter(
+            filter: ui.ImageFilter.blur(
+              sigmaX: math.max(0.1, annotation.blurRadius * 0.5),
+              sigmaY: math.max(0.1, annotation.blurRadius * 0.5),
+            ),
+            child: const SizedBox.expand(),
+          ),
+        ),
+      );
+    }
+
+    // A deliberately low-resolution copy of the bounded preview produces a
+    // real block effect while keeping Flutter memory proportional to the
+    // document dimensions divided by the configured block size.
+    final cacheWidth = math.max(
+      1,
+      (descriptor.documentWidth / math.max(1.0, effectRadius)).ceil(),
+    );
+    final cacheHeight = math.max(
+      1,
+      (descriptor.documentHeight / math.max(1.0, effectRadius)).ceil(),
+    );
+    return Positioned.fill(
+      child: ClipRect(
+        clipper: clipper,
+        child: Image.file(
+          File(previewPath),
+          fit: BoxFit.fill,
+          filterQuality: FilterQuality.none,
+          cacheWidth: cacheWidth,
+          cacheHeight: cacheHeight,
+          errorBuilder: (context, error, stackTrace) => const SizedBox.expand(),
         ),
       ),
     );
@@ -1532,8 +1633,10 @@ class _CompactAnnotationProperties extends StatelessWidget {
 class _AnnotationPainter extends CustomPainter {
   final List<_EditorAnnotation> annotations;
   final String? selectedId;
-  final double canvasWidth;
-  final double canvasHeight;
+  final double viewportWidth;
+  final double viewportHeight;
+  final double documentWidth;
+  final double documentHeight;
 
   /// Document-space origin of the cropped viewport; annotations are stored
   /// in document coordinates and are translated by this offset before
@@ -1543,41 +1646,73 @@ class _AnnotationPainter extends CustomPainter {
   _AnnotationPainter({
     required this.annotations,
     required this.selectedId,
-    required this.canvasWidth,
-    required this.canvasHeight,
+    required this.viewportWidth,
+    required this.viewportHeight,
+    required this.documentWidth,
+    required this.documentHeight,
     required this.cropOffset,
   });
 
   @override
   void paint(Canvas canvas, Size size) {
-    final sx = size.width / canvasWidth.max(1);
-    final sy = size.height / canvasHeight.max(1);
+    // The viewport is crop-local, so its display scale is derived from the
+    // visible canvas dimensions. Annotation coordinates remain in document
+    // pixels and are translated by the crop origin before painting.
+    final sx = size.width / viewportWidth.max(1);
+    final sy = size.height / viewportHeight.max(1);
     canvas.save();
-    canvas.translate(-cropOffset.dx * sx, -cropOffset.dy * sy);
-    canvas.scale(sx, sy);
+    canvas
+      ..translate(-cropOffset.dx * sx, -cropOffset.dy * sy)
+      ..scale(sx, sy)
+      // Keep malformed/out-of-document annotation geometry from escaping the
+      // authoritative document bounds even though the viewport clip is
+      // crop-local.
+      ..clipRect(Rect.fromLTWH(0, 0, documentWidth, documentHeight));
     for (final annotation in annotations) {
-      _paintAnnotation(canvas, annotation);
-      if (annotation.id == selectedId) _paintSelection(canvas, annotation);
+      _paintAnnotation(canvas, annotation, sx);
     }
     canvas.restore();
   }
 
-  void _paintAnnotation(Canvas canvas, _EditorAnnotation annotation) {
-    final color = annotation.color.withAlpha(
-      (annotation.opacity.clamp(0, 1) * 255).round(),
-    );
+  void _paintAnnotation(
+    Canvas canvas,
+    _EditorAnnotation annotation,
+    double displayScale,
+  ) {
+    canvas.save();
+    final rotation = annotation.rotation * math.pi / 180;
+    if (rotation != 0) {
+      final center = annotation.geometry.center;
+      canvas.translate(center.dx, center.dy);
+      canvas.rotate(rotation);
+      canvas.translate(-center.dx, -center.dy);
+    }
+    _paintAnnotationBody(canvas, annotation, displayScale);
+    if (annotation.id == selectedId) _paintSelection(canvas, annotation);
+    canvas.restore();
+  }
+
+  void _paintAnnotationBody(
+    Canvas canvas,
+    _EditorAnnotation annotation,
+    double displayScale,
+  ) {
+    final annotationOpacity = annotation.opacity.clamp(0, 1).toDouble();
+    final color = annotation.color.withAlpha((annotationOpacity * 255).round());
     final stroke = Paint()
       ..color = color
       ..style = PaintingStyle.stroke
       ..strokeWidth = annotation.strokeWidth
       ..strokeCap = StrokeCap.round;
     final fillColor = annotation.fillColor ?? annotation.color;
+    final fillOpacity =
+        annotation.tool == AnnotationTool.highlight &&
+            annotation.fillColor == null
+        ? 0.35
+        : 1.0;
     final fill = Paint()
       ..color = fillColor.withAlpha(
-        (annotation.opacity.clamp(0, 1) *
-                (annotation.tool == AnnotationTool.highlight ? 0.35 : 0.18) *
-                255)
-            .round(),
+        (annotationOpacity * fillOpacity * fillColor.a * 255).round(),
       )
       ..style = PaintingStyle.fill;
     final rect = annotation.geometry;
@@ -1602,21 +1737,37 @@ class _AnnotationPainter extends CustomPainter {
         }
         canvas.drawPath(path, stroke);
         if (annotation.tool == AnnotationTool.arrow) {
-          _paintArrowHead(canvas, points, stroke);
+          _paintArrowHead(canvas, points, stroke, displayScale);
         }
       case AnnotationTool.text:
         _paintText(canvas, annotation, color);
       case AnnotationTool.highlight:
         canvas.drawRect(rect, fill);
       case AnnotationTool.blur:
-        _paintBlurOverlay(canvas, rect, color);
+        _paintEffectOutline(canvas, rect);
       case AnnotationTool.pixelate:
-        _paintPixelateOverlay(canvas, rect, color);
+        _paintEffectOutline(canvas, rect);
+      case AnnotationTool.generativeRemoval:
+        _paintEffectOutline(canvas, rect);
+        final marker = Paint()
+          ..color = color
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.5;
+        for (var x = rect.left; x < rect.right; x += 8) {
+          canvas.drawLine(Offset(x, rect.top), Offset(x + 6, rect.top), marker);
+          canvas.drawLine(
+            Offset(x, rect.bottom),
+            Offset(x + 6, rect.bottom),
+            marker,
+          );
+        }
       case AnnotationTool.solidRedaction:
         canvas.drawRect(
           rect,
           Paint()
-            ..color = color
+            // Rust deliberately ignores the opacity slider and falls back to
+            // opaque black when no fill color was persisted.
+            ..color = (annotation.fillColor ?? Colors.black).withAlpha(255)
             ..style = PaintingStyle.fill,
         );
       case AnnotationTool.imageOverlay:
@@ -1637,6 +1788,7 @@ class _AnnotationPainter extends CustomPainter {
           color: color,
           fontSize: annotation.fontSize,
           fontFamily: 'NotoSans',
+          fontFamilyFallback: const ['NotoSansCJK'],
         ),
       ),
       textDirection: TextDirection.ltr,
@@ -1661,6 +1813,7 @@ class _AnnotationPainter extends CustomPainter {
           color: opacityColor,
           fontSize: fontSize,
           fontFamily: 'NotoSans',
+          fontFamilyFallback: const ['NotoSansCJK'],
         ),
       ),
       textDirection: TextDirection.ltr,
@@ -1686,11 +1839,17 @@ class _AnnotationPainter extends CustomPainter {
     }
   }
 
-  void _paintArrowHead(Canvas canvas, List<Offset> points, Paint paint) {
+  void _paintArrowHead(
+    Canvas canvas,
+    List<Offset> points,
+    Paint paint,
+    double displayScale,
+  ) {
     final end = points.last;
     final previous = points[points.length - 2];
     final angle = math.atan2(end.dy - previous.dy, end.dx - previous.dx);
-    const size = 18.0;
+    final size =
+        (paint.strokeWidth * displayScale * 4).clamp(6.0, 48.0) / displayScale;
     final left = Offset(
       end.dx - size * math.cos(angle - 0.55),
       end.dy - size * math.sin(angle - 0.55),
@@ -1702,9 +1861,14 @@ class _AnnotationPainter extends CustomPainter {
     final path = Path()
       ..moveTo(end.dx, end.dy)
       ..lineTo(left.dx, left.dy)
-      ..moveTo(end.dx, end.dy)
-      ..lineTo(right.dx, right.dy);
-    canvas.drawPath(path, paint);
+      ..lineTo(right.dx, right.dy)
+      ..close();
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = paint.color
+        ..style = PaintingStyle.fill,
+    );
   }
 
   void _paintSelection(Canvas canvas, _EditorAnnotation annotation) {
@@ -1724,43 +1888,13 @@ class _AnnotationPainter extends CustomPainter {
     canvas.drawCircle(annotation.geometry.bottomRight, 7, handleBorder);
   }
 
-  void _paintBlurOverlay(Canvas canvas, Rect rect, Color annotationColor) {
-    final overlay = Paint()
-      ..color = const Color(0x440088FF)
-      ..style = PaintingStyle.fill;
-    canvas.drawRect(rect, overlay);
+  void _paintEffectOutline(Canvas canvas, Rect rect) {
     final border = Paint()
       ..color = Colors.blueAccent.withValues(alpha: 0.7)
       ..style = PaintingStyle.stroke
       ..strokeWidth = 2;
     final dashed = Path()..addRect(rect);
     canvas.drawPath(_dashPath(dashed, 6, 4), border);
-  }
-
-  void _paintPixelateOverlay(Canvas canvas, Rect rect, Color annotationColor) {
-    const blockSize = 8.0;
-    final blockPaint = Paint()..style = PaintingStyle.fill;
-    final rng = math.Random(42);
-    var x = rect.left;
-    while (x < rect.right) {
-      var y = rect.top;
-      final clampedW = (rect.right - x).clamp(0.0, blockSize).toDouble();
-      while (y < rect.bottom) {
-        final clampedH = (rect.bottom - y).clamp(0.0, blockSize).toDouble();
-        final shade = 128 + rng.nextInt(96);
-        blockPaint.color = Color.fromARGB(180, shade ~/ 3, shade ~/ 2, shade);
-        canvas.drawRect(Rect.fromLTWH(x, y, clampedW, clampedH), blockPaint);
-        y += blockSize;
-      }
-      x += blockSize;
-    }
-    canvas.drawRect(
-      rect,
-      Paint()
-        ..color = Colors.grey.withValues(alpha: 0.4)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.5,
-    );
   }
 
   Path _dashPath(Path source, double dash, double gap) {
@@ -1783,6 +1917,19 @@ class _AnnotationPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _AnnotationPainter oldDelegate) => true;
+}
+
+class _AnnotationRectClipper extends CustomClipper<Rect> {
+  final Rect rect;
+
+  const _AnnotationRectClipper(this.rect);
+
+  @override
+  Rect getClip(Size size) => rect.intersect(Offset.zero & size);
+
+  @override
+  bool shouldReclip(covariant _AnnotationRectClipper oldClipper) =>
+      oldClipper.rect != rect;
 }
 
 class _EditorAnnotation {
@@ -1963,6 +2110,7 @@ AnnotationTool _toolFromAnnotationType(String value) => switch (value) {
   'solidRedaction' => AnnotationTool.solidRedaction,
   'imageOverlay' => AnnotationTool.imageOverlay,
   'watermark' => AnnotationTool.watermark,
+  'generativeRemoval' => AnnotationTool.generativeRemoval,
   _ => AnnotationTool.rectangle,
 };
 
@@ -2062,6 +2210,7 @@ String? _annotationType(AnnotationTool tool) => switch (tool) {
   AnnotationTool.solidRedaction => 'solidRedaction',
   AnnotationTool.imageOverlay => 'imageOverlay',
   AnnotationTool.watermark => 'watermark',
+  AnnotationTool.generativeRemoval => 'generativeRemoval',
   AnnotationTool.none => null,
 };
 
@@ -2080,6 +2229,8 @@ String _toolLabel(AnnotationTool tool, AppLocalizations strings) =>
       AnnotationTool.solidRedaction => strings.annotationToolRedact,
       AnnotationTool.imageOverlay => strings.annotationToolImageOverlay,
       AnnotationTool.watermark => strings.annotationToolWatermark,
+      AnnotationTool.generativeRemoval =>
+        strings.annotationToolGenerativeRemoval,
     };
 
 IconData _toolIcon(AnnotationTool tool) => switch (tool) {
@@ -2096,6 +2247,7 @@ IconData _toolIcon(AnnotationTool tool) => switch (tool) {
   AnnotationTool.solidRedaction => Icons.block,
   AnnotationTool.imageOverlay => Icons.add_photo_alternate_outlined,
   AnnotationTool.watermark => Icons.branding_watermark_outlined,
+  AnnotationTool.generativeRemoval => Icons.auto_fix_high_outlined,
 };
 
 extension on double {

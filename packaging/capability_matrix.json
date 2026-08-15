@@ -1,0 +1,194 @@
+{
+  "schemaVersion": 1,
+  "statusDefinitions": {
+    "implemented": "The code path and a local authoritative receipt exist.",
+    "backend-optional": "The code path is implemented, but a decoder or executable is selected at runtime and reports a typed unavailable result when absent.",
+    "external-receipt-required": "The adapter and local contract are implemented; native, hosted, or device evidence is still required before claiming that platform journey.",
+    "not-applicable": "The capability is not part of that platform's current product target."
+  },
+  "capabilities": {
+    "image.png-jpeg": {
+      "owner": "stitch_formats",
+      "evidence": [
+        "crates/stitch_formats/src/decode.rs",
+        "crates/stitch_formats/tests/codec_fixtures.rs",
+        "fixtures/test_manifests.py"
+      ],
+      "platforms": {
+        "linux": {"status": "implemented", "receipt": "local-rust-fixtures"},
+        "windows": {"status": "implemented", "receipt": "local-rust-fixtures"},
+        "android": {"status": "implemented", "receipt": "android-host-contract"},
+        "ios": {"status": "implemented", "receipt": "ios-adapter-contract"}
+      }
+    },
+    "image.webp": {
+      "owner": "stitch_formats plus platform MIME adapters",
+      "evidence": [
+        "crates/stitch_formats/src/decode.rs",
+        "crates/stitch_formats/tests/codec_fixtures.rs",
+        "packages/stitcher_platform_api/lib/platform_storage_helpers.dart"
+      ],
+      "platforms": {
+        "linux": {"status": "implemented", "receipt": "real-webp-rgba8-fixture"},
+        "windows": {"status": "implemented", "receipt": "real-webp-rgba8-fixture"},
+        "android": {"status": "backend-optional", "receipt": "native-bitmap-decoder-contract"},
+        "ios": {"status": "backend-optional", "receipt": "photos-provider-file-contract"}
+      }
+    },
+    "image.avif": {
+      "owner": "stitch_formats plus native decoder boundary",
+      "evidence": [
+        "crates/stitch_formats/src/decode.rs",
+        "crates/stitch_formats/tests/codec_fixtures.rs",
+        "apps/stitcher/android/app/src/main/kotlin/com/stitcher/stitcher/MediaAssetNormalizer.kt"
+      ],
+      "platforms": {
+        "linux": {"status": "backend-optional", "receipt": "bounded-avif-probe-typed-unavailable"},
+        "windows": {"status": "backend-optional", "receipt": "bounded-avif-probe-typed-unavailable"},
+        "android": {"status": "backend-optional", "receipt": "native-decoder-typed-unavailable"},
+        "ios": {"status": "backend-optional", "receipt": "native-decoder-requires-device-receipt"}
+      }
+    },
+    "image.heif-heic": {
+      "owner": "typed HEIF container boundary plus native decoder adapters",
+      "evidence": [
+        "crates/stitch_formats/src/decode.rs",
+        "crates/stitch_formats/tests/codec_fixtures.rs",
+        "apps/stitcher/android/app/src/main/kotlin/com/stitcher/stitcher/ScreenshotClassifier.kt"
+      ],
+      "platforms": {
+        "linux": {"status": "backend-optional", "receipt": "typed-heif-unavailable"},
+        "windows": {"status": "backend-optional", "receipt": "typed-heif-unavailable"},
+        "android": {"status": "backend-optional", "receipt": "native-decoder-typed-unavailable"},
+        "ios": {"status": "backend-optional", "receipt": "photos-provider-native-decoder-requires-device-receipt"}
+      }
+    },
+    "live-capture": {
+      "owner": "PlatformServiceBundle liveCaptureService",
+      "evidence": [
+        "packages/stitcher_platform_api/lib/advanced_services.dart",
+        "packages/stitcher_desktop/lib/advanced_services.dart",
+        "packages/stitcher_android/lib/stitcher_android.dart",
+        "apps/stitcher/test/advanced_tools_test.dart"
+      ],
+      "platforms": {
+        "linux": {"status": "backend-optional", "receipt": "ffmpeg-or-pipewire-runtime"},
+        "windows": {"status": "external-receipt-required", "receipt": "windows-native-runner-missing"},
+        "android": {"status": "external-receipt-required", "receipt": "physical-device-or-emulator-capture-missing"},
+        "ios": {"status": "not-applicable", "receipt": "not-in-current-ios-target"}
+      }
+    },
+    "web-capture": {
+      "owner": "bounded Chromium CDP adapter",
+      "evidence": [
+        "packages/stitcher_desktop/lib/advanced_services.dart",
+        "packages/stitcher_desktop/test/advanced_services_test.dart",
+        "apps/stitcher/test/advanced_tools_test.dart"
+      ],
+      "platforms": {
+        "linux": {"status": "backend-optional", "receipt": "loopback-cdp-scroll-stitch"},
+        "windows": {"status": "external-receipt-required", "receipt": "windows-native-runner-missing"},
+        "android": {"status": "not-applicable", "receipt": "desktop-only-adapter"},
+        "ios": {"status": "not-applicable", "receipt": "desktop-only-adapter"}
+      }
+    },
+    "ocr": {
+      "owner": "bounded Tesseract adapter",
+      "evidence": [
+        "packages/stitcher_desktop/lib/advanced_services.dart",
+        "packages/stitcher_desktop/test/advanced_services_test.dart",
+        "apps/stitcher/test/advanced_tools_test.dart"
+      ],
+      "platforms": {
+        "linux": {"status": "backend-optional", "receipt": "fake-tsv-parser-and-tool-journey"},
+        "windows": {"status": "external-receipt-required", "receipt": "windows-native-runner-missing"},
+        "android": {"status": "not-applicable", "receipt": "desktop-only-adapter"},
+        "ios": {"status": "not-applicable", "receipt": "desktop-only-adapter"}
+      }
+    },
+    "device-mockups": {
+      "owner": "checked-in desktop mockup catalog",
+      "evidence": [
+        "packages/stitcher_desktop/lib/advanced_services.dart",
+        "packages/stitcher_desktop/test/advanced_services_test.dart",
+        "apps/stitcher/test/advanced_tools_test.dart"
+      ],
+      "platforms": {
+        "linux": {"status": "implemented", "receipt": "catalog-bounds-and-tools-journey"},
+        "windows": {"status": "implemented", "receipt": "catalog-bounds-local-contract"},
+        "android": {"status": "not-applicable", "receipt": "desktop-tools-target"},
+        "ios": {"status": "not-applicable", "receipt": "desktop-tools-target"}
+      }
+    },
+    "cloud-sync": {
+      "owner": "authenticated streamed project client",
+      "evidence": [
+        "packages/stitcher_desktop/lib/advanced_services.dart",
+        "packages/stitcher_desktop/test/advanced_services_test.dart",
+        "apps/stitcher/test/advanced_tools_test.dart"
+      ],
+      "platforms": {
+        "linux": {"status": "external-receipt-required", "receipt": "authenticated-hosted-endpoint-missing"},
+        "windows": {"status": "external-receipt-required", "receipt": "authenticated-hosted-endpoint-missing"},
+        "android": {"status": "not-applicable", "receipt": "desktop-client-target"},
+        "ios": {"status": "not-applicable", "receipt": "desktop-client-target"}
+      }
+    },
+    "plugin-catalog": {
+      "owner": "permission-reviewed isolated artifact installer",
+      "evidence": [
+        "packages/stitcher_desktop/lib/advanced_services.dart",
+        "packages/stitcher_desktop/test/advanced_services_test.dart",
+        "apps/stitcher/lib/features/tools/advanced_tools_screen.dart",
+        "apps/stitcher/test/advanced_tools_test.dart"
+      ],
+      "platforms": {
+        "linux": {"status": "external-receipt-required", "receipt": "authenticated-catalog-missing"},
+        "windows": {"status": "external-receipt-required", "receipt": "authenticated-catalog-missing"},
+        "android": {"status": "not-applicable", "receipt": "desktop-client-target"},
+        "ios": {"status": "not-applicable", "receipt": "desktop-client-target"}
+      }
+    },
+    "generative-removal": {
+      "owner": "stitch_core deterministic renderer",
+      "evidence": [
+        "crates/stitch_core/src/types.rs",
+        "crates/stitch_render/src/annotations.rs",
+        "apps/stitcher/test/annotation_editor_test.dart"
+      ],
+      "platforms": {
+        "linux": {"status": "implemented", "receipt": "rust-render-and-flutter-editor-tests"},
+        "windows": {"status": "implemented", "receipt": "shared-rust-render-path"},
+        "android": {"status": "implemented", "receipt": "shared-rust-render-path"},
+        "ios": {"status": "implemented", "receipt": "shared-rust-render-path"}
+      }
+    },
+    "ios-photos-intake": {
+      "owner": "stitcher_ios Photos adapter",
+      "evidence": [
+        "packages/stitcher_ios/lib/stitcher_ios.dart",
+        "packages/stitcher_ios/test/stitcher_ios_test.dart"
+      ],
+      "platforms": {
+        "linux": {"status": "external-receipt-required", "receipt": "ios-host-not-available"},
+        "windows": {"status": "external-receipt-required", "receipt": "ios-host-not-available"},
+        "android": {"status": "not-applicable", "receipt": "ios-adapter-target"},
+        "ios": {"status": "external-receipt-required", "receipt": "signed-ios-host-run-missing"}
+      }
+    },
+    "opencv-reference": {
+      "owner": "packaging reference harness",
+      "evidence": [
+        "packaging/run_opencv_reference.py",
+        "packaging/tests/test_opencv_reference.py",
+        "RELEASE_EVIDENCE.md"
+      ],
+      "platforms": {
+        "linux": {"status": "implemented", "receipt": "schema-1-ncc-1-reference"},
+        "windows": {"status": "implemented", "receipt": "portable-python-harness"},
+        "android": {"status": "not-applicable", "receipt": "research-harness-not-shipped"},
+        "ios": {"status": "not-applicable", "receipt": "research-harness-not-shipped"}
+      }
+    }
+  }
+}

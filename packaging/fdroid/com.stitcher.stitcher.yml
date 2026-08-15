@@ -28,22 +28,29 @@ Builds:
     srclibs:
       - flutter@3.44.7
       - rustup@1.28.2
-    sudo:
-      - apt-get update
-      - apt-get install -y clang cmake libc6-dev ninja-build pkg-config
     prebuild:
+      - export CARGOKIT_OFFLINE=1
       - $$flutter$$/bin/flutter config --no-analytics
       - export PUB_CACHE=$(pwd)/.pub-cache
-      - $$flutter$$/bin/flutter pub get --enforce-lockfile
-      - $$rustup$$/rustup-init.sh -y --profile minimal --default-toolchain 1.96.0
-        --target armv7-linux-androideabi --target aarch64-linux-android
-        --target x86_64-linux-android
+      - $$flutter$$/bin/flutter pub get --offline --enforce-lockfile
+      - test -f rust_builder/cargokit/build_tool/pubspec.lock
+      - cd rust_builder/cargokit/build_tool
+      - $$flutter$$/bin/dart pub get --offline --enforce-lockfile
+      - cd ../../..
+      - test -n "$(command -v rustup)"
+      - rustup toolchain list | grep --fixed-strings --quiet '1.96.0'
+      - rustup target list --installed --toolchain 1.96.0 | grep --fixed-strings --quiet armv7-linux-androideabi
+      - rustup target list --installed --toolchain 1.96.0 | grep --fixed-strings --quiet aarch64-linux-android
+      - rustup target list --installed --toolchain 1.96.0 | grep --fixed-strings --quiet x86_64-linux-android
     scandelete:
       - .pub-cache
     build:
       - source $HOME/.cargo/env
       - export PUB_CACHE=$(pwd)/.pub-cache
       - export ANDROID_NDK_ROOT=$$NDK$$
+      - export CARGOKIT_OFFLINE=1
+      - export CARGO_NET_OFFLINE=true
+      - test -d "$ANDROID_NDK_ROOT"
       - $$flutter$$/bin/flutter build apk --release --target-platform
         android-arm,android-arm64,android-x64
     ndk: 28.2.13676358

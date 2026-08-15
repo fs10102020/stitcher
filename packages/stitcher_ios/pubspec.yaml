@@ -1,0 +1,27 @@
+name: stitcher_ios
+description: iOS Photos adapter for Stitcher
+version: 0.1.0
+publish_to: 'none'
+
+environment:
+  sdk: ">=3.10.0 <4.0.0"
+  flutter: ">=3.38.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  path: ^1.9.1
+  path_provider: ^2.1.6
+  stitcher_platform_api:
+    path: ../stitcher_platform_api
+  uuid: ^4.6.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  plugin:
+    platforms:
+      ios:
+        pluginClass: StitcherIosPlugin

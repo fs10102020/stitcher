@@ -1,3 +1,5 @@
+require "json"
+
 default_platform(:android)
 
 # This lane is deliberately validation-only. It never uploads to Google Play.
@@ -10,6 +12,11 @@ platform :android do
       UI.user_error!("Missing Play metadata: #{path}") unless File.file?(path)
       UI.user_error!("Play metadata is empty: #{path}") if File.read(path).strip.empty?
     end
+    contract_path = File.expand_path("../../../../packaging/store/STORE_METADATA.json", __dir__)
+    contract = JSON.parse(File.read(contract_path))
+    expected_privacy = "https://github.com/fs10102020/stitcher/blob/main/PRIVACY.md"
+    UI.user_error!("Store contract privacy URL drifted") unless contract.dig("privacy", "policyUrl") == expected_privacy
+    UI.user_error!("Store contract does not require manual two-person review") unless contract.dig("channels", "googlePlay", "manualReview") == "two-person"
     UI.message("Play listing metadata is present; no upload was performed.")
   end
 end

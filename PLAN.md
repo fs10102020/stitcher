@@ -13,12 +13,15 @@ Current evidence is deliberately narrower:
 | --- | --- |
 | Rust engine and CLI | Implemented across the workspace; deterministic fixture contracts are exercised by `stitch-cli benchmark fixtures/`. |
 | Ownership and bounded rendering hardening | Rust-owned annotation assets, staged project creation, strict placement/resource validation, shared render-budget reservations, separable blur, and scaled-PDF page slicing have focused Rust evidence plus passing Flutter analysis, app/package tests, and Linux real-engine journeys. |
+| Annotation preview/export parity | The shared `fixtures/annotations/manifest.json` exercises every annotation type, CJK text, crop offsets, overlap, effects, opaque redaction, and managed overlays. Rust renders it at 0.5x/1x/2x with crop-local region oracles; Flutter captures compact, expanded, and cropped editor goldens with the real managed overlay asset. Flutter effects are bounded editing approximations; Rust remains authoritative for export pixels. |
+| Targeted coverage gates | `packaging/coverage_contract.json` validates app/adapters and stable Rust LCOV reports with generated FRB/Drift/localization exclusions. Local reports pass thresholds for project validation, cancellation/operation handling, rendering budgets, release controls, and Android/desktop/platform adapters; stable Rust uses line thresholds plus branch-sensitive tests because branch instrumentation requires nightly. |
 | Linux application | Real-engine three-source editing/reopen journey plus independent PNG, JPEG, PDF, and sliced-PNG artifact journeys in `apps/stitcher/integration_test/`. |
 | Android application | Two host-driven API 34 journeys prove real permission denial, MediaStore discovery/import, managed Rust project creation/analysis, durable MediaStore export, reopen, and `ACTION_SEND`/`ACTION_SEND_MULTIPLE`; `android_smoke_test.dart` remains an independent initialization diagnostic. |
 | Windows application | Adapter, debug build, package/signature smoke coverage, and a scheduled real-engine journey exist; hosted journey evidence is still pending. |
 | Shared widgets and adapters | Package tests exist for Android, desktop, platform API, and `stitcher_widgets`; CI runs them from `apps/stitcher/` so the app lockfile is authoritative. |
-| Recording import | Android uses the system decoder. Linux and Windows require user-installed `ffmpeg` and `ffprobe`; neither is bundled. No recording or HDR fixture is checked in. |
-| Distribution | Version, recipe, release-asset, signer, and workflow contracts are statically validated. A signed release tag is not present in the current history; store publication is not claimed. |
+| Recording import | Android uses the system decoder. Linux and Windows require user-installed `ffmpeg` and `ffprobe`; neither is bundled. Deterministic SDR/PQ/HLG fixtures, desktop staging/selection journeys, and API 34 Android SDR/cleanup evidence are checked in; the Android API 34 system decoder reports typed limitations for the HDR fixtures. |
+| Distribution | Version, recipe, release-asset, exact-fingerprint signer, security-baseline, workflow, exact Android permission/certificate, package-metadata, bounded artifact-content, deterministic SBOM/license, commit-bound provenance, Gradle-lock, and offline-Cargokit contracts are statically and locally validated. Production signer enrollment, GitHub-side branch/environment/private-reporting settings, hosted package/attestation evidence, and a signed release tag remain open; store publication is not claimed. |
+| Expanded product capabilities | Live capture, web-page capture, device mockups, OCR, cloud synchronization, plugin installation, generative removal/inpainting, iOS Photos intake, the optional OpenCV research harness, and expanded image codecs are binding implementation targets. The current worktree has the OpenCV receipt, WebP decode, AVIF probe/unavailable boundary, HEIF unavailable boundary, expanded file associations, streamed-service integrity gates, and the machine-checked [capability evidence matrix](packaging/capability_matrix.json); remaining native/device and full product-journey evidence is tracked below. |
 
 ### No-Migration Policy
 
@@ -45,8 +48,9 @@ the application, on `PATH`, or through `STITCHER_FFMPEG` and
 `STITCHER_FFPROBE`; the app hides the control when they are unavailable. The
 desktop binaries are an installation prerequisite, not a bundled dependency.
 
-Live screen capture is a separate deferred feature and must not be implied by
-recording import.
+Live screen capture is a separate capability from recording import. It must
+use a bounded adapter and must not silently inherit the recording-import
+backend's resource or permission assumptions.
 
 The refined plan should center on a strict boundary: **Flutter owns the product experience; Rust owns every operation involving full-resolution image data; small platform adapters handle galleries, folders and sharing.**  
 That gives Android, Windows and Linux the same stitcher and editor instead of three implementations that gradually drift apart.  
@@ -64,13 +68,15 @@ That gives Android, Windows and Linux the same stitcher and editor instead of th
 | PNG/JPEG/PDF/sliced export | Required | Required | Required |
 | Project recovery | Required | Required | Required |
 | Existing screen-recording import | Required | Required | Required |
-| Live screen capture | Later | Later | Later |
+| Live screen capture | Required | Required | Required |
 | Native share integration | Native intent | OS-dependent | OS-dependent |
 
 The table is a target parity contract, not a claim that the current evidence
-already covers every cell. Recording import counts as available only when the
-platform backend requirement above is met. Live capture, iOS, and other
-features explicitly marked later remain outside the current release contract.
+already covers every cell. Recording import and live capture count as
+available only when their platform backend requirement is met. iOS is an
+additional supported intake target, and the expanded capabilities below are
+part of the product completeness checklist even when their provider receipts
+are still external.
   
 Automatic discovery will differ internally:  
 * Android queries MediaStore.  
@@ -342,8 +348,14 @@ Likely responsibilities:
 * tiny-skia: portable annotation and shape rendering;  
 * png/image's JPEG encoder: controlled export.  
 The implementation may satisfy the sketched `jpeg-encoder` role through the `image` crate's JPEG encoder instead of adding a second JPEG dependency. Dependencies listed here are a policy sketch, not a requirement to retain unused crates.  
-**OpenCV policy**  
-An OpenCV research harness was considered as an early validation tool, but the production alignment pipeline is now implemented and directly validated in pure Rust: phase correlation, pyramid NCC, fine matching, and motion-field classification. The external harness is skipped unless future algorithm research needs an independent reference implementation. If that happens, keep OpenCV out of production builds behind an optional Cargo feature:  
+**OpenCV policy**
+The production alignment pipeline remains pure Rust, but the independent OpenCV
+reference harness is a binding research deliverable for regression comparison.
+It must remain outside production builds, use bounded fixtures, and emit a typed
+unavailable receipt when the optional Python/OpenCV runtime is not installed.
+The harness is not allowed to become a second production implementation or to
+move OpenCV types into the core API. If a future Rust-side comparison is useful,
+keep it behind an optional Cargo feature:
 ```
 [features]
 opencv-reference = ["opencv"]
@@ -456,7 +468,7 @@ The renderer should:
 * apply seams, masks and annotations per stripe;  
 * stream output to a temporary file;  
 * atomically move it to the destination after successful completion.  
-PNG should be the default because screenshot text benefits from lossless encoding. JPEG is the lossy option in the current release contract. WebP and HEIF remain deferred because codec and encoder support differs across Android, Windows, and Linux.
+PNG should be the default because screenshot text benefits from lossless encoding. JPEG is the lossy option in the current release contract. WebP, AVIF, and HEIF are binding expanded codec targets; each must have a real decode/encode policy, bounded memory behavior, and typed backend availability rather than a filename-only claim. Until a backend passes those checks, the UI must report the format unavailable instead of silently substituting another format.
 For outputs exceeding practical image-viewer limits, recommend:  
 * image slices;  
 * multipage PDF;  
@@ -481,7 +493,14 @@ Watermark
 ```
 Coordinates should be stored in document pixels, not Flutter logical pixels.  
 Flutter draws lightweight interactive previews while dragging. Rust performs authoritative final rendering using the same geometry. Bundle an export font such as Inter or Noto Sans so text exports do not change across operating systems.  
-Include golden tests comparing Flutter previews with Rust-rendered exports at representative scales.  
+The checked-in annotation contract is exercised at 0.5x, 1x, and 2x by the
+Rust renderer, including exact opaque-redaction and crop-local region checks
+for CJK ink, blur halos, document-anchored pixelation, and managed overlays.
+Flutter captures compact, expanded, and non-zero-crop editor goldens from the
+same document and managed overlay asset. The two renderers are compared
+through shared document-space region oracles rather than a misleading
+whole-image byte threshold: Flutter uses bounded responsive preview effects,
+while Rust owns final color/effect/export fidelity.
 ## 14. Flutter application structure  
 Feature modules:  
 ```
@@ -597,8 +616,8 @@ For Flatpak:
 * limit filesystem permissions;  
 * explain when a watched folder needs explicit access.  
 For your CachyOS development build, run unsandboxed first. Add Flatpak restrictions after the workflow is stable.  
-## 19. Screen-recording strategy  
-Video import is the current recording target; live capture remains deferred.
+## 19. Screen-recording and capture strategy
+Video import and live capture are separate recording targets.
 The backend requirement is explicit rather than interchangeable packaging
 speculation:
 
@@ -619,10 +638,27 @@ The shared workflow after staging should:
 * detect direction changes and pauses; and
 * feed selected frames into the ordinary screenshot engine.
 
-The current evidence does not include a recording or HDR fixture. That gap is
-tracked explicitly instead of being represented by a non-runnable placeholder.
+Checked-in recording evidence now covers the bounded workflow end to end:
 
-Later live capture adapters:  
+* `fixtures/video/manifest.json` records deterministic SDR, PQ, and HLG source
+  metadata, hashes, timestamps, expected selected-frame indices, forward and
+  reverse segments, pause/direction-change boundaries, and tone-mapped HDR
+  probe pixels.
+* The desktop adapter journey stages all three fixtures through the real
+  `ffmpeg`/`ffprobe` path, asserts the exact timestamp contract, exercises
+  quota, cooperative cancellation, malformed input, and cleanup, then feeds
+  the staged frames into the real Rust selector.
+* The Linux recording journey proves the shared selector's exact selected
+  frames, direction segments, and pause/direction-change boundaries for SDR,
+  PQ, and HLG. The Rust format test proves the committed HDR probes enter the
+  sRGB working space with the recorded pixels.
+* The API 34 Android host journey decodes the SDR fixture through the native
+  system decoder, proves nine normalized frames and complete temporary cleanup,
+  and records typed `video_decode_failed` limitations for PQ and HLG on that
+  emulator image. This is an explicit platform capability result, not a fake
+  success or a claim that Android HDR decoding is universally available.
+
+Live capture adapters:
 * Android: MediaProjection;  
 * Windows: Windows Graphics Capture;  
 * Linux: PipeWire through the ScreenCast portal.  
@@ -632,27 +668,67 @@ Each produces a normal video or frame stream consumed by the shared Rust pipelin
 * unit, property, malformed-document, cancellation, and rendering tests live with the Rust crates;
 * `fixtures/test_manifests.py` checks the checked-in fixture contract without building the engine;
 * `stitch-cli benchmark fixtures/ --json` is the deterministic grouping, alignment, seam, and output gate;
-* timing baselines are advisory only because the current CLI has no repeated-sample statistical comparison.
+* `stitch-cli benchmark --release-timing` is the separate warmed release
+  evidence command: serial warm-ups are excluded, each stage and total reports
+  median/p90/p95/MAD, Linux reports process `VmRSS`/`VmHWM` semantics, and
+  `--cancel-probe` reports a separate typed-cancellation latency distribution;
+* schema-2 baseline comparison is one-sided and statistical across timing, RSS,
+  and cancellation summaries, but remains advisory because runner frequency
+  and contention are not correctness signals. Historical schema-1 baselines
+  remain readable for the correctness workflow.
+* `packaging/coverage_contract.json` validates targeted app, adapter, and Rust
+  LCOV reports while excluding generated FRB, Drift, and localization sources;
+  stable Rust line reports are paired with explicit branch-sensitive tests.
+* `packaging/verify_android_package.py` checks one exact APK/AAB signer digest,
+  package identity/version/ABI/permission set, and bounded archive content;
+  `verify_release_assets.py` checks desktop build metadata and the same content
+  policy for final archives, while the release workflow checks extracted
+  AppImage/Flatpak trees before publication.
 
 **Current fixture evidence**
 The checked-in set covers light and dark interfaces, fixed and floating UI,
 translucent controls, repeated content, custom backgrounds, partial overlap,
 status-bar changes, scrollbars, out-of-order sources, mixed resolutions, and a
 deterministic 5,000-row export source used to validate PNG/JPEG/PDF/sliced
-artifact boundaries. There are no recording, HDR video, iOS, or real-platform
-image fixtures yet.
+artifact boundaries. The annotation set adds an all-types document with
+crop-local region checks and reuses deterministic patterned/liquid assets; its
+manifest is checked independently and its Rust render is exercised at
+0.5x/1x/2x. The recording set is the other special case: its source videos
+and probe PNGs live under `fixtures/video/` and are checked by the manifest
+test.
 
 **Flutter and package evidence**
 * app tests cover responsive layouts, golden captures, project recovery, import/export state, seam editing, and accessibility semantics;
 * `packages/stitcher_widgets/test/stitcher_widgets_test.dart` covers breakpoint, width constraint, and live-region behavior;
 * adapter tests cover Android, desktop, platform API, folder, dialog, storage, clipboard, and video contracts.
+* The coverage job reruns the app and adapter suites with one Flutter test
+  process, emits branch-aware LCOV, and validates the selected thresholds with
+  `packaging/validate_coverage.py`.
 
 **Integration evidence**
-* Linux runs `app_journey_test.dart` through three-source editing/reopen and `export_formats_journey_test.dart` as four independent real-engine PNG, JPEG, PDF, and sliced-PNG artifact journeys;
+* Linux runs `app_journey_test.dart` through three-source editing/reopen,
+  `export_formats_journey_test.dart` as four independent real-engine PNG,
+  JPEG, PDF, and sliced-PNG artifact journeys, and
+  `video_recording_journey_test.dart` through real desktop staging and Rust
+  selection for SDR/PQ/HLG fixtures. Flutter annotation editor tests capture
+  the shared all-types fixture at compact, expanded, and cropped layouts;
+  Rust `stitch_render` tests provide the authoritative 0.5x/1x/2x region
+  contract and seam-band assertions;
 * Android runs two API 34 host-driven journeys: deterministic denial of the real system photo-access prompt with actionable UI evidence, then MediaStore seeding, contract-v2 negotiation, real managed project analysis, durable MediaStore export, reopen, and genuine `ACTION_SEND`/`ACTION_SEND_MULTIPLE` intake with duplicate suppression and post-analysis acknowledgement. The native evidence seam is read-only and disabled for non-debuggable packages;
 * Windows CI now schedules the same real-engine journey on a Windows runner;
   local evidence is unavailable on Linux and the first hosted run remains a
   release-readiness checkpoint.
+* Android also runs `android_video_recording_test.dart` through a host driver:
+  the API 34 emulator proves native SDR staging and cleanup while preserving a
+  typed HDR decoder limitation when that system image cannot decode PQ/HLG.
+* A separate serial physical-device runner lives at
+  `packaging/run_android_memory_evidence.py`. Its debug-only token-gated
+  sampler records process PSS, Dalvik/native heap, `/proc` RSS/high-water
+  values, device memory, and bounded export/recording cleanup workloads. The
+  host rejects emulator-only targets and emits a schema-1
+  `physical_device_unavailable` receipt for an empty or unusable device list; a
+  typed unavailable receipt is not a physical measurement and does not check
+  the release item until a real device run exists.
 
 **CI**  
 Pull requests run bounded Rust gates, static package/release validation,
@@ -667,14 +743,15 @@ require the release workflow's dry-run or signed-tag path.
 
 | Milestone | Status in the current worktree |
 | --- | --- |
-| 1. Linux-first engine laboratory | Substantially complete for the current product: workspace, CLI, decoding, matching, portable projects, fixtures, and CI exist. A separate OpenCV research harness and fixture viewer are not current deliverables. |
+| 1. Linux-first engine laboratory | Substantially complete for the current product: workspace, CLI, decoding, matching, portable projects, fixtures, and CI exist. The separate OpenCV research harness is a binding Phase 8 research artifact kept outside production; a fixture viewer remains optional. |
 | 2. Manual desktop stitcher | Implemented in the Linux application and covered by the real-engine journey; further release evidence remains separate from feature implementation. |
 | 3. Robust multi-image engine | Implemented in the Rust engine with ordering, multiscale matching, confidence gating, floating-overlay handling, tiled rendering, and recovery tests. Performance claims still require controlled evidence. |
-| 4. Android parity | Adapters cover MediaStore discovery/import, share input, save/share, mobile UI, and system-decoded recording import. API 34 emulator journeys now prove denial UX and the full MediaStore/project/export/reopen/share-intent workflow; physical-device memory profiling remains open. |
-| 5. Windows parity | Adapters, watched folders, file associations, desktop integration, build, package smoke, and a scheduled real-engine journey exist. Hosted journey evidence and a statistically sound Linux comparison remain open. |
-| 6. Product tools | Annotations, redaction/blur/pixelation, borders/watermarks, PDF, sliced export, presets, and source cleanup are implemented in code and tests; release acceptance still depends on the bounded gates. |
-| 7. Recording import | Adapter paths exist. Android requires no external media binary; Linux and Windows require user-installed `ffmpeg` and `ffprobe`. Recording/HDR fixture evidence and a full recording journey are still open. |
-| 8. Distribution hardening | Recipe/version/signature validators, release assets, dry-run workflow, privacy documentation, and package smoke checks exist. No signed release tag or store publication is claimed; migration testing is replaced by schema rejection and recovery testing under the no-migration policy. |
+| 4. Android parity | Adapters cover MediaStore discovery/import, share input, save/share, mobile UI, and system-decoded recording import. API 34 emulator journeys now prove denial UX and the full MediaStore/project/export/reopen/share-intent workflow; the bounded physical-memory runner exists, but physical-device profiling remains open until a device receipt exists. |
+| 5. Windows parity | Adapters, watched folders, file associations, desktop integration, build, package smoke, and a scheduled real-engine journey exist. Hosted journey evidence and a hosted final-SHA timing run remain open. |
+| 6. Product tools | Annotations, redaction/blur/pixelation, borders/watermarks, PDF, sliced export, presets, and source cleanup are implemented in code and tests; the shared annotation fixture now covers preview/export parity regions and crop transforms, and targeted coverage gates cover the high-risk product/control paths while release acceptance still depends on hosted evidence. |
+| 7. Recording import | Deterministic SDR/PQ/HLG fixtures, desktop quota/cancellation/cleanup and Rust-selection journeys, API 34 Android SDR staging evidence, and the bounded Android memory receipt path are implemented. Linux and Windows require user-installed `ffmpeg` and `ffprobe`; hosted Windows execution, physical-device memory evidence, and Android HDR decoder coverage beyond the pinned emulator remain open. |
+| 8. Distribution hardening | Recipe/version/signature validators, exact-fingerprint signer policy, CODEOWNERS/security baseline, release environments, release assets, dry-run workflow, privacy documentation, package smoke checks, deterministic CycloneDX SBOM/license policy, commit-bound checksum provenance, GitHub attestation wiring, committed Android Gradle locks, denied-network Cargokit/F-Droid controls, stable store metadata, AppStream/Flatpak policy, AUR `.SRCINFO`, monotonic MSIX mapping, a self-contained bounded Android host-gate wrapper, and debug-info rejection/memory-bounded Linux packaging exist. Production signer enrollment, GitHub-side protection/reporting settings, hosted package/attestation evidence, native clean installs/upgrades, provider ownership, and store publication are not claimed; migration testing is replaced by schema rejection and recovery testing under the no-migration policy. |
+| 9. Expanded product capabilities | Implementation complete for the locally executable scope. Shared bounded contracts, desktop CDP scrolling, Android foreground capture, Flutter Tools exposure, deterministic generative removal/inpainting, iOS Photos scaffolding, the OpenCV reference receipt, real WebP decode, typed AVIF/HEIF boundaries, streamed service integrity, and the capability matrix are locally tested. Native Windows/iOS/device execution, physical Android profiling, hosted package/install evidence, and production cloud/plugin deployment remain external receipts. No capability is considered complete from an interface declaration alone. |
 
 ## 22. Current Release Contract
 
@@ -692,25 +769,44 @@ candidate is not complete merely because a feature exists in source; the
 corresponding test, fixture, adapter, packaging, and privacy evidence must
 also pass.
 
-## 23. Deferred Features and Explicit Gaps
+## 23. Expanded Capability Contract and Explicit Gaps
 
-The following are deferred and must not be presented as current capability:
+The following are binding product targets. They must not be removed from the
+implementation checklist because an earlier draft called them deferred:
 
 * live capture through MediaProjection, Windows Graphics Capture, or PipeWire;
-* web-page capture;
-* device mockup library;
-* OCR-driven content tools;
-* cloud synchronization;
-* plugin marketplace;
-* generative removal or inpainting;
-* iOS Photos integration;
-* an optional OpenCV research harness; and
-* a statistical or one-sided CLI benchmark comparison mode.
+* bounded web-page capture;
+* a device mockup library with checked-in assets and screen bounds;
+* OCR-driven content tools with typed executable/device unavailability;
+* file-oriented cloud synchronization with integrity checks and recovery;
+* a permissioned plugin catalog and verified installation path;
+* deterministic generative removal or inpainting in the Rust renderer;
+* iOS Photos intake through a platform adapter;
+* an optional OpenCV research harness kept out of production builds;
+* WebP/AVIF/HEIF policy and implementation decisions with real codec tests.
+
+The current codec boundary is explicit: the shared Rust path decodes PNG,
+JPEG, and WebP into normalized RGBA working pixels; AVIF has real content
+probing and deterministic fixture coverage but returns
+`avif_decoder_unavailable` until a native AV1 decoder is available; HEIF/HEIC
+returns `heif_decoder_unavailable` from its container signature path. Android
+may complete AVIF/HEIF intake through a device-native decoder and reports a
+typed `image_decoder_unavailable` result when that decoder is absent. None of
+these paths silently trusts a filename or relabels one codec as another.
+
+Each target requires a shared platform or Rust implementation, a bounded
+failure path, focused tests/fixtures, and a user-facing capability state. A
+source-level placeholder, a catalog entry, or a native method-channel name is
+not completion evidence.
 
 Named evidence still needed before making stronger claims includes hosted
-Windows end-to-end results, recording and HDR fixtures, and physical-device
-memory measurements. These are tracked as evidence gaps rather than empty
-fixture or test placeholders.
+Windows end-to-end results, physical-device Android memory measurements, and
+Android HDR decoder coverage on device families whose system codecs support
+the recorded PQ/HLG inputs, native clean installation/upgrade receipts, a
+network-restricted F-Droid build, Flathub namespace acceptance, AUR ownership,
+and store submissions/reviews. The checked-in recording fixtures, package
+contracts, local journeys, and bounded CDP loopback receipt are evidence, but
+they do not substitute for those platform-owner or hosted gates.
 
 The primary engineering principle is that every future platform should only
 need to answer three questions: **how assets enter the project, how exports

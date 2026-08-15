@@ -1,7 +1,8 @@
 {
+  "benchmarkSchemaVersion": 2,
   "fixtureCount": 18,
   "categoryCount": 6,
-  "totalMillis": 24662.899696,
+  "totalMillis": 2193.047589,
   "categories": [
     {
       "category": "floating-controls",
@@ -27,12 +28,13 @@
         "sha256:0881396cd5f7d7c3d22ac8aa941cbb18072b6d5c4f3eeaa617e288a8b656f4fa",
         "sha256:0881396cd5f7d7c3d22ac8aa941cbb18072b6d5c4f3eeaa617e288a8b656f4fa"
       ],
-      "decodeMillis": 6.555614,
-      "groupingMillis": 1729.624703,
-      "alignmentMillis": 1218.089863,
-      "stitchMillis": 1322.079754,
-      "totalMillis": 4276.489127,
-      "expectedMatch": true
+      "decodeMillis": 0.56313,
+      "groupingMillis": 211.120185,
+      "alignmentMillis": 77.317488,
+      "stitchMillis": 91.162608,
+      "totalMillis": 380.179442,
+      "expectedMatch": true,
+      "rssHighWaterDeltaKib": 0
     },
     {
       "category": "liquid-glass",
@@ -58,12 +60,13 @@
         "sha256:3178e2fa762a7c4fae713dd8c38c51ae9f70757f80a080e57e2b23e40ec6a95e",
         "sha256:fcc998802a65ef1ecc513177fc438cb9ddc0bf33b14ec76fee71c98e9fbee33e"
       ],
-      "decodeMillis": 6.010634,
-      "groupingMillis": 1697.216353,
-      "alignmentMillis": 1163.3871199999999,
-      "stitchMillis": 1252.6502050000001,
-      "totalMillis": 4119.371516,
-      "expectedMatch": true
+      "decodeMillis": 0.505881,
+      "groupingMillis": 211.983203,
+      "alignmentMillis": 73.137727,
+      "stitchMillis": 87.36076600000001,
+      "totalMillis": 374.066668,
+      "expectedMatch": true,
+      "rssHighWaterDeltaKib": 80
     },
     {
       "category": "ordinary-scrolls/dark",
@@ -89,12 +92,13 @@
         "sha256:0881396cd5f7d7c3d22ac8aa941cbb18072b6d5c4f3eeaa617e288a8b656f4fa",
         "sha256:0881396cd5f7d7c3d22ac8aa941cbb18072b6d5c4f3eeaa617e288a8b656f4fa"
       ],
-      "decodeMillis": 6.254899,
-      "groupingMillis": 1594.782009,
-      "alignmentMillis": 1178.5233660000001,
-      "stitchMillis": 1281.039992,
-      "totalMillis": 4060.707709,
-      "expectedMatch": true
+      "decodeMillis": 0.508729,
+      "groupingMillis": 190.076557,
+      "alignmentMillis": 72.225998,
+      "stitchMillis": 85.87758299999999,
+      "totalMillis": 348.793315,
+      "expectedMatch": true,
+      "rssHighWaterDeltaKib": 0
     },
     {
       "category": "ordinary-scrolls/light",
@@ -120,12 +124,13 @@
         "sha256:0881396cd5f7d7c3d22ac8aa941cbb18072b6d5c4f3eeaa617e288a8b656f4fa",
         "sha256:0881396cd5f7d7c3d22ac8aa941cbb18072b6d5c4f3eeaa617e288a8b656f4fa"
       ],
-      "decodeMillis": 6.061113,
-      "groupingMillis": 1628.346622,
-      "alignmentMillis": 1144.995036,
-      "stitchMillis": 1249.118929,
-      "totalMillis": 4028.632548,
-      "expectedMatch": true
+      "decodeMillis": 0.511327,
+      "groupingMillis": 189.571762,
+      "alignmentMillis": 72.64989700000001,
+      "stitchMillis": 86.82077000000001,
+      "totalMillis": 349.75025700000003,
+      "expectedMatch": true,
+      "rssHighWaterDeltaKib": 32
     },
     {
       "category": "patterned-backgrounds",
@@ -151,12 +156,13 @@
         "sha256:0881396cd5f7d7c3d22ac8aa941cbb18072b6d5c4f3eeaa617e288a8b656f4fa",
         "sha256:78e0e3d92204480d7642c571239e071e0170b636cc1fce2f01f237255861da1e"
       ],
-      "decodeMillis": 6.322757,
-      "groupingMillis": 1588.9513239999999,
-      "alignmentMillis": 1115.714809,
-      "stitchMillis": 1209.883204,
-      "totalMillis": 3920.9779129999997,
-      "expectedMatch": true
+      "decodeMillis": 0.5331039999999999,
+      "groupingMillis": 196.917555,
+      "alignmentMillis": 71.93489,
+      "stitchMillis": 84.84992600000001,
+      "totalMillis": 354.530299,
+      "expectedMatch": true,
+      "rssHighWaterDeltaKib": 0
     },
     {
       "category": "repeated-content",
@@ -182,12 +188,282 @@
         "sha256:cb43ec0272a16ea6e924ba33602271ff7a952b9dfd6bf433a5cdc3f15351c846",
         "sha256:cb43ec0272a16ea6e924ba33602271ff7a952b9dfd6bf433a5cdc3f15351c846"
       ],
-      "decodeMillis": 6.937755,
-      "groupingMillis": 1791.225604,
-      "alignmentMillis": 1186.430957,
-      "stitchMillis": 1271.2220300000001,
-      "totalMillis": 4255.919122,
-      "expectedMatch": true
+      "decodeMillis": 0.535884,
+      "groupingMillis": 222.753512,
+      "alignmentMillis": 75.273431,
+      "stitchMillis": 85.73583599999999,
+      "totalMillis": 384.482713,
+      "expectedMatch": true,
+      "rssHighWaterDeltaKib": 0
     }
-  ]
+  ],
+  "baselineRssKib": 8032,
+  "peakRssKib": 8680,
+  "cancellationLatencyMillis": 0.09559300000000001,
+  "cancellationProbeCategory": "floating-controls",
+  "timing": {
+    "metadata": {
+      "profile": "release",
+      "operatingSystem": "linux",
+      "architecture": "x86_64",
+      "rustToolchain": "1.96.0-x86_64-unknown-linux-gnu",
+      "parallelism": "serial (one measured sample at a time)"
+    },
+    "warmupSamples": 2,
+    "measuredSamples": 7,
+    "wallClockMillis": 20438.311847,
+    "total": {
+      "sampleCount": 7,
+      "medianMillis": 2193.047589,
+      "p90Millis": 2213.2837883999996,
+      "p95Millis": 2216.9014017,
+      "madMillis": 4.341956999999638
+    },
+    "categories": [
+      {
+        "category": "floating-controls",
+        "decode": {
+          "sampleCount": 7,
+          "medianMillis": 0.56313,
+          "p90Millis": 0.5886586,
+          "p95Millis": 0.5956047999999999,
+          "madMillis": 0.03942099999999993
+        },
+        "grouping": {
+          "sampleCount": 7,
+          "medianMillis": 211.120185,
+          "p90Millis": 211.5863522,
+          "p95Millis": 211.7566766,
+          "madMillis": 0.23906800000000317
+        },
+        "alignment": {
+          "sampleCount": 7,
+          "medianMillis": 77.317488,
+          "p90Millis": 77.625051,
+          "p95Millis": 77.70968699999999,
+          "madMillis": 0.16625700000000165
+        },
+        "stitch": {
+          "sampleCount": 7,
+          "medianMillis": 91.162608,
+          "p90Millis": 91.5768976,
+          "p95Millis": 91.60494729999999,
+          "madMillis": 0.3023410000000126
+        },
+        "total": {
+          "sampleCount": 7,
+          "medianMillis": 380.179442,
+          "p90Millis": 381.07400920000003,
+          "p95Millis": 381.32793910000004,
+          "madMillis": 0.5559939999999983
+        },
+        "rssHighWaterDeltaKib": 0
+      },
+      {
+        "category": "liquid-glass",
+        "decode": {
+          "sampleCount": 7,
+          "medianMillis": 0.505881,
+          "p90Millis": 0.5620301999999999,
+          "p95Millis": 0.5653341,
+          "madMillis": 0.008861000000000008
+        },
+        "grouping": {
+          "sampleCount": 7,
+          "medianMillis": 211.983203,
+          "p90Millis": 221.6732296,
+          "p95Millis": 226.51545579999998,
+          "madMillis": 0.5857720000000199
+        },
+        "alignment": {
+          "sampleCount": 7,
+          "medianMillis": 73.137727,
+          "p90Millis": 74.09520040000001,
+          "p95Millis": 74.1768517,
+          "madMillis": 0.04156799999999805
+        },
+        "stitch": {
+          "sampleCount": 7,
+          "medianMillis": 87.36076600000001,
+          "p90Millis": 88.052754,
+          "p95Millis": 88.2287895,
+          "madMillis": 0.45727399999998397
+        },
+        "total": {
+          "sampleCount": 7,
+          "medianMillis": 374.066668,
+          "p90Millis": 382.66137760000004,
+          "p95Millis": 387.17095329999995,
+          "madMillis": 2.424464999999998
+        },
+        "rssHighWaterDeltaKib": 80
+      },
+      {
+        "category": "ordinary-scrolls/dark",
+        "decode": {
+          "sampleCount": 7,
+          "medianMillis": 0.508729,
+          "p90Millis": 0.5314414000000001,
+          "p95Millis": 0.5459301999999999,
+          "madMillis": 0.003394000000000008
+        },
+        "grouping": {
+          "sampleCount": 7,
+          "medianMillis": 190.076557,
+          "p90Millis": 195.8950916,
+          "p95Millis": 199.67608429999999,
+          "madMillis": 0.4874160000000245
+        },
+        "alignment": {
+          "sampleCount": 7,
+          "medianMillis": 72.225998,
+          "p90Millis": 72.4221616,
+          "p95Millis": 72.5203468,
+          "madMillis": 0.18686599999999487
+        },
+        "stitch": {
+          "sampleCount": 7,
+          "medianMillis": 85.87758299999999,
+          "p90Millis": 86.3599812,
+          "p95Millis": 86.5432671,
+          "madMillis": 0.1381009999999776
+        },
+        "total": {
+          "sampleCount": 7,
+          "medianMillis": 348.793315,
+          "p90Millis": 354.3790538,
+          "p95Millis": 358.12092739999997,
+          "madMillis": 0.35878600000000915
+        },
+        "rssHighWaterDeltaKib": 0
+      },
+      {
+        "category": "ordinary-scrolls/light",
+        "decode": {
+          "sampleCount": 7,
+          "medianMillis": 0.511327,
+          "p90Millis": 0.5491932,
+          "p95Millis": 0.5595951,
+          "madMillis": 0.003942999999999919
+        },
+        "grouping": {
+          "sampleCount": 7,
+          "medianMillis": 189.571762,
+          "p90Millis": 191.03827900000002,
+          "p95Millis": 191.765188,
+          "madMillis": 0.27591700000002106
+        },
+        "alignment": {
+          "sampleCount": 7,
+          "medianMillis": 72.64989700000001,
+          "p90Millis": 73.0716858,
+          "p95Millis": 73.1946999,
+          "madMillis": 0.2577699999999794
+        },
+        "stitch": {
+          "sampleCount": 7,
+          "medianMillis": 86.82077000000001,
+          "p90Millis": 87.3301986,
+          "p95Millis": 87.5054163,
+          "madMillis": 0.2758049999999912
+        },
+        "total": {
+          "sampleCount": 7,
+          "medianMillis": 349.75025700000003,
+          "p90Millis": 351.7808134,
+          "p95Millis": 352.6531267,
+          "madMillis": 0.7449199999999792
+        },
+        "rssHighWaterDeltaKib": 32
+      },
+      {
+        "category": "patterned-backgrounds",
+        "decode": {
+          "sampleCount": 7,
+          "medianMillis": 0.5331039999999999,
+          "p90Millis": 0.5629346,
+          "p95Millis": 0.5659463,
+          "madMillis": 0.014194999999999847
+        },
+        "grouping": {
+          "sampleCount": 7,
+          "medianMillis": 196.917555,
+          "p90Millis": 201.4700024,
+          "p95Millis": 204.5219822,
+          "madMillis": 0.48314099999998916
+        },
+        "alignment": {
+          "sampleCount": 7,
+          "medianMillis": 71.93489,
+          "p90Millis": 73.063422,
+          "p95Millis": 73.6790175,
+          "madMillis": 0.2205770000000058
+        },
+        "stitch": {
+          "sampleCount": 7,
+          "medianMillis": 84.84992600000001,
+          "p90Millis": 88.166922,
+          "p95Millis": 89.274552,
+          "madMillis": 0.35861500000001456
+        },
+        "total": {
+          "sampleCount": 7,
+          "medianMillis": 354.530299,
+          "p90Millis": 362.254203,
+          "p95Millis": 367.540797,
+          "madMillis": 0.7541400000000067
+        },
+        "rssHighWaterDeltaKib": 0
+      },
+      {
+        "category": "repeated-content",
+        "decode": {
+          "sampleCount": 7,
+          "medianMillis": 0.535884,
+          "p90Millis": 0.5712412000000001,
+          "p95Millis": 0.5818321,
+          "madMillis": 0.012170000000000014
+        },
+        "grouping": {
+          "sampleCount": 7,
+          "medianMillis": 222.753512,
+          "p90Millis": 225.9311896,
+          "p95Millis": 227.59723780000002,
+          "madMillis": 0.9195799999999963
+        },
+        "alignment": {
+          "sampleCount": 7,
+          "medianMillis": 75.273431,
+          "p90Millis": 76.29656200000001,
+          "p95Millis": 76.445881,
+          "madMillis": 0.6585240000000141
+        },
+        "stitch": {
+          "sampleCount": 7,
+          "medianMillis": 85.73583599999999,
+          "p90Millis": 87.1580316,
+          "p95Millis": 87.66837029999999,
+          "madMillis": 0.23653199999999686
+        },
+        "total": {
+          "sampleCount": 7,
+          "medianMillis": 384.482713,
+          "p90Millis": 388.2767218,
+          "p95Millis": 390.5926054,
+          "madMillis": 0.6317340000000513
+        },
+        "rssHighWaterDeltaKib": 0
+      }
+    ],
+    "peakRssKib": 8680,
+    "peakRssDeltaKib": 648,
+    "cancellation": {
+      "sampleCount": 5,
+      "medianMillis": 0.09559300000000001,
+      "p90Millis": 0.1057718,
+      "p95Millis": 0.1089284,
+      "madMillis": 0.004210000000000005
+    },
+    "cancellationProbeCategory": "floating-controls"
+  }
 }

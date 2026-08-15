@@ -5,7 +5,7 @@ use uuid::Uuid;
 /// Portable project-document schema version. This is independent from the
 /// engine/package release version and is persisted in `ProjectDocument.version`.
 /// Loading accepts exactly this version; there are no migrations.
-pub const PROJECT_SCHEMA_VERSION: &str = "5";
+pub const PROJECT_SCHEMA_VERSION: &str = "6";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -358,6 +358,10 @@ pub enum AnnotationType {
     SolidRedaction,
     ImageOverlay,
     Watermark,
+    /// Deterministic offline content-aware fill for a protected rectangle.
+    /// The renderer samples the surrounding pixels; no network or model is
+    /// involved, so exports remain reproducible and bounded.
+    GenerativeRemoval,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

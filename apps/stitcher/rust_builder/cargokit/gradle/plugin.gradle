@@ -80,6 +80,10 @@ abstract class CargoKitBuildTask extends DefaultTask {
             environment "CARGOKIT_MIN_SDK_VERSION", minSdkVersion
             environment "CARGOKIT_TARGET_PLATFORMS", targetPlatforms.join(",")
             environment "CARGOKIT_JAVA_HOME", System.properties['java.home']
+            // Cargokit consumes committed lockfiles and prepared Rust/NDK
+            // inputs. Missing inputs must fail instead of triggering a
+            // network install from inside a Gradle build.
+            environment "CARGOKIT_OFFLINE", "1"
         }
     }
 }

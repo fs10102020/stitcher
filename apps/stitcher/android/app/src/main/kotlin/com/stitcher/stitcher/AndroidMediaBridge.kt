@@ -45,6 +45,7 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
     private val mediaStore = AndroidMediaStore(activity.applicationContext)
     private val safExporter = AndroidSafExporter(activity.applicationContext)
     private val videoFrameExtractor = VideoFrameExtractor(activity.applicationContext)
+    private val screenCapture = AndroidScreenCapture(activity)
     private val preferences =
         activity.getSharedPreferences("android_media_bridge", Activity.MODE_PRIVATE)
     private val pendingSharedAssets = loadPendingSharedAssets()
@@ -57,6 +58,8 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
     private var pendingLegacyExportPermissionResult: MethodChannel.Result? = null
     private var pendingDeletion: PendingDeletion? = null
     private var pendingSlicedExportTree: MethodChannel.Result? = null
+    private var pendingScreenCaptureResult: MethodChannel.Result? = null
+    private var pendingScreenCaptureOptions: AndroidScreenCapture.Options? = null
     private var disposed = false
 
     private val mediaObserver =
@@ -268,6 +271,30 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
             )
             return true
         }
+        if (requestCode == REQUEST_SCREEN_CAPTURE) {
+            val result = pendingScreenCaptureResult ?: return true
+            val options = pendingScreenCaptureOptions
+            pendingScreenCaptureResult = null
+            pendingScreenCaptureOptions = null
+            val captureData = data
+            if (resultCode != Activity.RESULT_OK || captureData == null || options == null) {
+                result.error(
+                    AndroidMediaErrorCode.PERMISSION_DENIED,
+                    "Screen-capture permission was not granted.",
+                    errorDetails("startScreenCapture", recoverable = true),
+                )
+                return true
+            }
+            ioExecutor.execute {
+                try {
+                    val capture = screenCapture.start(resultCode, captureData, options)
+                    mainHandler.post { result.success(capture) }
+                } catch (error: Throwable) {
+                    mainHandler.post { deliverError("startScreenCapture", result, error) }
+                }
+            }
+            return true
+        }
         if (requestCode == REQUEST_SLICED_EXPORT_TREE) {
             val result = pendingSlicedExportTree ?: return true
             pendingSlicedExportTree = null
@@ -315,6 +342,14 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
         pendingPermissionResult = null
         pendingDeletion = null
         pendingSlicedExportTree = null
+        pendingScreenCaptureResult?.error(
+            AndroidMediaErrorCode.HOST_DETACHED,
+            "The Android host detached before screen capture permission completed.",
+            errorDetails("startScreenCapture", recoverable = true),
+        )
+        pendingScreenCaptureResult = null
+        pendingScreenCaptureOptions = null
+        screenCapture.dispose()
         channel?.setMethodCallHandler(null)
         channel = null
         ioExecutor.shutdown()
@@ -332,6 +367,9 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
                 "queryRecentScreenshots" -> queryRecentScreenshots(call, result)
                 "extractVideoFrames" -> extractVideoFrames(call, result)
                 "cancelVideoFrameExtraction" -> cancelVideoFrameExtraction(call, result)
+                "startScreenCapture" -> startScreenCapture(call, result)
+                "stopScreenCapture" -> stopScreenCapture(call, result)
+                "cancelScreenCapture" -> cancelScreenCapture(call, result)
                 "saveExport" -> saveExport(call, result)
                 "selectSlicedExportTree" -> selectSlicedExportTree(result)
                 "publishSlicedExport" -> publishSlicedExport(call, result)
@@ -354,6 +392,9 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
             "canDiscoverScreenshots" to true,
             "canReceiveSharedImages" to true,
             "canImportVideo" to true,
+            "canLiveCapture" to (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP),
+            "liveCaptureForegroundOnly" to true,
+            "liveCaptureAudio" to false,
             "canSaveToMediaStore" to true,
             "requiresLegacyExportPermission" to
                 (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P),
@@ -403,6 +444,7 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
                         "photoAccess" to photoAccessState(),
                     ),
                 )
+            "memory" -> sampleIntegrationMemory(call, result)
             "sharedQueue" ->
                 runIo("getIntegrationTestState", result) {
                     synchronized(pendingSharedAssets) {
@@ -421,6 +463,36 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
                     errorDetails("getIntegrationTestState", recoverable = false),
                 )
         }
+    }
+
+    private fun sampleIntegrationMemory(call: MethodCall, result: MethodChannel.Result) {
+        val args = arguments(call)
+        val workload = (args["workload"] as? String)?.trim()
+        val phase = (args["phase"] as? String)?.trim()
+        val sampleIndex = (args["sampleIndex"] as? Number)?.toLong()
+        if (
+            workload.isNullOrEmpty() || workload.length > 64 ||
+                phase.isNullOrEmpty() || phase.length > 64 ||
+                sampleIndex == null || sampleIndex !in 0L..1_000L
+        ) {
+            result.error(
+                AndroidMediaErrorCode.INVALID_ARGUMENTS,
+                "Memory evidence requires bounded workload, phase, and sampleIndex.",
+                errorDetails("getIntegrationTestState", recoverable = false),
+            )
+            return
+        }
+        // Keep this synchronous. A sampler may be called while the single
+        // native I/O executor is busy decoding a recording; queuing the sample
+        // behind that job would silently turn a time series into two endpoints.
+        result.success(
+            AndroidMemoryEvidence.sample(
+                activity,
+                workload,
+                phase,
+                sampleIndex.toInt(),
+            ),
+        )
     }
 
     private fun queryIntegrationTestMediaStore(call: MethodCall, result: MethodChannel.Result) {
@@ -843,6 +915,69 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
         )
     }
 
+    private fun startScreenCapture(call: MethodCall, result: MethodChannel.Result) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
+            result.error(
+                AndroidMediaErrorCode.UNSUPPORTED_API,
+                "Android MediaProjection requires API 21 or newer.",
+                errorDetails("startScreenCapture", recoverable = false),
+            )
+            return
+        }
+        if (pendingScreenCaptureResult != null) {
+            result.error(
+                AndroidMediaErrorCode.PERMISSION_REQUEST_IN_PROGRESS,
+                "A screen-capture permission request is already open.",
+                errorDetails("startScreenCapture", recoverable = true),
+            )
+            return
+        }
+        if (!screenCapture.canStart()) {
+            result.error(
+                AndroidMediaErrorCode.LIVE_CAPTURE_IN_PROGRESS,
+                "Another live capture is already active.",
+                errorDetails("startScreenCapture", recoverable = true),
+            )
+            return
+        }
+        val args = arguments(call)
+        val options =
+            AndroidScreenCapture.Options(
+                maxDurationMillis =
+                    (args["maxDurationMs"] as? Number)?.toLong()
+                        ?: 5L * 60L * 1_000L,
+                framesPerSecond = (args["framesPerSecond"] as? Number)?.toInt() ?: 30,
+                maxWidth = (args["maxWidth"] as? Number)?.toInt() ?: 1_920,
+                maxHeight = (args["maxHeight"] as? Number)?.toInt() ?: 1_080,
+                includeAudio = args["includeAudio"] as? Boolean ?: false,
+            )
+        pendingScreenCaptureResult = result
+        pendingScreenCaptureOptions = options
+        try {
+            activity.startActivityForResult(
+                AndroidScreenCapture.permissionIntent(activity),
+                REQUEST_SCREEN_CAPTURE,
+            )
+        } catch (error: Throwable) {
+            pendingScreenCaptureResult = null
+            pendingScreenCaptureOptions = null
+            deliverError("startScreenCapture", result, error)
+        }
+    }
+
+    private fun stopScreenCapture(call: MethodCall, result: MethodChannel.Result) {
+        val captureId = requiredString(arguments(call), "captureId")
+        runIo("stopScreenCapture", result) { screenCapture.stop(captureId) }
+    }
+
+    private fun cancelScreenCapture(call: MethodCall, result: MethodChannel.Result) {
+        val captureId = requiredString(arguments(call), "captureId")
+        runIo("cancelScreenCapture", result) {
+            screenCapture.cancel(captureId)
+            null
+        }
+    }
+
     private fun saveExport(call: MethodCall, result: MethodChannel.Result) {
         val args = arguments(call)
         val sourcePath = requiredString(args, "sourcePath")
@@ -1235,6 +1370,9 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
         when (ScreenshotClassifier.extensionFor(name, null).lowercase(Locale.ROOT)) {
             "png" -> "image/png"
             "jpg", "jpeg" -> "image/jpeg"
+            "webp" -> "image/webp"
+            "avif" -> "image/avif"
+            "heic", "heif" -> "image/heic"
             "pdf" -> "application/pdf"
             else -> "application/octet-stream"
         }
@@ -1340,6 +1478,7 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
         private const val REQUEST_LEGACY_EXPORT_PERMISSION = 7_424
         private const val REQUEST_DELETE_MEDIA = 7_422
         private const val REQUEST_SLICED_EXPORT_TREE = 7_423
+        private const val REQUEST_SCREEN_CAPTURE = 7_425
         private const val EXTRA_ALREADY_HANDLED = "com.crossplatformstitch.extra.SHARE_HANDLED"
         private const val INTEGRATION_TEST_TOKEN = "stitcher-android-e2e-v1"
         private const val PREFERENCE_LEGACY_EXPORT_REQUESTED =

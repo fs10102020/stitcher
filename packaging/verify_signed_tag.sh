@@ -36,10 +36,14 @@ if [[ ! -r "${allowlist}" ]]; then
   exit 1
 fi
 
-# The REST tag response has no `verification.signer` field. GitHub does expose
-# the signed tagger email, and the signature packet may carry the full issuer
-# fingerprint. Either exact, independently enrolled value is a valid release
-# identity; neither is inferred from an unsupported REST field.
+# The REST tag response has no `verification.signer` field. The signature
+# packet may carry the full issuer fingerprint; a tagger email or GitHub
+# display name is not a cryptographic identity and is never accepted here.
+if ! python3 "${script_dir}/validate_signing_policy.py" \
+  --require-enrolled --allowlist "${allowlist}"; then
+  exit 1
+fi
+
 tag_json="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/stitcher-tag.XXXXXX.json")"
 cleanup() {
   rm -f -- "${tag_json}" "${tag_json}.signature"
@@ -64,91 +68,63 @@ if [[ "${object_type}" != "commit" || "${object_sha}" != "${GITHUB_SHA}" ]]; the
   exit 1
 fi
 
-tagger_email="$(jq -r '.tagger.email // empty' "${tag_json}")"
 signature="$(jq -r '.verification.signature // empty' "${tag_json}")"
-if [[ -z "${tagger_email}" && -z "${signature}" ]]; then
-  echo "GitHub returned no signed tag identity." >&2
+if [[ -z "${signature}" ]]; then
+  echo "GitHub returned no signed tag signature payload." >&2
   exit 1
 fi
 
-tagger_email="${tagger_email,,}"
 signature_fingerprint=""
-allowlist_has_entry=false
-allowlist_needs_fingerprint=false
-matched_email=false
+allowlisted_fingerprints=()
 while IFS= read -r line || [[ -n "${line}" ]]; do
   line="${line%%#*}"
   line="${line#"${line%%[![:space:]]*}"}"
   line="${line%"${line##*[![:space:]]}"}"
   [[ -z "${line}" ]] && continue
-  allowlist_has_entry=true
   case "${line}" in
-    email:*)
-      expected_email="${line#email:}"
-      [[ "${expected_email}" =~ ^[^[:space:]@]+@[^[:space:]@]+$ ]] || {
-        echo "Invalid email entry in release signer allowlist: ${line}" >&2
-        exit 1
-      }
-      if [[ "${tagger_email}" == "${expected_email,,}" ]]; then
-        matched_email=true
-      fi
-      ;;
     fingerprint:*)
-      allowlist_needs_fingerprint=true
       expected_fingerprint="${line#fingerprint:}"
       expected_fingerprint="${expected_fingerprint//[[:space:]]/}"
       [[ "${expected_fingerprint}" =~ ^[0-9A-Fa-f]{40}([0-9A-Fa-f]{24})?$ ]] || {
         echo "Invalid fingerprint entry in release signer allowlist: ${line}" >&2
         exit 1
       }
+      allowlisted_fingerprints+=("${expected_fingerprint^^}")
+      ;;
+    status:*)
+      echo "Release signer enrollment is not complete: ${line}" >&2
+      exit 1
       ;;
     *)
-      echo "Release signer entries must use email: or fingerprint: prefixes: ${line}" >&2
+      echo "Release signer entries must use fingerprint: prefixes: ${line}" >&2
       exit 1
       ;;
   esac
 done < "${allowlist}"
 
-if [[ "${allowlist_has_entry}" != true ]]; then
-  echo "Release signer allowlist contains no entries: ${allowlist}" >&2
+if (( ${#allowlisted_fingerprints[@]} == 0 )); then
+  echo "Release signer allowlist contains no enrolled fingerprints: ${allowlist}" >&2
   exit 1
 fi
 
-if [[ "${matched_email}" == true ]]; then
-  echo "Verified signed annotated tag ${GITHUB_REF_NAME} at ${GITHUB_SHA} by allowlisted email ${tagger_email}."
-  exit 0
-fi
-
-if [[ "${allowlist_needs_fingerprint}" == true ]]; then
-  if [[ -z "${signature}" ]]; then
-    echo "Fingerprint allowlist entries require a GitHub signature payload." >&2
-    exit 1
+printf '%s\n' "${signature}" > "${tag_json}.signature"
+packet_output="$(gpg --batch --no-options --list-packets "${tag_json}.signature" 2>&1 || true)"
+while IFS= read -r packet_line; do
+  if [[ "${packet_line}" =~ issuer[[:space:]]fpr[[:space:]]v[45][[:space:]]([0-9A-Fa-f]{40}|[0-9A-Fa-f]{64}) ]]; then
+    signature_fingerprint="${BASH_REMATCH[1]^^}"
+    break
   fi
-  printf '%s\n' "${signature}" > "${tag_json}.signature"
-  packet_output="$(gpg --batch --no-options --list-packets "${tag_json}.signature" 2>&1 || true)"
-  while IFS= read -r packet_line; do
-    if [[ "${packet_line}" =~ issuer[[:space:]]fpr[[:space:]]v[45][[:space:]]([0-9A-Fa-f]{40}|[0-9A-Fa-f]{64}) ]]; then
-      signature_fingerprint="${BASH_REMATCH[1]^^}"
-      break
-    fi
-  done <<< "${packet_output}"
-  if [[ -z "${signature_fingerprint}" ]]; then
-    echo "The GitHub signature did not expose an allowlistable full fingerprint." >&2
-    exit 1
-  fi
-  while IFS= read -r line || [[ -n "${line}" ]]; do
-    line="${line%%#*}"
-    line="${line#"${line%%[![:space:]]*}"}"
-    line="${line%"${line##*[![:space:]]}"}"
-    [[ "${line}" == fingerprint:* ]] || continue
-    expected_fingerprint="${line#fingerprint:}"
-    expected_fingerprint="${expected_fingerprint//[[:space:]]/}"
-    if [[ "${signature_fingerprint}" == "${expected_fingerprint^^}" ]]; then
-      echo "Verified signed annotated tag ${GITHUB_REF_NAME} at ${GITHUB_SHA} by fingerprint ${signature_fingerprint}."
-      exit 0
-    fi
-  done < "${allowlist}"
+done <<< "${packet_output}"
+if [[ -z "${signature_fingerprint}" ]]; then
+  echo "The GitHub signature did not expose an allowlistable full fingerprint." >&2
+  exit 1
 fi
+for expected_fingerprint in "${allowlisted_fingerprints[@]}"; do
+  if [[ "${signature_fingerprint}" == "${expected_fingerprint}" ]]; then
+    echo "Verified signed annotated tag ${GITHUB_REF_NAME} at ${GITHUB_SHA} by fingerprint ${signature_fingerprint}."
+    exit 0
+  fi
+done
 
-echo "The signed tagger email or issuer fingerprint is not on the release signer allowlist (${allowlist})." >&2
+echo "The signed tag issuer fingerprint is not on the release signer allowlist (${allowlist})." >&2
 exit 1

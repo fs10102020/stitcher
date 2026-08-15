@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "allowedLicenseIds": [
+    "0BSD",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "CC0-1.0",
+    "ISC",
+    "LGPL-2.1-or-later",
+    "MIT",
+    "NOASSERTION",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+    "LLVM-exception"
+  ],
+  "noAssertionRequires": [
+    "stitcher:license-evidence",
+    "stitcher:license-review"
+  ],
+  "allowedActionOwners": [
+    "actions",
+    "dtolnay",
+    "subosito"
+  ],
+  "requiredActionShaLength": 40,
+  "allowedLockStatuses": [
+    "cargo-lock",
+    "pub-lock",
+    "workspace-path",
+    "sdk",
+    "github-commit",
+    "toolchain-declaration",
+    "gradle-declaration",
+    "gradle-lock"
+  ],
+  "forbiddenComponentProperties": [
+    "absolute-path",
+    "credential",
+    "private-key",
+    "user-media"
+  ]
+}

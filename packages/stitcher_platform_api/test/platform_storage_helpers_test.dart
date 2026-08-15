@@ -75,6 +75,10 @@ void main() {
     expect(mimeTypeFor('image.png'), 'image/png');
     expect(mimeTypeFor('photo.JPG'), 'image/jpeg');
     expect(mimeTypeFor('scan.jpeg'), 'image/jpeg');
+    expect(mimeTypeFor('lossless.webp'), 'image/webp');
+    expect(mimeTypeFor('photo.avif'), 'image/avif');
+    expect(mimeTypeFor('photo.heic'), 'image/heic');
+    expect(mimeTypeFor('photo.heif'), 'image/heif');
     expect(mimeTypeFor('doc.pdf'), 'application/pdf');
     expect(mimeTypeFor('text.txt'), isNull);
     expect(mimeTypeFor(''), isNull);

@@ -1,10 +1,11 @@
 # Releasing
 
 Releases are produced only by `.github/workflows/release.yml`. It has one
-verification job, parallel Android/Linux/Windows builds, and a publish job that
-requires every platform and re-verifies the exact artifact bytes. Do not run
-packaging scripts manually to publish a release and do not retarget an existing
-release tag.
+verification job, parallel Android/Linux/Windows builds, a separate evidence/
+attestation job, and a publish job that requires every platform plus the exact
+evidence dossier before re-verifying artifact bytes. Do not run packaging
+scripts manually to publish a release and do not retarget an existing release
+tag.
 
 The current checked-in version is `0.1.0`. Version metadata alone is not a
 release: the repository history must contain an annotated, GitHub-verified,
@@ -24,17 +25,35 @@ allowlisted signed tag and a completed publication workflow.
 ```bash
 python3 packaging/verify_release_version.py --self-consistent
 python3 packaging/validate_distribution.py 0.1.0
+python3 packaging/validate_signing_policy.py --require-enrolled
 python3 -m unittest discover -s packaging/tests -p 'test_*.py'
 bash packaging/tests/verify_signed_tag_test.sh
 python3 -m unittest discover -s fixtures -p 'test_*.py'
+python3 packaging/generate_sbom.py \
+  --output /tmp/stitcher-sbom.cdx.json \
+  --commit-sha "$(git rev-parse HEAD)" \
+  --source-date-epoch "$(git show --no-patch --format=%ct HEAD)" \
+  --flutter-version 3.44.7
+python3 packaging/generate_sbom.py --validate /tmp/stitcher-sbom.cdx.json
+python3 packaging/probe_cargokit_offline.py \
+  --output target/cargokit-offline-receipt.json
+python3 packaging/run_store_validation.py \
+  --output target/store-validation-receipt.json
+python3 packaging/run_fdroid_restricted.py --check-only \
+  --output target/fdroid-network-restricted-receipt.json
+test -s apps/stitcher/android/app/gradle.lockfile
+test -s apps/stitcher/rust_builder/cargokit/build_tool/runner_pubspec.lock
 ```
 
 4. Run the bounded Rust, Flutter, adapter, widget, and host gates in
    [CONTRIBUTING.md](CONTRIBUTING.md). Do not use a timing baseline as a
    correctness substitute.
 5. Complete the [privacy review](PRIVACY.md), review `CHANGELOG.md`, and check
-   that no release description claims bundled FFmpeg, a passed hosted Windows
-   UI journey, or another capability without evidence.
+   `packaging/store/STORE_ACCEPTANCE.md`. The stable policy URL is the GitHub
+   `main` path recorded in `packaging/store/STORE_METADATA.json`; verify it is
+   reachable before submission. Do not claim bundled FFmpeg, a passed hosted
+   Windows UI journey, provider ownership, or another capability without the
+   matching receipt.
 
 ## Dry Run
 
@@ -54,9 +73,11 @@ The dry run checks the requested version, runs distribution validation, builds
 Android APK/AAB files without production signing, builds Linux packages, and
 builds Windows packages with a runner-generated ephemeral certificate. It
 stages checksums, validates package structures and metadata, uploads immutable
-workflow artifacts, downloads them in the publish job, and re-verifies them.
-It does not create or publish a GitHub Release and does not use production
-Android keystore or Windows PFX signing secrets.
+workflow artifacts, generates the SBOM and commit-bound provenance, downloads
+the platform and evidence artifacts in the publish job, and re-verifies them.
+It does not create or publish a GitHub Release, skips the external provenance
+attestation write, and does not use production Android keystore or Windows PFX
+signing secrets.
 
 Download and inspect the artifacts before accepting the dry run as evidence:
 
@@ -72,8 +93,10 @@ record; workflow artifacts are configured for 30 days.
 
 The tag path requires a direct annotated signed tag. The release workflow
 checks the tag object through the GitHub API, checks GitHub's signature
-verification result, checks the tag target SHA, and matches the tagger email or
-signature issuer fingerprint against `packaging/signing-keys/RELEASE_SIGNERS`.
+verification result, checks the tag target SHA, and matches the signature
+issuer fingerprint against `packaging/signing-keys/RELEASE_SIGNERS`. Only the
+full issuer fingerprint is accepted; an email address or display name never
+establishes release identity.
 
 Before tagging, confirm that the exact commit has a successful Quality gates
 run. The release workflow repeats this check for the tag SHA.
@@ -101,11 +124,15 @@ The tag must be an annotated `tag` object pointing directly to `COMMIT_SHA`; a
 lightweight tag, unsigned tag, unallowlisted signer, version mismatch, missing
 Quality gates result, or any failed platform prevents publication.
 
-The publish job is draft-first and idempotent. It downloads the exact Android,
-Linux, and Windows artifacts, verifies checksums and platform structures,
+The evidence job is the only job that requests OIDC and artifact-attestation
+permissions. On a production tag it attests the combined checksum subjects
+with the pinned GitHub provenance action. The publish job is draft-first and
+idempotent: it downloads the exact Android, Linux, Windows, SBOM, provenance,
+and manifest artifacts, verifies checksums and platform structures,
 re-verifies signatures, checks remote bytes, and only then changes the GitHub
 Release from draft to public. A retry must use the same tag and commit, never a
-force-pushed replacement.
+force-pushed replacement. A local checkout can verify the workflow contract but
+cannot claim the hosted attestation until that job has actually run.
 
 ## Signing Secret Inventory
 
@@ -129,7 +156,7 @@ private keys must never be committed or printed.
 
 `GH_TOKEN` in the workflow is the GitHub-provided token, not a checked-in
 secret. The tag signer private key is held by the maintainer or signing device;
-only the enrolled email/fingerprint is recorded in
+only the enrolled full issuer fingerprint is recorded in
 `packaging/signing-keys/RELEASE_SIGNERS`.
 
 Dry runs deliberately use no production Android secret and generate an
@@ -152,8 +179,8 @@ been exposed:
    authority, replace the PFX/password, and update the pinned thumbprint and
    publisher identity if the replacement requires it.
 5. For tag signing, revoke the PGP key, remove the identity from
-   `RELEASE_SIGNERS`, and enroll the replacement GitHub-verified email or full
-   fingerprint. Existing tags are not repaired by moving the allowlist.
+   `RELEASE_SIGNERS`, and enroll the replacement full issuer fingerprint.
+   Existing tags are not repaired by moving the allowlist.
 6. Run a new dry run, the static validation, and the full Quality gates run on
    a new commit before creating a new signed tag.
 

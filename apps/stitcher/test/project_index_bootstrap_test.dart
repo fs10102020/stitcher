@@ -14,6 +14,18 @@ import 'package:stitcher_domain/stitcher_domain.dart';
 import 'package:stitcher_platform_api/stitcher_platform_api.dart';
 
 void main() {
+  setUpAll(() {
+    // Several tests intentionally use independent in-memory indexes. Drift's
+    // warning is a process-wide count by database class, not an executor
+    // liveness check; keep this intentional multi-instance suite quiet without
+    // changing the production diagnostic.
+    driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
+  });
+
+  tearDownAll(() {
+    driftRuntimeOptions.dontWarnAboutMultipleDatabases = false;
+  });
+
   test(
     'async index open failure is quarantined before project rebuild',
     () async {

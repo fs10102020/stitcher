@@ -86,6 +86,7 @@ class AppIndexRepository {
 
   Future<void> _openAndProbe() async {
     var database = _database;
+    AppIndexDatabase? openedDatabase;
     if (database == null) {
       final storage = _storage;
       if (storage == null) return;
@@ -93,9 +94,27 @@ class AppIndexRepository {
       // call inside the async readiness future catches both synchronous adapter
       // errors and the much more common asynchronous SQLite open failure.
       database = AppIndexDatabase(storage.openApplicationIndex());
+      openedDatabase = database;
       _database = database;
     }
-    await database.customSelect('SELECT 1').getSingle();
+    try {
+      await database.customSelect('SELECT 1').getSingle();
+    } catch (_) {
+      // A delayed executor can fail after the Drift database object has been
+      // constructed. Do not leave that failed object attached to the
+      // repository while recovery is moving the SQLite file set. If close
+      // itself fails, retain the object so quarantineAndReopen() can retry the
+      // close before it asks the platform adapter to rename the files.
+      if (openedDatabase != null && identical(_database, openedDatabase)) {
+        try {
+          await openedDatabase.close();
+          _database = null;
+        } catch (_) {
+          // Quarantine will make a second, authoritative close attempt.
+        }
+      }
+      rethrow;
+    }
   }
 
   Future<ApplicationIndexQuarantine> _quarantineAndReopen(
@@ -312,7 +331,6 @@ class AppIndexRepository {
         sliceHeight: Value(preset.sliceHeight),
         includeBorders: preset.includeBorders,
         flattenAnnotations: preset.flattenAnnotations,
-        createdAtUtc: DateTime.now().toUtc(),
       ),
     );
   }
