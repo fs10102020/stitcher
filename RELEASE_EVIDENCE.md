@@ -85,18 +85,18 @@ Local controls present in this worktree:
   compile/runtime classpaths, and the root build pins Flutter's dynamic
   integration-test AndroidX ranges. The one-worker offline Android host test
   passed with the repository's full JDK and a 768 MiB Gradle heap.
-- `target/cargokit-offline-receipt.json` records a passing run of the real
-  Cargokit runner with offline Pub, locked Cargo, no Rustup/SDK/cargo-zigbuild
-  installation attempt, and no network-capable Cargo invocation. The quality
-  workflow reruns this probe with the pinned Flutter toolchain.
-- `target/store-validation-receipt.json` records a passing local store
-  contract run: AppStream pedantic validation, exact Flatpak ID/sandbox
-  policy, release-shaped AUR `makepkg --printsrcinfo`, monotonic MSIX sequence,
-  stable privacy URL, listing files, screenshot dimensions, and the 1024x500
-  feature graphic. The receipt separately lists provider/native-install gaps.
-- `target/fdroid-network-restricted-receipt.json` records that this host has
-  `bwrap` but no `fdroidserver`; the repository's wrapper therefore reports
-  `builder_unavailable:fdroid` instead of pretending to have run a build.
+- Historical local receipts previously written under `target/`
+  (`target/cargokit-offline-receipt.json`, `target/store-validation-receipt.json`,
+  `target/fdroid-network-restricted-receipt.json`, and
+  `target/coverage/rust_*.lcov`) are ignored build outputs and were subsequently
+  cleared from disk; regenerate them on the target candidate SHA before release.
+  When previously generated locally, they recorded:
+  - offline Cargokit with locked Cargo and no toolchain/SDK installation;
+  - AppStream pedantic validation, exact Flatpak ID/sandbox policy,
+    release-shaped AUR `makepkg --printsrcinfo`, monotonic MSIX sequence,
+    stable privacy URL, listing files, screenshot dimensions, and the 1024x500
+    feature graphic (with provider/native-install gaps kept separate); and
+  - `builder_unavailable:fdroid` on a host with `bwrap` and no `fdroidserver`.
 - `apps/stitcher/android/run_host_gate.sh` now provides the reproducible local
   host gate used by both Android Gradle checks. Its unit gate passed in 5m01s
   with 200 tasks (4 executed), and its lint gate passed in 2m27s with 454
@@ -121,9 +121,11 @@ External settings still open and therefore not release evidence:
 
 ## Working-Tree Feature Evidence
 
-The following evidence exists in the current uncommitted worktree. It is
-intentionally not presented as release-candidate evidence until a final SHA,
-hosted Quality gates run, and artifact dossier exist:
+The following historical local evidence was recorded on this host prior to
+committing `e0ce7a7` on `codex/phase-9-release-hardening`. It is intentionally
+not presented as release-candidate evidence until a final SHA, hosted Quality
+gates run, and artifact dossier exist (local `target/` receipts and Rust LCOV
+files were cleared from disk and must be regenerated):
 
 - `python3 -m unittest discover -s fixtures -p 'test_*.py'` validates the
   checked-in SDR/PQ/HLG recording manifest, hashes, timestamps, selected-frame
@@ -186,21 +188,21 @@ hosted Quality gates run, and artifact dossier exist:
   return a typed unavailable error without JPEG relabeling.
 - `flutter test ../../packages/stitcher_platform_api/test
   ../../packages/stitcher_desktop/test ../../packages/stitcher_ios/test`
-  freshly passed 66 tests, including the expanded MIME helper, real loopback
-  CDP capture, streamed cloud/plugin bounds/cancellation/recovery, and iOS
-  Photos adapter contract. The first complete-suite attempt exposed one
-  transient CDP navigation timeout; serial targeted reruns and this complete
-  suite passed after the host recovered, with no diagnostic code left in the
-  product. `flutter test ../../packages/stitcher_android/test
+  passed 65 of 66 tests (including the expanded MIME helper, streamed
+  cloud/plugin bounds/cancellation/recovery, and iOS Photos adapter contract),
+  while the real loopback Chromium CDP capture test remains an open 15-second
+  timeout (an earlier claim that all 66 tests and serial CDP reruns passed was
+  retracted after reproduction showed Chromium's HTTP network service stalling
+  before connecting to loopback). `flutter test ../../packages/stitcher_android/test
   ../../packages/stitcher_widgets/test` passed 22 tests. The full app suite
   passed 97 tests after refreshing six intentional goldens for the Tools
   destination and generative-removal fixture.
-- The final serialized local closure gate passed Rust format/clippy/build/test
-  and CLI checks, 33 packaging tests, 9 fixture tests, the feature/distribution
-  validators, the OpenCV receipt, Flutter analysis, the 97-test app suite, the
-  66-test platform/desktop/iOS suite, the Linux debug build, and the real Linux
-  integration journey. This remains working-tree evidence until a final SHA
-  and hosted Quality run exist.
+- The serialized local closure gate passed Rust format/clippy/build/test and
+  CLI checks, 34 packaging tests (33 pre-timestamp fix), 9 fixture tests, the
+  feature/distribution validators, Flutter analysis, the 97-test app suite, 65
+  of 66 platform/desktop/iOS tests, the Linux debug build, and the real Linux
+  integration journey. This remains local evidence only until a final SHA and
+  hosted Quality run exist.
 - The pinned Android host test gate passed with one Gradle worker and a 768 MiB
   JVM cap; `:app:lintDebug` also passed after supplying the repository Flutter
   root and Dart path required by the nested Cargokit scripts. The direct
@@ -225,19 +227,28 @@ hosted Quality gates run, and artifact dossier exist:
 
 ## Open Exceptions
 
-- No hosted Quality gates run currently validates the `audit/remediation` work.
+- No hosted Quality gates run currently validates the `codex/phase-9-release-hardening` candidate.
 - No signed release candidate, tag, or published release exists.
 - Windows runner and Android release-signing evidence remain pending.
 - Local Android API 34 permission-denial and full MediaStore/project/export/
   reopen/share-intent journeys passed at `d3f47e5`; this is source-level
   evidence, not signed-artifact or hosted final-SHA evidence.
 - No physical Android device has yet supplied long-output or recording memory
-  measurements; the pinned adb probe currently reports `no_connected_device`.
+  measurements; the pinned adb probe previously reported `no_connected_device`.
   The emulator result is a bounded smoke/journey result only.
-- Coverage reports are local working-tree evidence until the new hosted
-  `Targeted coverage gates` job runs on a final SHA.
+- Coverage reports and local `target/` receipts were cleared from disk and must
+  be regenerated; hosted coverage evidence remains pending until `Targeted
+  coverage gates` runs on a final SHA.
 - The warmed benchmark workflow and candidate baseline have not yet run on a
   hosted final SHA; local optimized timing remains advisory.
+- Expanded Phase 8 capabilities still have open implementation work before
+  release (owner decision: implement all planned features rather than dropping
+  them): Android `MediaProjection` foreground-service + manifest permission
+  alignment, Wayland ScreenCast portal + Windows WGC/graceful-stop live capture,
+  `stitch_render` device-mockup compositing + interactive Tools application,
+  Tools live/web-capture handoff into project import, runtime configuration UI
+  for cloud sync and plugin catalog, the missing `apps/stitcher/ios/` Flutter
+  app target, and a passing real Chromium CDP loopback run.
 
 ## Hosted repository audit — 2026-08-15
 

@@ -152,7 +152,7 @@ private keys must never be committed or printed.
 | `WINDOWS_PACKAGE_IDENTITY_NAME` | Production Windows | Reserved MSIX identity name |
 | `WINDOWS_SIGNING_CERT_THUMBPRINT` | Production Windows | Expected 40-hex certificate thumbprint |
 | `WINDOWS_PACKAGE_PUBLISHER_DISPLAY_NAME` | Optional Windows | Publisher display-name override; the certificate name is used when absent |
-| `WINDOWS_SIGNING_TIMESTAMP_URL` | Optional Windows | HTTP(S) timestamp endpoint; the workflow defaults to DigiCert when absent |
+| `WINDOWS_SIGNING_TIMESTAMP_URL` | Optional Windows | HTTPS timestamp endpoint (non-HTTPS URLs are rejected); the workflow defaults to DigiCert HTTPS when absent |
 
 `GH_TOKEN` in the workflow is the GitHub-provided token, not a checked-in
 secret. The tag signer private key is held by the maintainer or signing device;

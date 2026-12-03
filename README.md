@@ -2,7 +2,7 @@
 
 Cross-Platform Stitch is an offline Android, Windows, and Linux app for turning overlapping screenshots into one editable document. Flutter owns the product UI, while a shared pure-Rust engine owns full-resolution decoding, alignment, seam selection, compositing, annotations, project recovery, and PNG/JPEG/PDF export. The same engine is available through the first-class `stitch-cli` command.
 
-The app has no account, advertising, analytics, telemetry, or cloud image processing. See [PRIVACY.md](PRIVACY.md) for the complete privacy contract.
+Core stitching, editing, and export are offline with no account, advertising, analytics, telemetry, or mandatory cloud image processing; optional desktop Tools capabilities (Chromium web capture, opt-in HTTPS cloud sync, and permission-reviewed plugin downloads) are disabled unless explicitly invoked or configured. See [PRIVACY.md](PRIVACY.md) for the complete privacy contract.
 
 Maintainers should start with [CONTRIBUTING.md](CONTRIBUTING.md), [RELEASING.md](RELEASING.md), and [SECURITY.md](SECURITY.md). Current changes are tracked in [CHANGELOG.md](CHANGELOG.md); the checked-in `0.1.0` version is metadata, not evidence that a signed release tag exists.
 

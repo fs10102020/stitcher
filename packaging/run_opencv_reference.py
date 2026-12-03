@@ -141,12 +141,7 @@ def run_reference(
             max_pixels=max_pixels,
             max_pairs=max_pairs,
         )
-    backend = cv2_module if cv2_module is not None else load_cv2()
-    if backend is None:
-        receipt.update({"status": "unavailable", "reason": "opencv_or_numpy_missing"})
-        return receipt
-    cv2, numpy = backend
-    checks: list[dict[str, Any]] = []
+    validated_pairs: list[tuple[int, Path, Path, int]] = []
     for index, pair in enumerate(pairs):
         if not isinstance(pair, dict):
             return _failure(
@@ -181,6 +176,14 @@ def run_reference(
                 max_pixels=max_pixels,
                 max_pairs=max_pairs,
             )
+        validated_pairs.append((index, above, below, expected))
+    backend = cv2_module if cv2_module is not None else load_cv2()
+    if backend is None:
+        receipt.update({"status": "unavailable", "reason": "opencv_or_numpy_missing"})
+        return receipt
+    cv2, numpy = backend
+    checks: list[dict[str, Any]] = []
+    for index, above, below, expected in validated_pairs:
         first = cv2.imread(str(above), cv2.IMREAD_GRAYSCALE)
         second = cv2.imread(str(below), cv2.IMREAD_GRAYSCALE)
         if first is None or second is None:

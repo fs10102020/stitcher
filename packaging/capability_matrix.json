@@ -72,9 +72,9 @@
         "apps/stitcher/test/advanced_tools_test.dart"
       ],
       "platforms": {
-        "linux": {"status": "backend-optional", "receipt": "ffmpeg-or-pipewire-runtime"},
-        "windows": {"status": "external-receipt-required", "receipt": "windows-native-runner-missing"},
-        "android": {"status": "external-receipt-required", "receipt": "physical-device-or-emulator-capture-missing"},
+        "linux": {"status": "backend-optional", "receipt": "x11-ffmpeg-only-wayland-portal-pending"},
+        "windows": {"status": "external-receipt-required", "receipt": "wgc-backend-graceful-stop-and-windows-runner-pending"},
+        "android": {"status": "external-receipt-required", "receipt": "foreground-service-manifest-and-device-capture-pending"},
         "ios": {"status": "not-applicable", "receipt": "not-in-current-ios-target"}
       }
     },
@@ -86,7 +86,7 @@
         "apps/stitcher/test/advanced_tools_test.dart"
       ],
       "platforms": {
-        "linux": {"status": "backend-optional", "receipt": "loopback-cdp-scroll-stitch"},
+        "linux": {"status": "backend-optional", "receipt": "cdp-scroll-stitch-loopback-timeout-open"},
         "windows": {"status": "external-receipt-required", "receipt": "windows-native-runner-missing"},
         "android": {"status": "not-applicable", "receipt": "desktop-only-adapter"},
         "ios": {"status": "not-applicable", "receipt": "desktop-only-adapter"}
@@ -114,8 +114,8 @@
         "apps/stitcher/test/advanced_tools_test.dart"
       ],
       "platforms": {
-        "linux": {"status": "implemented", "receipt": "catalog-bounds-and-tools-journey"},
-        "windows": {"status": "implemented", "receipt": "catalog-bounds-local-contract"},
+        "linux": {"status": "external-receipt-required", "receipt": "catalog-preview-only-renderer-compositing-pending"},
+        "windows": {"status": "external-receipt-required", "receipt": "catalog-preview-only-renderer-compositing-pending"},
         "android": {"status": "not-applicable", "receipt": "desktop-tools-target"},
         "ios": {"status": "not-applicable", "receipt": "desktop-tools-target"}
       }
@@ -128,8 +128,8 @@
         "apps/stitcher/test/advanced_tools_test.dart"
       ],
       "platforms": {
-        "linux": {"status": "external-receipt-required", "receipt": "authenticated-hosted-endpoint-missing"},
-        "windows": {"status": "external-receipt-required", "receipt": "authenticated-hosted-endpoint-missing"},
+        "linux": {"status": "external-receipt-required", "receipt": "runtime-config-and-hosted-endpoint-missing"},
+        "windows": {"status": "external-receipt-required", "receipt": "runtime-config-and-hosted-endpoint-missing"},
         "android": {"status": "not-applicable", "receipt": "desktop-client-target"},
         "ios": {"status": "not-applicable", "receipt": "desktop-client-target"}
       }
@@ -143,8 +143,8 @@
         "apps/stitcher/test/advanced_tools_test.dart"
       ],
       "platforms": {
-        "linux": {"status": "external-receipt-required", "receipt": "authenticated-catalog-missing"},
-        "windows": {"status": "external-receipt-required", "receipt": "authenticated-catalog-missing"},
+        "linux": {"status": "external-receipt-required", "receipt": "runtime-config-and-authenticated-catalog-missing"},
+        "windows": {"status": "external-receipt-required", "receipt": "runtime-config-and-authenticated-catalog-missing"},
         "android": {"status": "not-applicable", "receipt": "desktop-client-target"},
         "ios": {"status": "not-applicable", "receipt": "desktop-client-target"}
       }
@@ -173,7 +173,7 @@
         "linux": {"status": "external-receipt-required", "receipt": "ios-host-not-available"},
         "windows": {"status": "external-receipt-required", "receipt": "ios-host-not-available"},
         "android": {"status": "not-applicable", "receipt": "ios-adapter-target"},
-        "ios": {"status": "external-receipt-required", "receipt": "signed-ios-host-run-missing"}
+        "ios": {"status": "external-receipt-required", "receipt": "ios-app-target-and-signed-host-run-missing"}
       }
     },
     "opencv-reference": {

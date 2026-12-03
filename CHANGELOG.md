@@ -114,9 +114,10 @@ and artifact evidence described in [RELEASING.md](RELEASING.md).
   packaging does not need the earlier high-memory `-9e` preset.
 - Closed the constrained-host local verification phase with warning-free Drift
   recovery coverage, reproducible Android host gates, bounded Linux packaging,
-  33 packaging tests, 9 fixture tests, 97 app tests, 66 platform/desktop/iOS
-  tests, a passing Linux real-engine journey, and a post-failure serial CDP
-  loopback verification.
+  33 packaging tests, 9 fixture tests, 97 app tests, 65 of 66
+  platform/desktop/iOS tests, and a passing Linux real-engine journey; the real
+  Chromium CDP loopback capture test remains an open 15-second timeout (an
+  earlier green claim was retracted).
 - Added the hosted CI/repository administration audit to the release ledger:
   historical workflow failures were compared with the current worktree, while
   missing branch protection, environments, remote CODEOWNERS, hosted checks,
@@ -125,6 +126,13 @@ and artifact evidence described in [RELEASING.md](RELEASING.md).
 - Hardened Windows installer/MSIX timestamping to require HTTPS, removed the
   workflow HTTP fallback, made the smoke workflow explicit, and added a
   regression test covering both signing scripts and both workflows.
+- Reconciled repository hygiene and documentation: removed the unreferenced
+  19.5 MiB duplicate `apps/stitcher/assets/fonts/NotoSansCJK-Regular.ttc` copy,
+  fixed `packaging/run_opencv_reference.py` to enforce PNG pixel limits before
+  checking optional `cv2` availability, updated `PRIVACY.md` and `RELEASING.md`
+  to match current Phase 8/9 behavior, retracted the stale CDP pass claim in
+  `RELEASE_EVIDENCE.md`, and recorded remaining Phase 8 implementation gaps in
+  `PLAN.md` and `packaging/capability_matrix.json`.
 
 ## 0.1.0 Metadata Baseline
 

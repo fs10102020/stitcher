@@ -154,5 +154,6 @@ core.*
 # Package-level lockfiles are disposable; the app lockfile is authoritative.
 /packages/*/pubspec.lock
 
-# Flutter exposes this font through the repository-level assets path.
+# Flutter exposes these fonts through the repository-level assets path.
 /apps/stitcher/assets/fonts/NotoSans-Regular.ttf
+/apps/stitcher/assets/fonts/NotoSansCJK-Regular.ttc

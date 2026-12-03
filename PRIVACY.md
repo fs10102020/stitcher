@@ -1,31 +1,37 @@
 # Cross-Platform Stitch Privacy
 
-Cross-Platform Stitch is an offline image-processing application. It does not
-require an account and the product has no advertising, analytics, telemetry,
-tracking pixels, cloud image-processing service, or application-operated
-network service.
+Cross-Platform Stitch is a local-first image-processing application. Core
+stitching, editing, annotation, and export require no account and the product
+has no advertising, analytics, telemetry, tracking pixels, mandatory cloud
+image-processing service, or default app-operated network service.
 
 This policy describes the current implementation. It is reviewed with every
-release and whenever storage, permissions, sharing, recording import, or
-distribution metadata changes.
+release and whenever storage, permissions, sharing, recording import, optional
+Tools services, or distribution metadata changes.
 
 ## Data the App Handles
 
 The app handles content you select or make available to it, including:
 
-- screenshots and other PNG/JPEG images;
-- screen recordings selected for frame staging;
+- screenshots and other PNG/JPEG/WebP images (plus bounded AVIF/HEIF content
+  probing or platform-native decoding where available);
+- screen recordings and optional local live captures selected for frame staging;
 - project documents, source metadata, joins, crops, annotations, and exports;
-- watched-folder paths and application-index settings; and
+- watched-folder paths and application-index settings;
 - opaque platform references needed for a platform action such as sharing or
-  offering original-media cleanup.
+  offering original-media cleanup; and
+- user-initiated desktop Tools inputs when an optional backend is available or
+  explicitly configured (HTTP/HTTPS URLs for local Chromium web-page capture,
+  images passed to user-installed `tesseract` for local OCR, and project/plugin
+  transfers if an authenticated HTTPS endpoint is configured).
 
 Full-resolution image processing happens locally in the Rust engine. Flutter
 receives paths to bounded previews and portable metadata, not full-resolution
 pixel buffers. Android content URIs are resolved by the Android adapter before
-Rust processing; Rust never dereferences them. Desktop video import runs a
-user-installed `ffmpeg`/`ffprobe` process when configured. FFmpeg is not bundled
-with the app.
+Rust processing; Rust never dereferences them. Desktop video import, live
+capture, web capture, and OCR invoke user-installed external tools (`ffmpeg`,
+`ffprobe`, Chromium, `tesseract`) only when available and explicitly invoked;
+none of those third-party binaries are bundled with the app.
 
 Android screenshot discovery is foreground-only and uses MediaStore after the
 relevant media permission or user-selected access has been granted. Desktop
@@ -35,13 +41,31 @@ application index; watching is not a background cloud service.
 
 ## Network Use
 
-Normal product features do not upload projects, source images, recordings,
-exports, usage data, or diagnostics and do not require a network connection.
-The production Android package does not request the broad `INTERNET`
-permission. Operating-system package managers, app stores, timestamp services
-used during a Windows release build, and external applications you choose for
-sharing have their own network behavior and privacy policies; those are not app
-data services.
+Core offline product features (import, discovery, stitching, seam editing,
+annotation, local OCR, and export) do not upload projects, source images,
+recordings, exports, usage data, or diagnostics and do not require a network
+connection. The production Android package does not request the broad
+`INTERNET` permission.
+
+Optional desktop Tools capabilities can perform user-initiated network requests
+only when explicitly invoked or configured:
+
+- **Web-page capture (desktop):** launches a user-installed Chromium binary in
+  an isolated temporary profile to render the specific HTTP/HTTPS URL entered by
+  the user.
+- **Project cloud sync (desktop, opt-in):** disabled by default (not wired to
+  any default endpoint). When explicitly configured with a user-supplied HTTPS
+  endpoint and bearer token, streams project files with SHA-256 verification to
+  and from that configured server.
+- **Plugin catalog (desktop, opt-in):** disabled by default (not wired to any
+  default catalog). When explicitly configured, downloads digest-verified
+  artifacts only after explicit user permission review into an isolated plugin
+  directory.
+
+Operating-system package managers, app stores, HTTPS timestamp services used
+during a Windows release build, and external applications you choose for sharing
+have their own network behavior and privacy policies; those are not app data
+services.
 
 ## Local Storage and Retention
 
@@ -50,7 +74,7 @@ data services.
 | Managed project sources, `project.json`, recovery copy, analysis, previews, and project exports | App-managed project storage until you delete the project or remove the files yourself. Managed source copies are not automatically deleted after export. |
 | Referenced desktop sources | The user-selected original path. Deleting a project does not delete the referenced original file. |
 | Recent projects, settings, watched folders, and export presets | The disposable local Drift application index until removed or reset. An index recovery rebuild can quarantine this index; it does not delete portable project directories. |
-| Desktop clipboard and recording frames | An app-owned operating-system temporary directory. Selected temporary inputs are copied into a durable project before cleanup; removed, rejected, cancelled, and failed staging is cleaned up on a best-effort basis. The current desktop adapter has no periodic 24-hour janitor. |
+| Desktop clipboard, recording frames, and Tools capture/OCR staging | An app-owned operating-system temporary directory. Selected temporary inputs are copied into a durable project before cleanup; Tools temporary capture/web-capture/OCR files and isolated Chromium profiles are cleaned up on replace, route disposal, or failure on a best-effort basis. The current desktop adapter has no periodic 24-hour janitor. |
 | Android normalized imports and staged recording frames | Android app cache. Successful handoff or explicit removal requests cleanup; on app attach, the adapter attempts to delete files older than 24 hours while protecting pending shared-image entries. Process death can leave files until that cleanup runs. |
 | Android outbound share files and sliced-export staging | Android app cache. The adapter attempts to remove entries older than 24 hours and removes completed staging when the platform handoff succeeds. Cleanup is best effort and the operating system may clear cache earlier. |
 | Desktop exports | The user-selected destination. The app does not claim ownership of that file and does not periodically delete it. |
@@ -64,8 +88,10 @@ arbitrary user files.
 
 Android project files are excluded from cloud backup and device-to-device
 transfer by the checked-in backup rules. Desktop projects are not synchronized
-by the app. Users who copy a project directory themselves are responsible for
-the destination's storage and backup policy.
+automatically by the app (optional cloud sync is disabled by default unless the
+user explicitly configures a server endpoint and token). Users who copy or sync
+a project directory themselves are responsible for the destination's storage and
+backup policy.
 
 ## Deletion
 
