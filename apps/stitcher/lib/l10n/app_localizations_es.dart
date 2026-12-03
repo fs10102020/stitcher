@@ -1910,4 +1910,123 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get dropImagesToImport => 'Suelta imágenes para importar';
+
+  @override
+  String get advancedToolsImportIntoStitcher => 'Importar en Stitcher';
+
+  @override
+  String get advancedToolsImportRecording => 'Importar grabación en Stitcher';
+
+  @override
+  String get importVideoStagingUnavailable =>
+      'La preparación de grabaciones no está disponible en esta plataforma. Instala las herramientas multimedia o selecciona capturas manualmente.';
+
+  @override
+  String get importVideoDirectStagingUnsupported =>
+      'La importación directa de grabaciones capturadas no está disponible en esta plataforma. Usa \"Importar grabación de pantalla\" o elige imágenes manualmente.';
+
+  @override
+  String get importVideoBackendUnavailable =>
+      'La importación de vídeo en escritorio requiere FFmpeg y FFprobe. Instala ambas herramientas o configura STITCHER_FFMPEG y STITCHER_FFPROBE.';
+
+  @override
+  String get importVideoSourceMissing =>
+      'El archivo de grabación de pantalla ya no está disponible.';
+
+  @override
+  String get advancedToolsMockupFitCoverTop => 'Cubrir arriba';
+
+  @override
+  String get advancedToolsMockupFitCover => 'Cubrir';
+
+  @override
+  String get advancedToolsMockupFitContain => 'Contener';
+
+  @override
+  String get advancedToolsMockupExport => 'Exportar marco';
+
+  @override
+  String get advancedToolsMockupOpenProjectHint =>
+      'Abre o crea un proyecto para exportar un marco de dispositivo.';
+
+  @override
+  String get advancedToolsMockupRequiresEngine =>
+      'Conecta el motor de imágenes Rust para exportar un marco de dispositivo.';
+
+  @override
+  String get advancedToolsMockupDestinationUnavailable =>
+      'La selección de destino para exportar archivos no está disponible en esta plataforma.';
+
+  @override
+  String advancedToolsMockupExported(int width, int height, String path) {
+    return 'Marco exportado ($width × $height) en $path';
+  }
+
+  @override
+  String get advancedToolsOpenFolder => 'Abrir carpeta';
+
+  @override
+  String get advancedToolsConfigure => 'Configurar…';
+
+  @override
+  String get advancedToolsClearConfiguration => 'Borrar';
+
+  @override
+  String get advancedToolsSave => 'Guardar';
+
+  @override
+  String get advancedToolsCloudConfigureHint =>
+      'Configura un punto de enlace HTTPS de sincronización y un token de sesión.';
+
+  @override
+  String get advancedToolsCloudNeedsProjectHint =>
+      'Abre o crea un proyecto para subir o descargar datos sincronizados.';
+
+  @override
+  String get advancedToolsCloudEndpointLabel =>
+      'URL HTTPS del punto de enlace de sincronización';
+
+  @override
+  String get advancedToolsCloudConfigTitle =>
+      'Configurar sincronización en la nube';
+
+  @override
+  String get advancedToolsCloudConfigDescription =>
+      'Introduce la URL del servidor de sincronización y un token de portador de sesión.';
+
+  @override
+  String get advancedToolsPluginsConfigureHint =>
+      'Configura una URL HTTPS de catálogo de complementos y un token de sesión.';
+
+  @override
+  String get advancedToolsPluginsEndpointLabel =>
+      'URL HTTPS del catálogo de complementos';
+
+  @override
+  String get advancedToolsPluginsConfigTitle =>
+      'Configurar catálogo de complementos';
+
+  @override
+  String get advancedToolsPluginsConfigDescription =>
+      'Introduce la URL JSON del catálogo de complementos y un token de portador de sesión.';
+
+  @override
+  String advancedToolsConfiguredEndpoint(String endpoint) {
+    return 'Punto de enlace: $endpoint';
+  }
+
+  @override
+  String get advancedToolsBearerTokenLabel => 'Token de portador';
+
+  @override
+  String get advancedToolsBearerTokenHelper =>
+      'Se conserva solo en memoria para esta sesión y nunca se escribe en el disco.';
+
+  @override
+  String get advancedToolsConfigInvalidUrl =>
+      'Introduce una URL HTTPS válida sin credenciales incrustadas.';
+
+  @override
+  String get advancedToolsConfigEmptyToken =>
+      'Introduce un token de portador no vacío.';
 }

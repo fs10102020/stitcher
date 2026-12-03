@@ -3103,6 +3103,198 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Drop images to import'**
   String get dropImagesToImport;
+
+  /// No description provided for @advancedToolsImportIntoStitcher.
+  ///
+  /// In en, this message translates to:
+  /// **'Import into Stitcher'**
+  String get advancedToolsImportIntoStitcher;
+
+  /// No description provided for @advancedToolsImportRecording.
+  ///
+  /// In en, this message translates to:
+  /// **'Import recording into Stitcher'**
+  String get advancedToolsImportRecording;
+
+  /// No description provided for @importVideoStagingUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Recording staging is unavailable on this platform. Install the media tools or select screenshots manually.'**
+  String get importVideoStagingUnavailable;
+
+  /// No description provided for @importVideoDirectStagingUnsupported.
+  ///
+  /// In en, this message translates to:
+  /// **'Direct import of captured recordings is unavailable on this platform. Use \"Import screen recording\" or choose images manually.'**
+  String get importVideoDirectStagingUnsupported;
+
+  /// No description provided for @importVideoBackendUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Desktop video import requires FFmpeg and FFprobe. Install both tools or configure STITCHER_FFMPEG and STITCHER_FFPROBE.'**
+  String get importVideoBackendUnavailable;
+
+  /// No description provided for @importVideoSourceMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'The screen recording file is no longer available.'**
+  String get importVideoSourceMissing;
+
+  /// No description provided for @advancedToolsMockupFitCoverTop.
+  ///
+  /// In en, this message translates to:
+  /// **'Cover top'**
+  String get advancedToolsMockupFitCoverTop;
+
+  /// No description provided for @advancedToolsMockupFitCover.
+  ///
+  /// In en, this message translates to:
+  /// **'Cover'**
+  String get advancedToolsMockupFitCover;
+
+  /// No description provided for @advancedToolsMockupFitContain.
+  ///
+  /// In en, this message translates to:
+  /// **'Contain'**
+  String get advancedToolsMockupFitContain;
+
+  /// No description provided for @advancedToolsMockupExport.
+  ///
+  /// In en, this message translates to:
+  /// **'Export mockup'**
+  String get advancedToolsMockupExport;
+
+  /// No description provided for @advancedToolsMockupOpenProjectHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Open or create a project to export a device mockup.'**
+  String get advancedToolsMockupOpenProjectHint;
+
+  /// No description provided for @advancedToolsMockupRequiresEngine.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect the Rust image engine to export a device mockup.'**
+  String get advancedToolsMockupRequiresEngine;
+
+  /// No description provided for @advancedToolsMockupDestinationUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'File export destination selection is unavailable on this platform.'**
+  String get advancedToolsMockupDestinationUnavailable;
+
+  /// No description provided for @advancedToolsMockupExported.
+  ///
+  /// In en, this message translates to:
+  /// **'Exported mockup ({width} × {height}) to {path}'**
+  String advancedToolsMockupExported(int width, int height, String path);
+
+  /// No description provided for @advancedToolsOpenFolder.
+  ///
+  /// In en, this message translates to:
+  /// **'Open folder'**
+  String get advancedToolsOpenFolder;
+
+  /// No description provided for @advancedToolsConfigure.
+  ///
+  /// In en, this message translates to:
+  /// **'Configure…'**
+  String get advancedToolsConfigure;
+
+  /// No description provided for @advancedToolsClearConfiguration.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear'**
+  String get advancedToolsClearConfiguration;
+
+  /// No description provided for @advancedToolsSave.
+  ///
+  /// In en, this message translates to:
+  /// **'Save'**
+  String get advancedToolsSave;
+
+  /// No description provided for @advancedToolsCloudConfigureHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Configure an HTTPS sync endpoint and session token.'**
+  String get advancedToolsCloudConfigureHint;
+
+  /// No description provided for @advancedToolsCloudNeedsProjectHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Open or create a project to push or pull sync data.'**
+  String get advancedToolsCloudNeedsProjectHint;
+
+  /// No description provided for @advancedToolsCloudEndpointLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'HTTPS sync endpoint URL'**
+  String get advancedToolsCloudEndpointLabel;
+
+  /// No description provided for @advancedToolsCloudConfigTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Configure cloud synchronization'**
+  String get advancedToolsCloudConfigTitle;
+
+  /// No description provided for @advancedToolsCloudConfigDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter your sync server URL and a session bearer token.'**
+  String get advancedToolsCloudConfigDescription;
+
+  /// No description provided for @advancedToolsPluginsConfigureHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Configure an HTTPS plugin catalog URL and session token.'**
+  String get advancedToolsPluginsConfigureHint;
+
+  /// No description provided for @advancedToolsPluginsEndpointLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'HTTPS plugin catalog URL'**
+  String get advancedToolsPluginsEndpointLabel;
+
+  /// No description provided for @advancedToolsPluginsConfigTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Configure plugin catalog'**
+  String get advancedToolsPluginsConfigTitle;
+
+  /// No description provided for @advancedToolsPluginsConfigDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter your plugin catalog JSON URL and a session bearer token.'**
+  String get advancedToolsPluginsConfigDescription;
+
+  /// No description provided for @advancedToolsConfiguredEndpoint.
+  ///
+  /// In en, this message translates to:
+  /// **'Endpoint: {endpoint}'**
+  String advancedToolsConfiguredEndpoint(String endpoint);
+
+  /// No description provided for @advancedToolsBearerTokenLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Bearer token'**
+  String get advancedToolsBearerTokenLabel;
+
+  /// No description provided for @advancedToolsBearerTokenHelper.
+  ///
+  /// In en, this message translates to:
+  /// **'Kept in memory for this session only and never written to disk.'**
+  String get advancedToolsBearerTokenHelper;
+
+  /// No description provided for @advancedToolsConfigInvalidUrl.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a valid HTTPS URL without embedded credentials.'**
+  String get advancedToolsConfigInvalidUrl;
+
+  /// No description provided for @advancedToolsConfigEmptyToken.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a non-empty bearer token.'**
+  String get advancedToolsConfigEmptyToken;
 }
 
 class _AppLocalizationsDelegate

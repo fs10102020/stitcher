@@ -104,6 +104,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeMaskType dco_decode_bridge_mask_type(dynamic raw);
 
   @protected
+  BridgeMockupExportResult dco_decode_bridge_mockup_export_result(dynamic raw);
+
+  @protected
+  BridgeMockupFitMode dco_decode_bridge_mockup_fit_mode(dynamic raw);
+
+  @protected
   BridgeOperationState dco_decode_bridge_operation_state(dynamic raw);
 
   @protected
@@ -342,6 +348,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeMaskType sse_decode_bridge_mask_type(SseDeserializer deserializer);
+
+  @protected
+  BridgeMockupExportResult sse_decode_bridge_mockup_export_result(SseDeserializer deserializer);
+
+  @protected
+  BridgeMockupFitMode sse_decode_bridge_mockup_fit_mode(SseDeserializer deserializer);
 
   @protected
   BridgeOperationState sse_decode_bridge_operation_state(SseDeserializer deserializer);
@@ -601,6 +613,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_bridge_mask_type(BridgeMaskType self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_bridge_mockup_export_result(
+    BridgeMockupExportResult self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_mockup_fit_mode(BridgeMockupFitMode self, SseSerializer serializer);
 
   @protected
   void sse_encode_bridge_operation_state(BridgeOperationState self, SseSerializer serializer);

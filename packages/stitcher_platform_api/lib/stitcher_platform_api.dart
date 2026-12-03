@@ -251,6 +251,19 @@ abstract interface class VideoImportService {
   });
 }
 
+/// Stages an already-recorded local video file into bounded, ordered SDR
+/// temporary frames ready for Rust keyframe selection.
+abstract interface class LocalVideoStagingService
+    implements VideoImportService {
+  Future<VideoImportBatch> stageVideoFile(
+    String localPath, {
+    int maximumFrames = 120,
+    int byteQuota = defaultVideoImportByteQuota,
+    VideoImportCancellationToken? cancellationToken,
+    void Function(VideoImportProgress progress)? onProgress,
+  });
+}
+
 abstract interface class ExportDestinationService {
   Future<String?> selectExportPath({
     required String suggestedName,
@@ -560,6 +573,21 @@ class PlatformServiceBundle {
     );
   }
 
-  bool supports(PlatformCapability capability) =>
-      capabilities.contains(capability);
+  bool supports(PlatformCapability capability) => switch (capability) {
+    PlatformCapability.canCloudSync => switch (cloudSyncService) {
+      final ConfigurableProjectCloudSyncService configurable =>
+        configurable.isConfigured,
+      final ProjectCloudSyncService service =>
+        capabilities.contains(capability) || service.isConfigured,
+      null => capabilities.contains(capability),
+    },
+    PlatformCapability.canInstallPlugins => switch (pluginCatalogService) {
+      final ConfigurablePluginCatalogService configurable =>
+        configurable.isConfigured,
+      final PluginCatalogService service =>
+        capabilities.contains(capability) || service.isConfigured,
+      null => capabilities.contains(capability),
+    },
+    _ => capabilities.contains(capability),
+  };
 }

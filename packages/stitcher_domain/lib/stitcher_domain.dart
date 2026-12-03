@@ -39,6 +39,22 @@ class MaskRegion {
 
 enum ExportFormat { png, jpeg, pdf, slicedPng }
 
+enum MockupFitMode { contain, cover, coverTop }
+
+class MockupExportReceipt {
+  final String outputPath;
+  final int width;
+  final int height;
+  final String mockupId;
+
+  const MockupExportReceipt({
+    required this.outputPath,
+    required this.width,
+    required this.height,
+    required this.mockupId,
+  });
+}
+
 /// A named, persisted set of export options applied from the export screen.
 class ExportPreset {
   final String id;
@@ -106,6 +122,10 @@ enum ImportErrorCode {
   videoSelectionResultMissing,
   videoSelectionInsufficient,
   videoImportFailed,
+  videoStagingUnavailable,
+  videoDirectStagingUnsupported,
+  videoBackendUnavailable,
+  videoSourceMissing,
   videoRunsDetected,
   videoKeyframesAdded,
   unknown,
@@ -1066,6 +1086,17 @@ abstract interface class StitchEngineGateway {
     required ExportFormat format,
     ExportOptions? options,
   });
+
+  Future<MockupExportReceipt> exportProjectMockup(
+    String projectId, {
+    required String mockupId,
+    required String outputPath,
+    MockupFitMode fitMode = MockupFitMode.coverTop,
+    bool includeAnnotations = true,
+    int? memoryBudgetMiB,
+  }) => Future<MockupExportReceipt>.error(
+    const EngineUnavailableException('Device mockup export is unavailable.'),
+  );
 
   Future<FolderWatchHandle> startFolderWatch(List<String> paths) =>
       Future<FolderWatchHandle>.error(

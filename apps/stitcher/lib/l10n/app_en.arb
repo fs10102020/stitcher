@@ -775,5 +775,49 @@
   "projectBrowserIndexStatusRebuildingMessage": "The auxiliary index is being recreated from portable project folders. Project data remains unchanged.",
   "projectBrowserIndexStatusLoadingTitle": "Loading recent projects",
   "projectBrowserIndexStatusLoadingMessage": "Checking the application index before projects are restored.",
-  "dropImagesToImport": "Drop images to import"
+  "dropImagesToImport": "Drop images to import",
+  "advancedToolsImportIntoStitcher": "Import into Stitcher",
+  "advancedToolsImportRecording": "Import recording into Stitcher",
+  "importVideoStagingUnavailable": "Recording staging is unavailable on this platform. Install the media tools or select screenshots manually.",
+  "importVideoDirectStagingUnsupported": "Direct import of captured recordings is unavailable on this platform. Use \"Import screen recording\" or choose images manually.",
+  "importVideoBackendUnavailable": "Desktop video import requires FFmpeg and FFprobe. Install both tools or configure STITCHER_FFMPEG and STITCHER_FFPROBE.",
+  "importVideoSourceMissing": "The screen recording file is no longer available.",
+  "advancedToolsMockupFitCoverTop": "Cover top",
+  "advancedToolsMockupFitCover": "Cover",
+  "advancedToolsMockupFitContain": "Contain",
+  "advancedToolsMockupExport": "Export mockup",
+  "advancedToolsMockupOpenProjectHint": "Open or create a project to export a device mockup.",
+  "advancedToolsMockupRequiresEngine": "Connect the Rust image engine to export a device mockup.",
+  "advancedToolsMockupDestinationUnavailable": "File export destination selection is unavailable on this platform.",
+  "advancedToolsMockupExported": "Exported mockup ({width} × {height}) to {path}",
+  "@advancedToolsMockupExported": {
+    "placeholders": {
+      "width": {"type": "int"},
+      "height": {"type": "int"},
+      "path": {"type": "String"}
+    }
+  },
+  "advancedToolsOpenFolder": "Open folder",
+  "advancedToolsConfigure": "Configure…",
+  "advancedToolsClearConfiguration": "Clear",
+  "advancedToolsSave": "Save",
+  "advancedToolsCloudConfigureHint": "Configure an HTTPS sync endpoint and session token.",
+  "advancedToolsCloudNeedsProjectHint": "Open or create a project to push or pull sync data.",
+  "advancedToolsCloudEndpointLabel": "HTTPS sync endpoint URL",
+  "advancedToolsCloudConfigTitle": "Configure cloud synchronization",
+  "advancedToolsCloudConfigDescription": "Enter your sync server URL and a session bearer token.",
+  "advancedToolsPluginsConfigureHint": "Configure an HTTPS plugin catalog URL and session token.",
+  "advancedToolsPluginsEndpointLabel": "HTTPS plugin catalog URL",
+  "advancedToolsPluginsConfigTitle": "Configure plugin catalog",
+  "advancedToolsPluginsConfigDescription": "Enter your plugin catalog JSON URL and a session bearer token.",
+  "advancedToolsConfiguredEndpoint": "Endpoint: {endpoint}",
+  "@advancedToolsConfiguredEndpoint": {
+    "placeholders": {
+      "endpoint": {"type": "String"}
+    }
+  },
+  "advancedToolsBearerTokenLabel": "Bearer token",
+  "advancedToolsBearerTokenHelper": "Kept in memory for this session only and never written to disk.",
+  "advancedToolsConfigInvalidUrl": "Enter a valid HTTPS URL without embedded credentials.",
+  "advancedToolsConfigEmptyToken": "Enter a non-empty bearer token."
 }

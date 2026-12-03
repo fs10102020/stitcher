@@ -72,9 +72,9 @@
         "apps/stitcher/test/advanced_tools_test.dart"
       ],
       "platforms": {
-        "linux": {"status": "backend-optional", "receipt": "x11-ffmpeg-only-wayland-portal-pending"},
-        "windows": {"status": "external-receipt-required", "receipt": "wgc-backend-graceful-stop-and-windows-runner-pending"},
-        "android": {"status": "external-receipt-required", "receipt": "foreground-service-manifest-and-device-capture-pending"},
+        "linux": {"status": "backend-optional", "receipt": "wayland-screencast-portal-pipewire-gstreamer-and-x11-ffmpeg"},
+        "windows": {"status": "external-receipt-required", "receipt": "ffmpeg-gdigrab-ddagrab-graceful-stop-implemented-windows-runner-pending"},
+        "android": {"status": "external-receipt-required", "receipt": "mediaprojection-foreground-service-host-tests-pass-device-capture-pending"},
         "ios": {"status": "not-applicable", "receipt": "not-in-current-ios-target"}
       }
     },
@@ -107,44 +107,47 @@
       }
     },
     "device-mockups": {
-      "owner": "checked-in desktop mockup catalog",
+      "owner": "stitch_render mockup compositor and checked-in desktop mockup catalog",
       "evidence": [
+        "crates/stitch_render/src/mockup.rs",
+        "crates/stitch_bridge/src/api.rs",
         "packages/stitcher_desktop/lib/advanced_services.dart",
-        "packages/stitcher_desktop/test/advanced_services_test.dart",
         "apps/stitcher/test/advanced_tools_test.dart"
       ],
       "platforms": {
-        "linux": {"status": "external-receipt-required", "receipt": "catalog-preview-only-renderer-compositing-pending"},
-        "windows": {"status": "external-receipt-required", "receipt": "catalog-preview-only-renderer-compositing-pending"},
+        "linux": {"status": "implemented", "receipt": "rust-mockup-compositor-frb-cli-and-tools-export-tests"},
+        "windows": {"status": "implemented", "receipt": "shared-rust-mockup-compositor-and-tools-export"},
         "android": {"status": "not-applicable", "receipt": "desktop-tools-target"},
         "ios": {"status": "not-applicable", "receipt": "desktop-tools-target"}
       }
     },
     "cloud-sync": {
-      "owner": "authenticated streamed project client",
+      "owner": "runtime-configurable authenticated streamed project client",
       "evidence": [
         "packages/stitcher_desktop/lib/advanced_services.dart",
         "packages/stitcher_desktop/test/advanced_services_test.dart",
+        "apps/stitcher/lib/features/tools/tools_runtime_config_dialog.dart",
         "apps/stitcher/test/advanced_tools_test.dart"
       ],
       "platforms": {
-        "linux": {"status": "external-receipt-required", "receipt": "runtime-config-and-hosted-endpoint-missing"},
-        "windows": {"status": "external-receipt-required", "receipt": "runtime-config-and-hosted-endpoint-missing"},
+        "linux": {"status": "backend-optional", "receipt": "runtime-https-bearer-config-and-loopback-sync-tests"},
+        "windows": {"status": "external-receipt-required", "receipt": "runtime-https-bearer-config-implemented-windows-runner-pending"},
         "android": {"status": "not-applicable", "receipt": "desktop-client-target"},
         "ios": {"status": "not-applicable", "receipt": "desktop-client-target"}
       }
     },
     "plugin-catalog": {
-      "owner": "permission-reviewed isolated artifact installer",
+      "owner": "runtime-configurable permission-reviewed isolated artifact installer",
       "evidence": [
         "packages/stitcher_desktop/lib/advanced_services.dart",
         "packages/stitcher_desktop/test/advanced_services_test.dart",
+        "apps/stitcher/lib/features/tools/tools_runtime_config_dialog.dart",
         "apps/stitcher/lib/features/tools/advanced_tools_screen.dart",
         "apps/stitcher/test/advanced_tools_test.dart"
       ],
       "platforms": {
-        "linux": {"status": "external-receipt-required", "receipt": "runtime-config-and-authenticated-catalog-missing"},
-        "windows": {"status": "external-receipt-required", "receipt": "runtime-config-and-authenticated-catalog-missing"},
+        "linux": {"status": "backend-optional", "receipt": "runtime-https-bearer-config-and-loopback-install-tests"},
+        "windows": {"status": "external-receipt-required", "receipt": "runtime-https-bearer-config-implemented-windows-runner-pending"},
         "android": {"status": "not-applicable", "receipt": "desktop-client-target"},
         "ios": {"status": "not-applicable", "receipt": "desktop-client-target"}
       }
@@ -164,16 +167,19 @@
       }
     },
     "ios-photos-intake": {
-      "owner": "stitcher_ios Photos adapter",
+      "owner": "stitcher_ios Photos adapter and apps/stitcher/ios Runner target",
       "evidence": [
+        "apps/stitcher/ios/Runner/Info.plist",
+        "packages/stitcher_ios/ios/stitcher_ios.podspec",
         "packages/stitcher_ios/lib/stitcher_ios.dart",
-        "packages/stitcher_ios/test/stitcher_ios_test.dart"
+        "packages/stitcher_ios/test/stitcher_ios_test.dart",
+        "packaging/tests/test_ios_target.py"
       ],
       "platforms": {
         "linux": {"status": "external-receipt-required", "receipt": "ios-host-not-available"},
         "windows": {"status": "external-receipt-required", "receipt": "ios-host-not-available"},
         "android": {"status": "not-applicable", "receipt": "ios-adapter-target"},
-        "ios": {"status": "external-receipt-required", "receipt": "ios-app-target-and-signed-host-run-missing"}
+        "ios": {"status": "external-receipt-required", "receipt": "ios-runner-target-wired-macos-xcode-run-pending"}
       }
     },
     "opencv-reference": {

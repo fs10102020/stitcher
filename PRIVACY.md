@@ -30,11 +30,18 @@ receives paths to bounded previews and portable metadata, not full-resolution
 pixel buffers. Android content URIs are resolved by the Android adapter before
 Rust processing; Rust never dereferences them. Desktop video import, live
 capture, web capture, and OCR invoke user-installed external tools (`ffmpeg`,
-`ffprobe`, Chromium, `tesseract`) only when available and explicitly invoked;
+`ffprobe`, `gst-launch-1.0` with `pipewiresrc` via `xdg-desktop-portal` on
+Wayland, Chromium, `tesseract`) only when available and explicitly invoked;
 none of those third-party binaries are bundled with the app.
 
 Android screenshot discovery is foreground-only and uses MediaStore after the
-relevant media permission or user-selected access has been granted. Desktop
+relevant media permission or user-selected access has been granted. Android
+live screen capture declares `FOREGROUND_SERVICE` and
+`FOREGROUND_SERVICE_MEDIA_PROJECTION` strictly for an active, user-consented
+`MediaProjection` recording session with an ongoing low-importance
+notification; it records video locally to app cache without audio
+(`RECORD_AUDIO` is not requested) and runs no background capture or network
+service. Desktop
 discovery and watched folders use locations exposed by the operating system or
 folders you explicitly choose. A watched-folder path is stored in the local
 application index; watching is not a background cloud service.
@@ -54,13 +61,17 @@ only when explicitly invoked or configured:
   an isolated temporary profile to render the specific HTTP/HTTPS URL entered by
   the user.
 - **Project cloud sync (desktop, opt-in):** disabled by default (not wired to
-  any default endpoint). When explicitly configured with a user-supplied HTTPS
-  endpoint and bearer token, streams project files with SHA-256 verification to
-  and from that configured server.
+  any default endpoint). When explicitly configured at runtime in Tools with a
+  user-supplied HTTPS endpoint and bearer token, streams project files with
+  SHA-256 verification to and from that configured server. Only the non-secret
+  HTTPS endpoint URL may be remembered in local settings; bearer tokens stay
+  strictly in memory for the active session and are never persisted to disk,
+  `project.json`, or logs.
 - **Plugin catalog (desktop, opt-in):** disabled by default (not wired to any
-  default catalog). When explicitly configured, downloads digest-verified
-  artifacts only after explicit user permission review into an isolated plugin
-  directory.
+  default catalog). When explicitly configured at runtime in Tools with an
+  HTTPS catalog index URL and session-only bearer token, downloads
+  digest-verified artifacts only after explicit user permission review into an
+  isolated plugin directory.
 
 Operating-system package managers, app stores, HTTPS timestamp services used
 during a Windows release build, and external applications you choose for sharing

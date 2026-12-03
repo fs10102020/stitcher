@@ -477,7 +477,7 @@ CapturedMedia _mediaFromCaptureResult(Map<String, Object?> raw) {
   );
 }
 
-class AndroidVideoImportService implements VideoImportService {
+class AndroidVideoImportService implements LocalVideoStagingService {
   final AndroidMediaChannel _media;
   final AndroidVideoFilePicker _pickVideoFile;
 
@@ -486,13 +486,10 @@ class AndroidVideoImportService implements VideoImportService {
     AndroidVideoFilePicker? pickVideoFile,
   }) : _pickVideoFile = pickVideoFile ?? _defaultPickVideoFile;
 
-  @override
-  Future<VideoImportBatch?> pickVideo({
-    int maximumFrames = 120,
-    int byteQuota = defaultVideoImportByteQuota,
-    VideoImportCancellationToken? cancellationToken,
-    void Function(VideoImportProgress progress)? onProgress,
-  }) async {
+  void _validateStagingRequest({
+    required int maximumFrames,
+    required int byteQuota,
+  }) {
     if (maximumFrames < 2) {
       throw PlatformServiceException(
         code: AndroidMediaErrorCode.invalidArguments.wireName,
@@ -505,7 +502,16 @@ class AndroidVideoImportService implements VideoImportService {
         message: 'byteQuota must be positive.',
       );
     }
-    final effectiveMaximum = maximumFrames > 120 ? 120 : maximumFrames;
+  }
+
+  @override
+  Future<VideoImportBatch?> pickVideo({
+    int maximumFrames = 120,
+    int byteQuota = defaultVideoImportByteQuota,
+    VideoImportCancellationToken? cancellationToken,
+    void Function(VideoImportProgress progress)? onProgress,
+  }) async {
+    _validateStagingRequest(maximumFrames: maximumFrames, byteQuota: byteQuota);
     final PlatformFile? selected;
     try {
       selected = await _pickVideoFile();
@@ -528,6 +534,51 @@ class AndroidVideoImportService implements VideoImportService {
         message: 'The selected recording has no readable Android reference.',
       );
     }
+    return _stageReference(
+      reference: reference,
+      displayName: selected.name,
+      maximumFrames: maximumFrames,
+      byteQuota: byteQuota,
+      cancellationToken: cancellationToken,
+      onProgress: onProgress,
+    );
+  }
+
+  @override
+  Future<VideoImportBatch> stageVideoFile(
+    String localPath, {
+    int maximumFrames = 120,
+    int byteQuota = defaultVideoImportByteQuota,
+    VideoImportCancellationToken? cancellationToken,
+    void Function(VideoImportProgress progress)? onProgress,
+  }) async {
+    _validateStagingRequest(maximumFrames: maximumFrames, byteQuota: byteQuota);
+    final trimmed = localPath.trim();
+    if (trimmed.isEmpty || !p.isAbsolute(trimmed)) {
+      throw PlatformServiceException(
+        code: AndroidMediaErrorCode.invalidMediaReference.wireName,
+        message: 'The screen recording path is not a local file path.',
+      );
+    }
+    return _stageReference(
+      reference: trimmed,
+      displayName: p.basename(trimmed),
+      maximumFrames: maximumFrames,
+      byteQuota: byteQuota,
+      cancellationToken: cancellationToken,
+      onProgress: onProgress,
+    );
+  }
+
+  Future<VideoImportBatch> _stageReference({
+    required String reference,
+    required String displayName,
+    required int maximumFrames,
+    required int byteQuota,
+    VideoImportCancellationToken? cancellationToken,
+    void Function(VideoImportProgress progress)? onProgress,
+  }) async {
+    final effectiveMaximum = maximumFrames > 120 ? 120 : maximumFrames;
     if (cancellationToken?.isCancelled ?? false) {
       throw PlatformServiceException(
         code: AndroidMediaErrorCode.videoImportCancelled.wireName,
@@ -570,7 +621,7 @@ class AndroidVideoImportService implements VideoImportService {
       final extraction = _media.invoke<Object?>('extractVideoFrames', {
         'operationId': operationId,
         'reference': reference,
-        'displayName': selected.name,
+        'displayName': displayName,
         'maximumFrames': effectiveMaximum,
         'byteQuota': byteQuota,
       });

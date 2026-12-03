@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -9,6 +10,10 @@ import 'package:stitcher_platform_api/stitcher_platform_api.dart';
 
 import '../../application/providers.dart';
 import '../manual_import/manual_import_screen.dart';
+import 'tools_runtime_config_dialog.dart';
+
+const _cloudSyncEndpointSettingKey = 'cloudSyncEndpoint';
+const _pluginCatalogEndpointSettingKey = 'pluginCatalogEndpoint';
 
 /// Capability-aware home for the expanded platform services.
 ///
@@ -28,12 +33,16 @@ class AdvancedToolsScreen extends ConsumerStatefulWidget {
 
 class _AdvancedToolsScreenState extends ConsumerState<AdvancedToolsScreen> {
   final _webUrlController = TextEditingController(text: 'https://example.com');
+  final Set<String> _handedOffPaths = {};
   LiveCaptureHandle? _captureHandle;
   CapturedMedia? _lastCapture;
   CapturedMedia? _lastWebCapture;
   TemporaryAssetService? _temporaryAssetService;
   OcrResult? _lastOcr;
+  MockupFitMode _mockupFitMode = MockupFitMode.coverTop;
+  MockupExportReceipt? _lastMockupExport;
   List<PluginManifest> _plugins = const [];
+  int _handoffCounter = 0;
   bool _busy = false;
 
   @override
@@ -129,6 +138,15 @@ class _AdvancedToolsScreenState extends ConsumerState<AdvancedToolsScreen> {
               strings.advancedToolsCaptureSaved(media.displayName),
             ),
             SelectableText(media.localPath),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              key: const Key('tools-import-capture-button'),
+              onPressed: _busy
+                  ? null
+                  : () => _importCapturedVideo(services, media),
+              icon: const Icon(Icons.playlist_add_outlined),
+              label: Text(strings.advancedToolsImportRecording),
+            ),
           ],
         ],
       ),
@@ -183,7 +201,22 @@ class _AdvancedToolsScreenState extends ConsumerState<AdvancedToolsScreen> {
               alignment: Alignment.centerLeft,
               child: Padding(
                 padding: const EdgeInsets.only(top: 8),
-                child: SelectableText(media.localPath),
+                child: Wrap(
+                  spacing: 12,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    SelectableText(media.localPath),
+                    OutlinedButton.icon(
+                      key: const Key('tools-import-web-capture-button'),
+                      onPressed: _busy
+                          ? null
+                          : () => _importWebCapture(services, media),
+                      icon: const Icon(Icons.add_photo_alternate_outlined),
+                      label: Text(strings.advancedToolsImportIntoStitcher),
+                    ),
+                  ],
+                ),
               ),
             ),
         ],
@@ -251,6 +284,21 @@ class _AdvancedToolsScreenState extends ConsumerState<AdvancedToolsScreen> {
   ) {
     final catalog = services.deviceMockupCatalogService;
     final available = services.supports(PlatformCapability.canUseDeviceMockups);
+    final project = ref.watch(currentProjectProvider);
+    final engine = ref.watch(stitchEngineProvider);
+    final destinationAvailable = services.exportDestinationService != null;
+    final canExport =
+        project != null &&
+        engine.availability == EngineAvailability.ready &&
+        destinationAvailable &&
+        !_busy;
+    final hint = project == null
+        ? strings.advancedToolsMockupOpenProjectHint
+        : engine.availability != EngineAvailability.ready
+        ? strings.advancedToolsMockupRequiresEngine
+        : !destinationAvailable
+        ? strings.advancedToolsMockupDestinationUnavailable
+        : null;
     return _ToolCard(
       title: strings.advancedToolsMockupsTitle,
       message: strings.advancedToolsMockupsMessage,
@@ -261,39 +309,137 @@ class _AdvancedToolsScreenState extends ConsumerState<AdvancedToolsScreen> {
                 strings.advancedToolsMockupsTitle,
               ),
             )
-          : Wrap(
-              spacing: 12,
-              runSpacing: 12,
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                for (final definition in catalog.definitions)
-                  SizedBox(
-                    width: 180,
-                    child: Card(
-                      clipBehavior: Clip.antiAlias,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          SizedBox(
-                            height: 120,
-                            width: double.infinity,
-                            child: Image.asset(
-                              definition.assetPath,
-                              package: 'stitcher_desktop',
-                              fit: BoxFit.contain,
-                              errorBuilder: (_, __, ___) =>
-                                  const Icon(Icons.devices),
-                            ),
+                SegmentedButton<MockupFitMode>(
+                  key: const Key('mockup-fit-mode-selector'),
+                  showSelectedIcon: false,
+                  segments: [
+                    ButtonSegment<MockupFitMode>(
+                      value: MockupFitMode.coverTop,
+                      label: Text(strings.advancedToolsMockupFitCoverTop),
+                    ),
+                    ButtonSegment<MockupFitMode>(
+                      value: MockupFitMode.cover,
+                      label: Text(strings.advancedToolsMockupFitCover),
+                    ),
+                    ButtonSegment<MockupFitMode>(
+                      value: MockupFitMode.contain,
+                      label: Text(strings.advancedToolsMockupFitContain),
+                    ),
+                  ],
+                  selected: {_mockupFitMode},
+                  onSelectionChanged: _busy
+                      ? null
+                      : (selection) {
+                          setState(() => _mockupFitMode = selection.first);
+                        },
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 12,
+                  children: [
+                    for (final definition in catalog.definitions)
+                      SizedBox(
+                        width: 180,
+                        child: Card(
+                          clipBehavior: Clip.antiAlias,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              SizedBox(
+                                height: 120,
+                                width: double.infinity,
+                                child: Image.asset(
+                                  definition.assetPath,
+                                  package: 'stitcher_desktop',
+                                  fit: BoxFit.contain,
+                                  errorBuilder: (_, __, ___) =>
+                                      const Icon(Icons.devices),
+                                ),
+                              ),
+                              Padding(
+                                padding: const EdgeInsets.all(8),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      '${definition.label}\n${strings.advancedToolsMockupBounds(definition.screenWidth.round(), definition.screenHeight.round())}',
+                                    ),
+                                    const SizedBox(height: 8),
+                                    SizedBox(
+                                      width: double.infinity,
+                                      child: OutlinedButton.icon(
+                                        key: Key(
+                                          'mockup-export-${definition.id}',
+                                        ),
+                                        onPressed: canExport
+                                            ? () => _exportMockup(
+                                                services,
+                                                project,
+                                                definition,
+                                              )
+                                            : null,
+                                        icon: const Icon(
+                                          Icons.download_outlined,
+                                        ),
+                                        label: Text(
+                                          strings.advancedToolsMockupExport,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
                           ),
-                          Padding(
-                            padding: const EdgeInsets.all(8),
-                            child: Text(
-                              '${definition.label}\n${strings.advancedToolsMockupBounds(definition.screenWidth.round(), definition.screenHeight.round())}',
-                            ),
-                          ),
-                        ],
+                        ),
                       ),
+                  ],
+                ),
+                if (hint != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    hint,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
                     ),
                   ),
+                ],
+                if (_lastMockupExport case final receipt?) ...[
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 12,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      SelectableText(
+                        strings.advancedToolsMockupExported(
+                          receipt.width,
+                          receipt.height,
+                          receipt.outputPath,
+                        ),
+                      ),
+                      if (services.supports(
+                            PlatformCapability.canOpenContainingFolder,
+                          ) &&
+                          services.openLocationService != null)
+                        OutlinedButton.icon(
+                          key: const Key('mockup-open-folder-button'),
+                          onPressed: _busy
+                              ? null
+                              : () => _openMockupFolder(
+                                  services,
+                                  receipt.outputPath,
+                                ),
+                          icon: const Icon(Icons.folder_open_outlined),
+                          label: Text(strings.advancedToolsOpenFolder),
+                        ),
+                    ],
+                  ),
+                ],
               ],
             ),
     );
@@ -306,26 +452,64 @@ class _AdvancedToolsScreenState extends ConsumerState<AdvancedToolsScreen> {
   ) {
     final available = services.supports(PlatformCapability.canCloudSync);
     final project = ref.watch(currentProjectProvider);
+    final service = services.cloudSyncService;
+    final configurable = service is ConfigurableProjectCloudSyncService
+        ? service
+        : null;
+    final configuredEndpoint = configurable?.configuredEndpoint;
+    final message = !available
+        ? (configurable != null
+              ? strings.advancedToolsCloudConfigureHint
+              : strings.advancedToolsUnavailable(strings.advancedToolsCloudTitle))
+        : project != null
+        ? project.displayName
+        : strings.advancedToolsCloudNeedsProjectHint;
     return _ToolCard(
       title: strings.advancedToolsCloudTitle,
-      message: available && project != null
-          ? project.displayName
-          : strings.advancedToolsUnavailable(strings.advancedToolsCloudTitle),
+      message: message,
       icon: Icons.cloud_sync_outlined,
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          OutlinedButton(
-            onPressed: !available || project == null || _busy
-                ? null
-                : () => _syncProject(services, project, upload: true),
-            child: Text(strings.advancedToolsPush),
-          ),
-          const SizedBox(width: 8),
-          OutlinedButton(
-            onPressed: !available || project == null || _busy
-                ? null
-                : () => _syncProject(services, project, upload: false),
-            child: Text(strings.advancedToolsPull),
+          if (configuredEndpoint != null) ...[
+            SelectableText(
+              strings.advancedToolsConfiguredEndpoint(
+                _redactEndpoint(configuredEndpoint),
+              ),
+            ),
+            const SizedBox(height: 8),
+          ],
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              OutlinedButton(
+                onPressed: !available || project == null || _busy
+                    ? null
+                    : () => _syncProject(services, project, upload: true),
+                child: Text(strings.advancedToolsPush),
+              ),
+              OutlinedButton(
+                onPressed: !available || project == null || _busy
+                    ? null
+                    : () => _syncProject(services, project, upload: false),
+                child: Text(strings.advancedToolsPull),
+              ),
+              if (configurable != null)
+                OutlinedButton(
+                  key: const Key('cloud-sync-configure-button'),
+                  onPressed: _busy
+                      ? null
+                      : () => _configureCloudSync(configurable),
+                  child: Text(strings.advancedToolsConfigure),
+                ),
+              if (configurable != null && configurable.isConfigured)
+                TextButton(
+                  key: const Key('cloud-sync-clear-button'),
+                  onPressed: _busy ? null : () => _clearCloudSync(configurable),
+                  child: Text(strings.advancedToolsClearConfiguration),
+                ),
+            ],
           ),
         ],
       ),
@@ -338,21 +522,59 @@ class _AdvancedToolsScreenState extends ConsumerState<AdvancedToolsScreen> {
     PlatformServiceBundle services,
   ) {
     final available = services.supports(PlatformCapability.canInstallPlugins);
+    final service = services.pluginCatalogService;
+    final configurable = service is ConfigurablePluginCatalogService
+        ? service
+        : null;
+    final configuredUri = configurable?.configuredCatalogUri;
+    final message = available
+        ? strings.advancedToolsPluginsAvailable(_plugins.length)
+        : configurable != null
+        ? strings.advancedToolsPluginsConfigureHint
+        : strings.advancedToolsUnavailable(strings.advancedToolsPluginsTitle);
     return _ToolCard(
       title: strings.advancedToolsPluginsTitle,
-      message: available
-          ? strings.advancedToolsPluginsAvailable(_plugins.length)
-          : strings.advancedToolsUnavailable(strings.advancedToolsPluginsTitle),
+      message: message,
       icon: Icons.extension_outlined,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          OutlinedButton.icon(
-            onPressed: !available || _busy
-                ? null
-                : () => _discoverPlugins(services),
-            icon: const Icon(Icons.refresh),
-            label: Text(strings.advancedToolsDiscover),
+          if (configuredUri != null) ...[
+            SelectableText(
+              strings.advancedToolsConfiguredEndpoint(
+                _redactEndpoint(configuredUri),
+              ),
+            ),
+            const SizedBox(height: 8),
+          ],
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              OutlinedButton.icon(
+                onPressed: !available || _busy
+                    ? null
+                    : () => _discoverPlugins(services),
+                icon: const Icon(Icons.refresh),
+                label: Text(strings.advancedToolsDiscover),
+              ),
+              if (configurable != null)
+                OutlinedButton(
+                  key: const Key('plugin-catalog-configure-button'),
+                  onPressed: _busy
+                      ? null
+                      : () => _configurePluginCatalog(configurable),
+                  child: Text(strings.advancedToolsConfigure),
+                ),
+              if (configurable != null && configurable.isConfigured)
+                TextButton(
+                  key: const Key('plugin-catalog-clear-button'),
+                  onPressed: _busy
+                      ? null
+                      : () => _clearPluginCatalog(configurable),
+                  child: Text(strings.advancedToolsClearConfiguration),
+                ),
+            ],
           ),
           for (final plugin in _plugins)
             ListTile(
@@ -363,7 +585,7 @@ class _AdvancedToolsScreenState extends ConsumerState<AdvancedToolsScreen> {
               trailing: IconButton(
                 icon: const Icon(Icons.download_outlined),
                 tooltip: strings.advancedToolsInstall(plugin.name),
-                onPressed: _busy
+                onPressed: !available || _busy
                     ? null
                     : () => _installPlugin(services, plugin),
               ),
@@ -394,18 +616,19 @@ class _AdvancedToolsScreenState extends ConsumerState<AdvancedToolsScreen> {
     await _whileBusy(() async {
       try {
         final media = await handle.stop();
+        if (!mounted) {
+          await _releaseTemporaryMedia(services.temporaryAssetService, media);
+          return;
+        }
         await _releaseTemporaryMedia(
           services.temporaryAssetService,
           _lastCapture,
         );
-        if (mounted) {
-          setState(() {
-            _captureHandle = null;
-            _lastCapture = media;
-          });
-        } else {
-          return;
-        }
+        if (!mounted) return;
+        setState(() {
+          _captureHandle = null;
+          _lastCapture = media;
+        });
         _showMessage(
           AppLocalizations.of(
             context,
@@ -416,6 +639,21 @@ class _AdvancedToolsScreenState extends ConsumerState<AdvancedToolsScreen> {
         _showError(error);
       }
     });
+  }
+
+  Future<void> _importCapturedVideo(
+    PlatformServiceBundle services,
+    CapturedMedia media,
+  ) async {
+    setState(() {
+      _lastCapture = null;
+      _handedOffPaths.add(media.localPath);
+    });
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ManualImportScreen(initialVideoPath: media.localPath),
+      ),
+    );
   }
 
   Future<void> _captureWebPage(PlatformServiceBundle services) async {
@@ -434,21 +672,206 @@ class _AdvancedToolsScreenState extends ConsumerState<AdvancedToolsScreen> {
           _lastWebCapture,
         );
         setState(() => _lastWebCapture = media);
-        final importer = services.externalFileImportService;
-        if (importer != null) {
-          final assets = await importer.importPaths([media.localPath]);
-          if (mounted && assets.isNotEmpty) {
-            await Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (_) => ManualImportScreen(initialAssets: assets),
-              ),
-            );
-          }
-        }
       } on PlatformServiceException catch (error) {
         _showError(error);
       }
     });
+  }
+
+  Future<void> _importWebCapture(
+    PlatformServiceBundle services,
+    CapturedMedia media,
+  ) async {
+    int? byteLength;
+    try {
+      final file = File(media.localPath);
+      if (file.existsSync()) {
+        byteLength = file.lengthSync();
+      }
+    } on FileSystemException {
+      byteLength = null;
+    }
+    final asset = PlatformAsset(
+      id: 'web-capture-${media.capturedAtUtc.microsecondsSinceEpoch}-${_handoffCounter++}',
+      displayName: media.displayName,
+      localPath: media.localPath,
+      originalReference: media.localPath,
+      capturedAtUtc: media.capturedAtUtc,
+      byteLength: byteLength,
+      mimeType: media.mimeType,
+      sourcePlatform: services.platform,
+      isTemporary: media.isTemporary,
+    );
+    setState(() {
+      _lastWebCapture = null;
+      _handedOffPaths.add(media.localPath);
+    });
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ManualImportScreen(initialAssets: [asset]),
+      ),
+    );
+  }
+
+  Future<void> _exportMockup(
+    PlatformServiceBundle services,
+    ProjectSummary project,
+    DeviceMockupDefinition definition,
+  ) async {
+    final destinationService = services.exportDestinationService;
+    final engine = ref.read(stitchEngineProvider);
+    if (destinationService == null ||
+        engine.availability != EngineAvailability.ready) {
+      return;
+    }
+    await _whileBusy(() async {
+      try {
+        final destination = await destinationService.selectExportPath(
+          suggestedName: '${project.displayName}-${definition.id}',
+          extension: 'png',
+        );
+        if (destination == null || !mounted) return;
+        var receipt = await engine.exportProjectMockup(
+          project.id,
+          mockupId: definition.id,
+          outputPath: destination,
+          fitMode: _mockupFitMode,
+          includeAnnotations: true,
+          memoryBudgetMiB: ref.read(memoryBudgetMiBProvider),
+        );
+        if (services.supports(PlatformCapability.requiresExportFinalization)) {
+          final finalizedPath = await destinationService.finalizeEngineOutput(
+            receipt.outputPath,
+          );
+          receipt = MockupExportReceipt(
+            outputPath: finalizedPath,
+            width: receipt.width,
+            height: receipt.height,
+            mockupId: receipt.mockupId,
+          );
+        }
+        if (!mounted) return;
+        setState(() => _lastMockupExport = receipt);
+        _showMessage(
+          AppLocalizations.of(context).advancedToolsMockupExported(
+            receipt.width,
+            receipt.height,
+            receipt.outputPath,
+          ),
+        );
+      } on PlatformServiceException catch (error) {
+        _showError(error);
+      } on StitchEngineException catch (error) {
+        _showMessage(error.message);
+      } on EngineUnavailableException catch (error) {
+        _showMessage(error.message);
+      }
+    });
+  }
+
+  Future<void> _openMockupFolder(
+    PlatformServiceBundle services,
+    String path,
+  ) async {
+    final openLocation = services.openLocationService;
+    if (openLocation == null) return;
+    try {
+      await openLocation.openContainingFolder(path);
+    } on PlatformServiceException catch (error) {
+      _showError(error);
+    }
+  }
+
+  Future<String?> _readSavedEndpoint(String settingKey) async {
+    try {
+      final saved = await ref
+          .read(appIndexRepositoryProvider)
+          .readSetting(settingKey);
+      if (saved is String && saved.trim().isNotEmpty) {
+        return saved.trim();
+      }
+    } catch (_) {
+      // Saved endpoint prefill is best effort.
+    }
+    return null;
+  }
+
+  Future<void> _writeSavedEndpoint(String settingKey, String? endpoint) async {
+    try {
+      await ref.read(appIndexRepositoryProvider).writeSetting(settingKey, endpoint);
+    } catch (_) {
+      // Endpoint persistence is best effort and never stores credentials.
+    }
+  }
+
+  Future<void> _configureCloudSync(
+    ConfigurableProjectCloudSyncService configurable,
+  ) async {
+    final initialEndpoint =
+        configurable.configuredEndpoint?.toString() ??
+        await _readSavedEndpoint(_cloudSyncEndpointSettingKey);
+    if (!mounted) return;
+    final strings = AppLocalizations.of(context);
+    final configuredUri = await showToolsEndpointConfigDialog(
+      context: context,
+      title: strings.advancedToolsCloudConfigTitle,
+      description: strings.advancedToolsCloudConfigDescription,
+      endpointLabel: strings.advancedToolsCloudEndpointLabel,
+      tokenLabel: strings.advancedToolsBearerTokenLabel,
+      tokenHelper: strings.advancedToolsBearerTokenHelper,
+      initialEndpoint: initialEndpoint,
+      onConfigure: (uri, token) =>
+          configurable.configure(endpoint: uri, bearerToken: token),
+    );
+    if (configuredUri == null || !mounted) return;
+    setState(() {});
+    await _writeSavedEndpoint(
+      _cloudSyncEndpointSettingKey,
+      configuredUri.toString(),
+    );
+  }
+
+  Future<void> _clearCloudSync(
+    ConfigurableProjectCloudSyncService configurable,
+  ) async {
+    configurable.clearConfiguration();
+    setState(() {});
+    await _writeSavedEndpoint(_cloudSyncEndpointSettingKey, null);
+  }
+
+  Future<void> _configurePluginCatalog(
+    ConfigurablePluginCatalogService configurable,
+  ) async {
+    final initialEndpoint =
+        configurable.configuredCatalogUri?.toString() ??
+        await _readSavedEndpoint(_pluginCatalogEndpointSettingKey);
+    if (!mounted) return;
+    final strings = AppLocalizations.of(context);
+    final configuredUri = await showToolsEndpointConfigDialog(
+      context: context,
+      title: strings.advancedToolsPluginsConfigTitle,
+      description: strings.advancedToolsPluginsConfigDescription,
+      endpointLabel: strings.advancedToolsPluginsEndpointLabel,
+      tokenLabel: strings.advancedToolsBearerTokenLabel,
+      tokenHelper: strings.advancedToolsBearerTokenHelper,
+      initialEndpoint: initialEndpoint,
+      onConfigure: (uri, token) =>
+          configurable.configure(catalogUri: uri, bearerToken: token),
+    );
+    if (configuredUri == null || !mounted) return;
+    setState(() {});
+    await _writeSavedEndpoint(
+      _pluginCatalogEndpointSettingKey,
+      configuredUri.toString(),
+    );
+  }
+
+  Future<void> _clearPluginCatalog(
+    ConfigurablePluginCatalogService configurable,
+  ) async {
+    configurable.clearConfiguration();
+    setState(() => _plugins = const []);
+    await _writeSavedEndpoint(_pluginCatalogEndpointSettingKey, null);
   }
 
   Future<void> _runOcr(PlatformServiceBundle services) async {
@@ -570,11 +993,24 @@ class _AdvancedToolsScreenState extends ConsumerState<AdvancedToolsScreen> {
     TemporaryAssetService? service,
     CapturedMedia? media,
   ) async {
-    if (service == null || media?.isTemporary != true) return;
+    if (service == null ||
+        media?.isTemporary != true ||
+        _handedOffPaths.contains(media!.localPath)) {
+      return;
+    }
     try {
-      await service.releaseTemporaryAssets([media!.localPath]);
+      await service.releaseTemporaryAssets([media.localPath]);
     } catch (_) {
       // Temporary capture cleanup is best effort and retriable.
+    }
+  }
+
+  String _redactEndpoint(Uri uri) {
+    if (uri.userInfo.isEmpty) return uri.toString();
+    try {
+      return uri.replace(userInfo: 'REDACTED').toString();
+    } catch (_) {
+      return '${uri.scheme}://[REDACTED]';
     }
   }
 

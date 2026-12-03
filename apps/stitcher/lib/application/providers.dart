@@ -499,6 +499,18 @@ class UnavailableStitchEngineGateway implements StitchEngineGateway {
   }
 
   @override
+  Future<MockupExportReceipt> exportProjectMockup(
+    String projectId, {
+    required String mockupId,
+    required String outputPath,
+    MockupFitMode fitMode = MockupFitMode.coverTop,
+    bool includeAnnotations = true,
+    int? memoryBudgetMiB,
+  }) => Future<MockupExportReceipt>.error(
+    EngineUnavailableException(_availabilityMessage),
+  );
+
+  @override
   Future<String> requestPreviewPath(
     String projectId, {
     int maxDimension = 4096,

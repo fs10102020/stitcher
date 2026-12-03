@@ -898,6 +898,8 @@ def main() -> int:
         ROOT / "apps" / "stitcher" / "android" / "app" / "src" / "main" / "AndroidManifest.xml"
     )
     expected_android_permissions = {
+        "android.permission.FOREGROUND_SERVICE": None,
+        "android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION": None,
         "android.permission.READ_EXTERNAL_STORAGE": "32",
         "android.permission.READ_MEDIA_IMAGES": None,
         "android.permission.READ_MEDIA_VISUAL_USER_SELECTED": None,
@@ -937,6 +939,29 @@ def main() -> int:
                     "Android manifest permission declarations contain unexpected attributes",
                     errors,
                 )
+            application_node = android_root.find("application")
+            services = (
+                application_node.findall("service")
+                if application_node is not None
+                else []
+            )
+            projection_services = [
+                node
+                for node in services
+                if node.get(f"{android_namespace}name")
+                == ".MediaProjectionForegroundService"
+            ]
+            require(
+                len(projection_services) == 1
+                and projection_services[0].get(f"{android_namespace}exported")
+                == "false"
+                and projection_services[0].get(
+                    f"{android_namespace}foregroundServiceType"
+                )
+                == "mediaProjection",
+                "Android manifest must declare non-exported mediaProjection foreground service",
+                errors,
+            )
         except ET.ParseError as exc:
             errors.append(f"AndroidManifest.xml is invalid XML: {exc}")
     else:

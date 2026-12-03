@@ -12,6 +12,10 @@
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
 
+    <!-- Foreground service required for Android 10–15+ MediaProjection live capture. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+
     <application
         android:label="Stitcher"
         android:name="${applicationName}"
@@ -64,6 +68,11 @@
                 <data android:mimeType="image/heif" />
             </intent-filter>
         </activity>
+
+        <service
+            android:name=".MediaProjectionForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

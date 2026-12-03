@@ -90,6 +90,84 @@ void main() {
     expect(controller.state.errorMessage, 'No scrolling sequence found.');
     expect(controller.state.videoPhase, VideoImportPhase.idle);
   });
+
+  test(
+    'importVideoFile stages local capture directly when LocalVideoStagingService is available',
+    () async {
+      final frames = List.generate(3, _frame);
+      final temporary = _RecordingTemporaryAssets();
+      final stagingImporter = _LocalStagingVideoImporter(frames);
+      final controller = ManualImportController(
+        null,
+        videoImportService: stagingImporter,
+        temporaryAssetService: temporary,
+        operations: ProcessingOperationController(),
+      );
+      addTearDown(controller.dispose);
+
+      await controller.importVideoFile(
+        const _VideoEngine(
+          VideoKeyframeSelectionResult(
+            inputFrameCount: 3,
+            removedDuplicateCount: 1,
+            selectedFrameIds: ['frame-0', 'frame-2'],
+            segments: [
+              VideoSelectionSegment(
+                direction: VideoScrollDirection.forward,
+                frameIds: ['frame-0', 'frame-2'],
+                startTimestampMs: 0,
+                endTimestampMs: 500,
+              ),
+            ],
+            boundaries: [],
+            pairEvidence: [],
+          ),
+        ),
+        '/tmp/live-capture.mp4',
+      );
+
+      expect(stagingImporter.stagedPaths, ['/tmp/live-capture.mp4']);
+      expect(controller.state.selectedAssets.map((a) => a.id), [
+        'frame-0',
+        'frame-2',
+      ]);
+      expect(temporary.releasedPaths, ['/tmp/frame-1.png']);
+      expect(temporary.releasedPaths, isNot(contains('/tmp/live-capture.mp4')));
+    },
+  );
+
+  test(
+    'importVideoFile guides the user when direct local staging is unavailable',
+    () async {
+      final frames = List.generate(2, _frame);
+      final controllerWithoutStaging = ManualImportController(
+        null,
+        videoImportService: _VideoImporter(frames),
+        operations: ProcessingOperationController(),
+      );
+      addTearDown(controllerWithoutStaging.dispose);
+
+      await controllerWithoutStaging.importVideoFile(
+        const _VideoEngine(
+          VideoKeyframeSelectionResult(
+            inputFrameCount: 2,
+            removedDuplicateCount: 0,
+            selectedFrameIds: ['frame-0', 'frame-1'],
+            segments: [],
+            boundaries: [],
+            pairEvidence: [],
+          ),
+        ),
+        '/tmp/live-capture.mp4',
+      );
+
+      expect(
+        controllerWithoutStaging.state.errorCode,
+        'video_direct_staging_unsupported',
+      );
+      expect(controllerWithoutStaging.state.selectedAssets, isEmpty);
+    },
+  );
 }
 
 VideoFrameAsset _frame(int index) => VideoFrameAsset(
@@ -122,6 +200,30 @@ class _VideoImporter implements VideoImportService {
     durationMs: 1250,
     frames: frames,
   );
+}
+
+class _LocalStagingVideoImporter extends _VideoImporter
+    implements LocalVideoStagingService {
+  final List<String> stagedPaths = [];
+
+  _LocalStagingVideoImporter(super.frames);
+
+  @override
+  Future<VideoImportBatch> stageVideoFile(
+    String localPath, {
+    int maximumFrames = 120,
+    int byteQuota = defaultVideoImportByteQuota,
+    VideoImportCancellationToken? cancellationToken,
+    void Function(VideoImportProgress progress)? onProgress,
+  }) async {
+    stagedPaths.add(localPath);
+    return VideoImportBatch(
+      displayName: 'Live recording',
+      originalReference: localPath,
+      durationMs: 750,
+      frames: frames,
+    );
+  }
 }
 
 class _RecordingTemporaryAssets implements TemporaryAssetService {

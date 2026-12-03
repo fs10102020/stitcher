@@ -124,17 +124,20 @@ or image buffer is included in an error payload.
 
 - Share-intent grants are copied immediately on a single I/O executor.
 - MediaStore observation is registered in `onStart` and removed in `onStop`.
-- No service, worker, network permission, or background scan is used.
+- No background worker, network permission, or background media scan is used.
 - Import copies are streamed with a 512 MiB per-item safety limit and SHA-256
   hashing; bitmap decoding is bounds-only.
 - Recording import uses `MediaMetadataRetriever`, samples strictly increasing
   timestamps at a duration-aware interval with a hard 120-frame ceiling, and
   commits full-resolution PNG frames under `normalized/video-import/` only
   after the complete batch succeeds. Provider URIs never leave the native call.
-- Live capture uses one MediaProjection/VirtualDisplay/MediaRecorder session,
-  registers a stop callback, releases the display/projection on every exit,
-  and schedules native maximum-duration cleanup. The app does not advertise a
-  background capture service or audio recording permission.
+- Live capture runs a non-exported `mediaProjection` foreground service
+  (`MediaProjectionForegroundService`) strictly for the active capture session,
+  acquiring `MediaProjection` only after `startForeground()` completes,
+  registers a stop callback, releases the display/projection and stops the
+  foreground service on every exit, and schedules native maximum-duration
+  cleanup. The app does not advertise audio recording permission or run any
+  background capture outside an active user-initiated session.
 - MediaStore exports use `IS_PENDING` on Android 10+ and are removed if writing
   or publishing fails.
 - Sliced exports render under app cache, then SAF creates a child folder and

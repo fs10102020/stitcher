@@ -490,6 +490,33 @@ pub enum BridgeExportFormat {
     SlicedPng,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BridgeMockupFitMode {
+    Contain,
+    Cover,
+    CoverTop,
+}
+
+impl From<BridgeMockupFitMode> for stitch_render::mockup::MockupFitMode {
+    fn from(value: BridgeMockupFitMode) -> Self {
+        match value {
+            BridgeMockupFitMode::Contain => Self::Contain,
+            BridgeMockupFitMode::Cover => Self::Cover,
+            BridgeMockupFitMode::CoverTop => Self::CoverTop,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BridgeMockupExportResult {
+    pub output_path: String,
+    pub width: u32,
+    pub height: u32,
+    pub mockup_id: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BridgeExportOptions {
@@ -1873,6 +1900,66 @@ pub fn export_project(
     })
 }
 
+pub fn export_project_mockup(
+    project_dir: String,
+    mockup_id: String,
+    output_path: String,
+    fit_mode: BridgeMockupFitMode,
+    include_annotations: bool,
+    memory_budget_mib: Option<u32>,
+) -> Result<BridgeMockupExportResult, BridgeError> {
+    let preset =
+        stitch_render::mockup::DeviceMockupPreset::from_id(&mockup_id).ok_or_else(|| {
+            BridgeError::recoverable(
+                "invalidMockupPreset",
+                format!("unknown device mockup preset: {mockup_id}"),
+            )
+        })?;
+    let project_dir = validate_project_read_path(&project_dir)?;
+    let output_path = validate_mockup_output_path(&output_path)?;
+
+    let memory_budget_mib = memory_budget_mib.unwrap_or(256);
+    if !(32..=8192).contains(&memory_budget_mib) {
+        return Err(BridgeError::recoverable(
+            "invalidMemoryBudget",
+            "memory budget must be between 32MB and 8192MB",
+        ));
+    }
+    let memory_budget_bytes = usize::try_from(memory_budget_mib)
+        .ok()
+        .and_then(|mib| mib.checked_mul(1024 * 1024))
+        .ok_or_else(|| {
+            BridgeError::recoverable(
+                "invalidMemoryBudget",
+                "memory budget overflows this platform",
+            )
+        })?;
+
+    let project_access = crate::project_access::for_project(&project_dir)?;
+    let _project_read = project_access
+        .read()
+        .map_err(|_| crate::project_access::read_failed())?;
+    let document = load_document(&project_dir)?;
+
+    let rendered = stitch_render::mockup::render_project_mockup(
+        &document,
+        &project_dir,
+        preset,
+        fit_mode.into(),
+        include_annotations,
+        &output_path,
+        memory_budget_bytes,
+    )
+    .map_err(|error| render_bridge_error("mockupExportFailed", error))?;
+
+    Ok(BridgeMockupExportResult {
+        output_path: rendered.output_path.to_string_lossy().into_owned(),
+        width: rendered.width,
+        height: rendered.height,
+        mockup_id: rendered.mockup_id,
+    })
+}
+
 fn analyze_project_worker(
     project_dir: &Path,
     options: &AlignmentOptions,
@@ -2246,6 +2333,80 @@ fn validate_delete_project_path(project_dir: &Path) -> Result<(), BridgeError> {
         }
     }
     Ok(())
+}
+
+fn validate_project_read_path(project_dir: &str) -> Result<PathBuf, BridgeError> {
+    if project_dir.trim().is_empty() {
+        return Err(BridgeError::recoverable(
+            "projectPathInvalid",
+            "project directory cannot be empty",
+        ));
+    }
+    let path = PathBuf::from(project_dir);
+    if path
+        .components()
+        .any(|component| component == Component::ParentDir)
+    {
+        return Err(BridgeError::recoverable(
+            "projectPathEscape",
+            "project path cannot traverse parent directories",
+        ));
+    }
+    if let Ok(metadata) = fs::symlink_metadata(&path) {
+        if metadata.file_type().is_symlink() {
+            return Err(BridgeError::recoverable(
+                "projectPathEscape",
+                "project directory must not be a symbolic link",
+            ));
+        }
+        if !metadata.is_dir() {
+            return Err(BridgeError::recoverable(
+                "projectPathInvalid",
+                "the project path is not a directory",
+            ));
+        }
+    }
+    Ok(path)
+}
+
+fn validate_mockup_output_path(output_path: &str) -> Result<PathBuf, BridgeError> {
+    if output_path.trim().is_empty() {
+        return Err(BridgeError::recoverable(
+            "exportDestinationEmpty",
+            "choose an export destination",
+        ));
+    }
+    let path = PathBuf::from(output_path);
+    if path
+        .components()
+        .any(|component| component == Component::ParentDir)
+    {
+        return Err(BridgeError::recoverable(
+            "exportPathEscape",
+            "export destination cannot traverse parent directories",
+        ));
+    }
+    if path.file_name().is_none() {
+        return Err(BridgeError::recoverable(
+            "invalidOutputPath",
+            "export destination must include a file name",
+        ));
+    }
+    if let Ok(metadata) = fs::symlink_metadata(&path) {
+        if metadata.file_type().is_symlink() {
+            return Err(BridgeError::recoverable(
+                "exportPathEscape",
+                "export destination must not be a symbolic link",
+            ));
+        }
+        if metadata.is_dir() {
+            return Err(BridgeError::recoverable(
+                "invalidOutputPath",
+                "export destination points to a directory",
+            ));
+        }
+    }
+    Ok(path)
 }
 
 fn validate_managed_projects_root(root: &Path) -> Result<(), BridgeError> {
@@ -4179,5 +4340,94 @@ mod tests {
             let mapped = render_bridge_error("exportRenderFailed", error);
             assert_eq!(mapped.code, expected);
         }
+    }
+
+    #[test]
+    fn export_project_mockup_renders_and_validates_inputs() {
+        let directory = synthetic_project(2, 304, 500);
+        let project_path = directory.path().to_string_lossy().into_owned();
+        let output_path = directory.path().join("exports/phone.png");
+
+        let receipt = export_project_mockup(
+            project_path.clone(),
+            "phone-portrait".into(),
+            output_path.to_string_lossy().into_owned(),
+            BridgeMockupFitMode::CoverTop,
+            true,
+            None,
+        )
+        .expect("mockup export should succeed");
+
+        assert_eq!(receipt.mockup_id, "phone-portrait");
+        assert_eq!((receipt.width, receipt.height), (400, 800));
+        assert_eq!(Path::new(&receipt.output_path), output_path.as_path());
+        let rendered = image::open(&output_path)
+            .expect("rendered mockup PNG should decode")
+            .into_rgba8();
+        assert_eq!((rendered.width(), rendered.height()), (400, 800));
+
+        // Verify the screen center reflects the project's top source rather than
+        // the opaque mockup frame placeholder.
+        let spec = stitch_render::mockup::DeviceMockupPreset::PhonePortrait.spec();
+        let center_x = spec.screen_left + spec.screen_width / 2;
+        let center_y = spec.screen_top + spec.screen_height / 2;
+        let source0 = image::open(directory.path().join("sources/source-00.png"))
+            .unwrap()
+            .into_rgba8();
+        assert_eq!(
+            rendered.get_pixel(center_x, center_y),
+            source0.get_pixel(spec.screen_width / 2, spec.screen_height / 2)
+        );
+
+        // Invalid preset, traversal, invalid memory budget, and missing project errors.
+        let invalid_preset = export_project_mockup(
+            project_path.clone(),
+            "smartwatch".into(),
+            output_path.to_string_lossy().into_owned(),
+            BridgeMockupFitMode::Contain,
+            true,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(invalid_preset.code, "invalidMockupPreset");
+        assert!(invalid_preset.recoverable);
+
+        let invalid_budget = export_project_mockup(
+            project_path.clone(),
+            "browser-window".into(),
+            output_path.to_string_lossy().into_owned(),
+            BridgeMockupFitMode::Cover,
+            false,
+            Some(0),
+        )
+        .unwrap_err();
+        assert_eq!(invalid_budget.code, "invalidMemoryBudget");
+
+        let escape = export_project_mockup(
+            project_path,
+            "tablet-landscape".into(),
+            directory
+                .path()
+                .join("../escape.png")
+                .to_string_lossy()
+                .into_owned(),
+            BridgeMockupFitMode::CoverTop,
+            true,
+            Some(64),
+        )
+        .unwrap_err();
+        assert_eq!(escape.code, "exportPathEscape");
+
+        let missing_dir = directory.path().join("missing-project");
+        let missing = export_project_mockup(
+            missing_dir.to_string_lossy().into_owned(),
+            "phone-portrait".into(),
+            output_path.to_string_lossy().into_owned(),
+            BridgeMockupFitMode::CoverTop,
+            true,
+            Some(64),
+        )
+        .unwrap_err();
+        assert_eq!(missing.code, "projectPrimaryMissing");
     }
 }

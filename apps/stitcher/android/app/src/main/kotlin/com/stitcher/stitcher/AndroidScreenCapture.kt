@@ -4,25 +4,117 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.hardware.display.DisplayManager
-import android.hardware.display.VirtualDisplay
 import android.media.MediaRecorder
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.view.Surface
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.max
 import kotlin.math.min
 
+internal data class CaptureDisplayMetrics(
+    val widthPixels: Int,
+    val heightPixels: Int,
+    val densityDpi: Int,
+)
+
+internal fun interface CaptureVirtualDisplay {
+    fun release()
+}
+
+internal fun interface CaptureTimerHandle {
+    fun cancel()
+}
+
+internal interface CaptureTimer {
+    fun schedule(delayMillis: Long, action: () -> Unit): CaptureTimerHandle
+}
+
+internal interface CaptureMediaRecorder {
+    val surface: Any?
+
+    fun configure(
+        width: Int,
+        height: Int,
+        framesPerSecond: Int,
+        bitRate: Int,
+        outputPath: String,
+    )
+
+    fun prepare()
+
+    fun start()
+
+    fun stop()
+
+    fun reset()
+
+    fun release()
+}
+
+internal interface CaptureProjectionSession {
+    fun registerStopCallback(onStop: () -> Unit)
+
+    fun unregisterStopCallback()
+
+    fun createVirtualDisplay(
+        width: Int,
+        height: Int,
+        densityDpi: Int,
+        surface: Any?,
+    ): CaptureVirtualDisplay?
+
+    fun stopProjection()
+}
+
+internal interface CaptureProjectionLease {
+    val projection: CaptureProjectionSession
+
+    fun isActive(): Boolean
+
+    fun stopForegroundService()
+}
+
+internal interface CaptureEnvironment {
+    fun ensureMediaProjectionSupported()
+
+    fun acquireProjection(
+        requestId: String,
+        resultCode: Int,
+        consentToken: Any,
+        cancellation: AtomicBoolean,
+        onServiceUnexpectedStop: () -> Unit,
+    ): CaptureProjectionLease
+
+    fun cancelPendingAcquisition(requestId: String)
+
+    fun displayMetrics(): CaptureDisplayMetrics
+
+    fun cacheDirectory(): File
+
+    fun createMediaRecorder(): CaptureMediaRecorder
+
+    fun createTimer(): CaptureTimer
+}
+
 /**
- * Foreground-only MediaProjection capture.
+ * Foreground-only MediaProjection capture backed by [MediaProjectionForegroundService].
  *
  * The session writes directly to app cache. Raw frames and the MediaRecorder
  * surface never cross the Flutter channel. The bridge owns the single active
  * session and applies the maximum duration before creating this object.
  */
-internal class AndroidScreenCapture(private val activity: Activity) {
+internal class AndroidScreenCapture(
+    private val environment: CaptureEnvironment,
+) {
+    constructor(activity: Activity) : this(AndroidCaptureEnvironment(activity))
+
     data class Options(
         val maxDurationMillis: Long,
         val framesPerSecond: Int,
@@ -31,94 +123,170 @@ internal class AndroidScreenCapture(private val activity: Activity) {
         val includeAudio: Boolean,
     )
 
+    private val stateLock = Any()
     private var active: Session? = null
+    private var pendingStart: PendingStart? = null
+    private var disposed = false
 
-    fun canStart(): Boolean = active == null
-
-    fun start(
-        resultCode: Int,
-        resultData: Intent,
-        options: Options,
-    ): Map<String, Any?> {
-        validate(options)
-        if (active != null) {
-            throw HostBridgeException(
-                code = AndroidMediaErrorCode.LIVE_CAPTURE_IN_PROGRESS,
-                message = "Another live capture is already active.",
-            )
+    fun canStart(): Boolean =
+        synchronized(stateLock) {
+            !disposed && active == null && pendingStart == null
         }
+
+    fun validateStartOptions(options: Options) {
+        validate(options)
         if (options.includeAudio) {
             throw HostBridgeException(
                 code = AndroidMediaErrorCode.LIVE_CAPTURE_AUDIO_UNSUPPORTED,
                 message = "Android live capture audio is not enabled in this build.",
             )
         }
-        val manager =
-            activity.getSystemService(Context.MEDIA_PROJECTION_SERVICE)
-                as? MediaProjectionManager
-                ?: throw HostBridgeException(
-                    code = AndroidMediaErrorCode.UNSUPPORTED_API,
-                    message = "Android MediaProjection is not available on this device.",
+    }
+
+    fun start(
+        resultCode: Int,
+        resultData: Intent,
+        options: Options,
+    ): Map<String, Any?> = startWithConsent(resultCode, resultData, options)
+
+    internal fun startWithConsent(
+        resultCode: Int,
+        consentToken: Any?,
+        options: Options,
+    ): Map<String, Any?> {
+        validateStartOptions(options)
+        val pending: PendingStart
+        synchronized(stateLock) {
+            if (disposed) {
+                throw HostBridgeException(
+                    code = AndroidMediaErrorCode.HOST_DETACHED,
+                    message = "The Android host detached before screen capture could start.",
                 )
-        if (resultCode != Activity.RESULT_OK) {
-            throw HostBridgeException(
-                code = AndroidMediaErrorCode.PERMISSION_DENIED,
-                message = "Screen-capture permission was not granted.",
-            )
+            }
+            if (active != null || pendingStart != null) {
+                throw HostBridgeException(
+                    code = AndroidMediaErrorCode.LIVE_CAPTURE_IN_PROGRESS,
+                    message = "Another live capture is already active.",
+                )
+            }
+            environment.ensureMediaProjectionSupported()
+            if (resultCode != Activity.RESULT_OK || consentToken == null) {
+                throw HostBridgeException(
+                    code = AndroidMediaErrorCode.PERMISSION_DENIED,
+                    message = "Screen-capture permission was not granted.",
+                )
+            }
+            pending = PendingStart(UUID.randomUUID().toString())
+            pendingStart = pending
         }
-        val projection = manager.getMediaProjection(resultCode, resultData)
-            ?: throw HostBridgeException(
-                code = AndroidMediaErrorCode.PERMISSION_DENIED,
-                message = "Android did not return a MediaProjection session.",
-            )
-        val session = Session(activity, projection, options)
+        val nonNullConsentToken =
+            consentToken
+                ?: throw HostBridgeException(
+                    code = AndroidMediaErrorCode.PERMISSION_DENIED,
+                    message = "Screen-capture permission was not granted.",
+                )
+
+        val sessionRef = AtomicReference<Session?>(null)
+        var lease: CaptureProjectionLease? = null
         try {
-            session.prepareAndStart()
+            lease =
+                environment.acquireProjection(
+                    requestId = pending.requestId,
+                    resultCode = resultCode,
+                    consentToken = nonNullConsentToken,
+                    cancellation = pending.cancellation,
+                    onServiceUnexpectedStop = {
+                        sessionRef.get()?.onForegroundServiceStopped()
+                    },
+                )
+            val createdSession = Session(environment, lease, options)
+            sessionRef.set(createdSession)
+            if (!lease.isActive()) {
+                throw HostBridgeException(
+                    code = AndroidMediaErrorCode.LIVE_CAPTURE_START_FAILED,
+                    message = "The screen-capture foreground service stopped unexpectedly.",
+                )
+            }
+            if (pending.cancellation.get()) {
+                throw HostBridgeException(
+                    code = AndroidMediaErrorCode.HOST_DETACHED,
+                    message = "The Android host detached before screen capture could start.",
+                )
+            }
+            createdSession.prepareAndStart()
+            synchronized(stateLock) {
+                if (pendingStart === pending) pendingStart = null
+                if (disposed || pending.cancellation.get()) {
+                    throw HostBridgeException(
+                        code = AndroidMediaErrorCode.HOST_DETACHED,
+                        message = "The Android host detached before screen capture could start.",
+                    )
+                }
+                active = createdSession
+            }
+            return mapOf("captureId" to createdSession.id)
         } catch (error: Throwable) {
-            session.cancel()
+            synchronized(stateLock) {
+                if (pendingStart === pending) pendingStart = null
+            }
+            val createdSession = sessionRef.get()
+            if (createdSession != null) {
+                createdSession.cancel()
+            } else if (lease != null) {
+                runCatching { lease.projection.stopProjection() }
+                runCatching { lease.stopForegroundService() }
+            }
+            if (error is HostBridgeException) throw error
             throw HostBridgeException(
                 code = AndroidMediaErrorCode.LIVE_CAPTURE_START_FAILED,
                 message = "Android could not start screen capture.",
                 cause = error,
             )
         }
-        active = session
-        return mapOf("captureId" to session.id)
     }
 
     fun stop(captureId: String): Map<String, Any?> {
-        val session = requireSession(captureId)
-        val output = session.stop()
-        active = null
-        return output
+        val session = consumeSession(captureId)
+        return session.stop()
     }
 
     fun cancel(captureId: String) {
-        val session = requireSession(captureId)
+        val session = consumeSession(captureId)
         session.cancel()
-        active = null
     }
 
     fun dispose() {
-        active?.cancel()
-        active = null
+        val pendingToCancel: PendingStart?
+        val activeToCancel: Session?
+        synchronized(stateLock) {
+            disposed = true
+            pendingToCancel = pendingStart
+            pendingToCancel?.cancellation?.set(true)
+            activeToCancel = active
+            active = null
+        }
+        pendingToCancel?.let { environment.cancelPendingAcquisition(it.requestId) }
+        activeToCancel?.cancel()
     }
 
-    private fun requireSession(captureId: String): Session {
+    private fun consumeSession(captureId: String): Session {
         if (captureId.isBlank()) {
             throw HostBridgeException(
                 code = AndroidMediaErrorCode.INVALID_ARGUMENTS,
                 message = "A captureId is required.",
             )
         }
-        val session = active
-        if (session == null || session.id != captureId) {
-            throw HostBridgeException(
-                code = AndroidMediaErrorCode.LIVE_CAPTURE_NOT_FOUND,
-                message = "The requested live capture is no longer active.",
-            )
+        return synchronized(stateLock) {
+            val session = active
+            if (session == null || session.id != captureId) {
+                throw HostBridgeException(
+                    code = AndroidMediaErrorCode.LIVE_CAPTURE_NOT_FOUND,
+                    message = "The requested live capture is no longer active.",
+                )
+            }
+            active = null
+            session
         }
-        return session
     }
 
     private fun validate(options: Options) {
@@ -135,34 +303,38 @@ internal class AndroidScreenCapture(private val activity: Activity) {
         }
     }
 
+    private class PendingStart(
+        val requestId: String,
+        val cancellation: AtomicBoolean = AtomicBoolean(false),
+    )
+
     private class Session(
-        private val activity: Activity,
-        private val projection: MediaProjection,
+        private val environment: CaptureEnvironment,
+        private val lease: CaptureProjectionLease,
         private val options: Options,
     ) {
         val id: String = UUID.randomUUID().toString()
-        private val handler = Handler(Looper.getMainLooper())
-        private var recorder: MediaRecorder? = null
-        private var display: VirtualDisplay? = null
+        private val sessionLock = Any()
+        private val timer = environment.createTimer()
+        private var timerHandle: CaptureTimerHandle? = null
+        private var recorder: CaptureMediaRecorder? = null
+        private var display: CaptureVirtualDisplay? = null
         private var output: File? = null
         private var started = false
         private var finished = false
 
-        private val projectionCallback =
-            object : MediaProjection.Callback() {
-                override fun onStop() {
-                    synchronized(this@Session) {
-                        if (!finished) finish(deleteOutput = false)
-                    }
-                }
-            }
-
         fun prepareAndStart() {
-            synchronized(this) {
-                val metrics = activity.resources.displayMetrics
+            synchronized(sessionLock) {
+                if (finished) {
+                    throw HostBridgeException(
+                        code = AndroidMediaErrorCode.LIVE_CAPTURE_START_FAILED,
+                        message = "The screen-capture foreground service stopped unexpectedly.",
+                    )
+                }
+                val metrics = environment.displayMetrics()
                 val width = min(options.maxWidth, max(160, metrics.widthPixels))
                 val height = min(options.maxHeight, max(160, metrics.heightPixels))
-                val directory = File(activity.cacheDir, "live-captures")
+                val directory = environment.cacheDirectory()
                 if (!directory.mkdirs() && !directory.isDirectory) {
                     throw HostBridgeException(
                         code = AndroidMediaErrorCode.CACHE_UNAVAILABLE,
@@ -170,46 +342,63 @@ internal class AndroidScreenCapture(private val activity: Activity) {
                     )
                 }
                 val target = File(directory, "$id.mp4")
-                val mediaRecorder = MediaRecorder()
-                mediaRecorder.setVideoSource(MediaRecorder.VideoSource.SURFACE)
-                mediaRecorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-                mediaRecorder.setVideoEncoder(MediaRecorder.VideoEncoder.H264)
-                mediaRecorder.setVideoEncodingBitRate(
-                    min(8_000_000, max(1_000_000, width * height * options.framesPerSecond / 2)),
-                )
-                mediaRecorder.setVideoFrameRate(options.framesPerSecond)
-                mediaRecorder.setVideoSize(width, height)
-                mediaRecorder.setOutputFile(target.path)
-                mediaRecorder.prepare()
-                projection.registerCallback(projectionCallback, handler)
-                val virtualDisplay = projection.createVirtualDisplay(
-                    "Stitcher live capture",
-                    width,
-                    height,
-                    metrics.densityDpi,
-                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                    mediaRecorder.surface,
-                    null,
-                    handler,
-                ) ?: throw IllegalStateException("MediaProjection returned no display")
-                mediaRecorder.start()
-                recorder = mediaRecorder
-                display = virtualDisplay
                 output = target
-                started = true
-                handler.postDelayed({
-                    synchronized(this@Session) {
-                        if (!finished) finish(deleteOutput = false)
+                val mediaRecorder = environment.createMediaRecorder()
+                recorder = mediaRecorder
+                mediaRecorder.configure(
+                    width = width,
+                    height = height,
+                    framesPerSecond = options.framesPerSecond,
+                    bitRate =
+                        min(
+                            8_000_000,
+                            max(1_000_000, width * height * options.framesPerSecond / 2),
+                        ),
+                    outputPath = target.path,
+                )
+                mediaRecorder.prepare()
+                lease.projection.registerStopCallback {
+                    synchronized(sessionLock) {
+                        if (!finished) finishLocked(deleteOutput = false)
                     }
-                }, options.maxDurationMillis)
+                }
+                val virtualDisplay =
+                    lease.projection.createVirtualDisplay(
+                        width = width,
+                        height = height,
+                        densityDpi = metrics.densityDpi,
+                        surface = mediaRecorder.surface,
+                    ) ?: throw IllegalStateException("MediaProjection returned no display")
+                display = virtualDisplay
+                if (!lease.isActive()) {
+                    throw HostBridgeException(
+                        code = AndroidMediaErrorCode.LIVE_CAPTURE_START_FAILED,
+                        message = "The screen-capture foreground service stopped unexpectedly.",
+                    )
+                }
+                mediaRecorder.start()
+                started = true
+                timerHandle =
+                    timer.schedule(options.maxDurationMillis) {
+                        synchronized(sessionLock) {
+                            if (!finished) finishLocked(deleteOutput = false)
+                        }
+                    }
+            }
+        }
+
+        fun onForegroundServiceStopped() {
+            synchronized(sessionLock) {
+                if (!finished) finishLocked(deleteOutput = false)
             }
         }
 
         fun stop(): Map<String, Any?> {
-            synchronized(this) {
-                if (!finished) finish(deleteOutput = false)
+            synchronized(sessionLock) {
+                if (!finished) finishLocked(deleteOutput = false)
                 val file = output
                 if (file == null || !file.isFile || file.length() <= 0L) {
+                    runCatching { file?.delete() }
                     throw HostBridgeException(
                         code = AndroidMediaErrorCode.LIVE_CAPTURE_FAILED,
                         message = "Android did not produce a live-capture recording.",
@@ -224,15 +413,20 @@ internal class AndroidScreenCapture(private val activity: Activity) {
         }
 
         fun cancel() {
-            synchronized(this) {
-                if (!finished) finish(deleteOutput = true)
+            synchronized(sessionLock) {
+                if (!finished) {
+                    finishLocked(deleteOutput = true)
+                } else {
+                    runCatching { output?.delete() }
+                }
             }
         }
 
-        private fun finish(deleteOutput: Boolean) {
+        private fun finishLocked(deleteOutput: Boolean) {
             if (finished) return
             finished = true
-            handler.removeCallbacksAndMessages(null)
+            runCatching { timerHandle?.cancel() }
+            timerHandle = null
             runCatching {
                 if (started) recorder?.stop()
             }
@@ -241,16 +435,17 @@ internal class AndroidScreenCapture(private val activity: Activity) {
             recorder = null
             runCatching { display?.release() }
             display = null
-            runCatching { projection.unregisterCallback(projectionCallback) }
-            runCatching { projection.stop() }
+            runCatching { lease.projection.unregisterStopCallback() }
+            runCatching { lease.projection.stopProjection() }
+            runCatching { lease.stopForegroundService() }
             if (deleteOutput) runCatching { output?.delete() }
         }
     }
 
     companion object {
-        private const val MIN_DURATION_MILLIS = 1_000L
-        private const val MAX_DURATION_MILLIS = 5L * 60L * 1_000L
-        private const val MAX_DIMENSION = 2_560
+        internal const val MIN_DURATION_MILLIS = 1_000L
+        internal const val MAX_DURATION_MILLIS = 5L * 60L * 1_000L
+        internal const val MAX_DIMENSION = 2_560
 
         fun permissionIntent(context: Context): Intent {
             val manager =
@@ -262,5 +457,187 @@ internal class AndroidScreenCapture(private val activity: Activity) {
                     )
             return manager.createScreenCaptureIntent()
         }
+    }
+}
+
+private class AndroidCaptureEnvironment(
+    private val activity: Activity,
+) : CaptureEnvironment {
+    private val appContext: Context = activity.applicationContext
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    override fun ensureMediaProjectionSupported() {
+        if (appContext.getSystemService(Context.MEDIA_PROJECTION_SERVICE) !is MediaProjectionManager) {
+            throw HostBridgeException(
+                code = AndroidMediaErrorCode.UNSUPPORTED_API,
+                message = "Android MediaProjection is not available on this device.",
+            )
+        }
+    }
+
+    override fun acquireProjection(
+        requestId: String,
+        resultCode: Int,
+        consentToken: Any,
+        cancellation: AtomicBoolean,
+        onServiceUnexpectedStop: () -> Unit,
+    ): CaptureProjectionLease {
+        val resultData =
+            consentToken as? Intent
+                ?: throw HostBridgeException(
+                    code = AndroidMediaErrorCode.PERMISSION_DENIED,
+                    message = "Screen-capture permission was not granted.",
+                )
+        val lease =
+            MediaProjectionForegroundService.acquireProjection(
+                context = appContext,
+                requestId = requestId,
+                resultCode = resultCode,
+                resultData = resultData,
+                cancellation = cancellation,
+                onServiceUnexpectedStop = onServiceUnexpectedStop,
+            )
+        return AndroidCaptureProjectionLease(lease, mainHandler)
+    }
+
+    override fun cancelPendingAcquisition(requestId: String) {
+        MediaProjectionForegroundService.cancelPending(requestId)
+    }
+
+    override fun displayMetrics(): CaptureDisplayMetrics {
+        val metrics = activity.resources.displayMetrics
+        return CaptureDisplayMetrics(
+            widthPixels = metrics.widthPixels,
+            heightPixels = metrics.heightPixels,
+            densityDpi = metrics.densityDpi,
+        )
+    }
+
+    override fun cacheDirectory(): File = File(appContext.cacheDir, "live-captures")
+
+    override fun createMediaRecorder(): CaptureMediaRecorder {
+        val recorder =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                MediaRecorder(appContext)
+            } else {
+                @Suppress("DEPRECATION")
+                MediaRecorder()
+            }
+        return AndroidCaptureMediaRecorder(recorder)
+    }
+
+    override fun createTimer(): CaptureTimer =
+        object : CaptureTimer {
+            override fun schedule(delayMillis: Long, action: () -> Unit): CaptureTimerHandle {
+                val runnable = Runnable { action() }
+                mainHandler.postDelayed(runnable, delayMillis)
+                return CaptureTimerHandle { mainHandler.removeCallbacks(runnable) }
+            }
+        }
+}
+
+private class AndroidCaptureProjectionLease(
+    private val lease: ForegroundProjectionLease<MediaProjection>,
+    private val mainHandler: Handler,
+) : CaptureProjectionLease {
+    override val projection: CaptureProjectionSession =
+        AndroidCaptureProjectionSession(lease.projection, mainHandler)
+
+    override fun isActive(): Boolean = lease.isActive()
+
+    override fun stopForegroundService() {
+        lease.stopService()
+    }
+}
+
+private class AndroidCaptureProjectionSession(
+    private val projection: MediaProjection,
+    private val mainHandler: Handler,
+) : CaptureProjectionSession {
+    private var registeredCallback: MediaProjection.Callback? = null
+
+    override fun registerStopCallback(onStop: () -> Unit) {
+        val callback =
+            object : MediaProjection.Callback() {
+                override fun onStop() {
+                    onStop()
+                }
+            }
+        registeredCallback = callback
+        projection.registerCallback(callback, mainHandler)
+    }
+
+    override fun unregisterStopCallback() {
+        val callback = registeredCallback ?: return
+        registeredCallback = null
+        projection.unregisterCallback(callback)
+    }
+
+    override fun createVirtualDisplay(
+        width: Int,
+        height: Int,
+        densityDpi: Int,
+        surface: Any?,
+    ): CaptureVirtualDisplay? {
+        val androidSurface = surface as? Surface ?: return null
+        val virtualDisplay =
+            projection.createVirtualDisplay(
+                "Stitcher live capture",
+                width,
+                height,
+                densityDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                androidSurface,
+                null,
+                mainHandler,
+            ) ?: return null
+        return CaptureVirtualDisplay { virtualDisplay.release() }
+    }
+
+    override fun stopProjection() {
+        projection.stop()
+    }
+}
+
+private class AndroidCaptureMediaRecorder(
+    private val recorder: MediaRecorder,
+) : CaptureMediaRecorder {
+    override val surface: Any?
+        get() = recorder.surface
+
+    override fun configure(
+        width: Int,
+        height: Int,
+        framesPerSecond: Int,
+        bitRate: Int,
+        outputPath: String,
+    ) {
+        recorder.setVideoSource(MediaRecorder.VideoSource.SURFACE)
+        recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+        recorder.setVideoEncoder(MediaRecorder.VideoEncoder.H264)
+        recorder.setVideoEncodingBitRate(bitRate)
+        recorder.setVideoFrameRate(framesPerSecond)
+        recorder.setVideoSize(width, height)
+        recorder.setOutputFile(outputPath)
+    }
+
+    override fun prepare() {
+        recorder.prepare()
+    }
+
+    override fun start() {
+        recorder.start()
+    }
+
+    override fun stop() {
+        recorder.stop()
+    }
+
+    override fun reset() {
+        recorder.reset()
+    }
+
+    override fun release() {
+        recorder.release()
     }
 }

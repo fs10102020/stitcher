@@ -1870,4 +1870,118 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get dropImagesToImport => 'Drop images to import';
+
+  @override
+  String get advancedToolsImportIntoStitcher => 'Import into Stitcher';
+
+  @override
+  String get advancedToolsImportRecording => 'Import recording into Stitcher';
+
+  @override
+  String get importVideoStagingUnavailable =>
+      'Recording staging is unavailable on this platform. Install the media tools or select screenshots manually.';
+
+  @override
+  String get importVideoDirectStagingUnsupported =>
+      'Direct import of captured recordings is unavailable on this platform. Use \"Import screen recording\" or choose images manually.';
+
+  @override
+  String get importVideoBackendUnavailable =>
+      'Desktop video import requires FFmpeg and FFprobe. Install both tools or configure STITCHER_FFMPEG and STITCHER_FFPROBE.';
+
+  @override
+  String get importVideoSourceMissing =>
+      'The screen recording file is no longer available.';
+
+  @override
+  String get advancedToolsMockupFitCoverTop => 'Cover top';
+
+  @override
+  String get advancedToolsMockupFitCover => 'Cover';
+
+  @override
+  String get advancedToolsMockupFitContain => 'Contain';
+
+  @override
+  String get advancedToolsMockupExport => 'Export mockup';
+
+  @override
+  String get advancedToolsMockupOpenProjectHint =>
+      'Open or create a project to export a device mockup.';
+
+  @override
+  String get advancedToolsMockupRequiresEngine =>
+      'Connect the Rust image engine to export a device mockup.';
+
+  @override
+  String get advancedToolsMockupDestinationUnavailable =>
+      'File export destination selection is unavailable on this platform.';
+
+  @override
+  String advancedToolsMockupExported(int width, int height, String path) {
+    return 'Exported mockup ($width × $height) to $path';
+  }
+
+  @override
+  String get advancedToolsOpenFolder => 'Open folder';
+
+  @override
+  String get advancedToolsConfigure => 'Configure…';
+
+  @override
+  String get advancedToolsClearConfiguration => 'Clear';
+
+  @override
+  String get advancedToolsSave => 'Save';
+
+  @override
+  String get advancedToolsCloudConfigureHint =>
+      'Configure an HTTPS sync endpoint and session token.';
+
+  @override
+  String get advancedToolsCloudNeedsProjectHint =>
+      'Open or create a project to push or pull sync data.';
+
+  @override
+  String get advancedToolsCloudEndpointLabel => 'HTTPS sync endpoint URL';
+
+  @override
+  String get advancedToolsCloudConfigTitle => 'Configure cloud synchronization';
+
+  @override
+  String get advancedToolsCloudConfigDescription =>
+      'Enter your sync server URL and a session bearer token.';
+
+  @override
+  String get advancedToolsPluginsConfigureHint =>
+      'Configure an HTTPS plugin catalog URL and session token.';
+
+  @override
+  String get advancedToolsPluginsEndpointLabel => 'HTTPS plugin catalog URL';
+
+  @override
+  String get advancedToolsPluginsConfigTitle => 'Configure plugin catalog';
+
+  @override
+  String get advancedToolsPluginsConfigDescription =>
+      'Enter your plugin catalog JSON URL and a session bearer token.';
+
+  @override
+  String advancedToolsConfiguredEndpoint(String endpoint) {
+    return 'Endpoint: $endpoint';
+  }
+
+  @override
+  String get advancedToolsBearerTokenLabel => 'Bearer token';
+
+  @override
+  String get advancedToolsBearerTokenHelper =>
+      'Kept in memory for this session only and never written to disk.';
+
+  @override
+  String get advancedToolsConfigInvalidUrl =>
+      'Enter a valid HTTPS URL without embedded credentials.';
+
+  @override
+  String get advancedToolsConfigEmptyToken => 'Enter a non-empty bearer token.';
 }

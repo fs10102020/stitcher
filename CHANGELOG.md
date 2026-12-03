@@ -133,6 +133,34 @@ and artifact evidence described in [RELEASING.md](RELEASING.md).
   to match current Phase 8/9 behavior, retracted the stale CDP pass claim in
   `RELEASE_EVIDENCE.md`, and recorded remaining Phase 8 implementation gaps in
   `PLAN.md` and `packaging/capability_matrix.json`.
+- Completed all planned Phase 8 feature implementations and local verification:
+  - Added Android `MediaProjectionForegroundService` (`foregroundServiceType="mediaProjection"`,
+    non-exported) with strict `startForeground()`-before-`getMediaProjection()`
+    readiness ordering, updated `AndroidManifest.xml`, `verify_android_package.py`,
+    and `validate_distribution.py`, and added JVM unit tests (`AndroidScreenCaptureTest`).
+  - Replaced Linux Wayland's broken `ffmpeg -f pipewire -i 0` capture with real
+    `xdg-desktop-portal` ScreenCast D-Bus negotiation + PipeWire GStreamer
+    (`gst-launch-1.0 -e pipewiresrc`) capture, and updated Windows FFmpeg live
+    capture to finalize gracefully via `'q\n'` stdin (`gdigrab` / `ddagrab`).
+  - Added real Rust device-mockup compositing (`stitch_render::mockup`), exposed
+    `export_project_mockup` over regenerated FRB bindings and `stitch-cli mockup`,
+    and upgraded Tools mockup cards into interactive mockup exports with
+    `Cover top` / `Cover` / `Contain` fit-mode selection.
+  - Added `LocalVideoStagingService` across desktop and Android and wired
+    `AdvancedToolsScreen` live-capture video and web-capture PNG handoffs
+    directly into `ManualImportScreen` with safe temporary-file ownership transfer.
+  - Added runtime-configurable HTTPS + session-only bearer-token desktop Cloud
+    Sync and Plugin Catalog services (`ConfigurableDesktopCloudSyncService`,
+    `ConfigurableDesktopPluginCatalogService`) and Tools configuration dialogs
+    that remember only non-secret endpoint URLs and redact tokens in `toString()`.
+  - Scaffolded the `apps/stitcher/ios/` Flutter Runner target, added
+    `packages/stitcher_ios/ios/stitcher_ios.podspec`, and added static iOS
+    target validation tests (`packaging/tests/test_ios_target.py`).
+  - Fixed `stitch-cli benchmark` fixture discovery to skip non-benchmark
+    sub-manifests (`codecs`, `color-reference`, `opencv-reference`), updated
+    `video_fixture_test.dart` to compare decoded PNG pixel samples across host
+    FFmpeg/zlib versions, and passed all Rust, Flutter, Android host, packaging,
+    fixture, Linux integration, receipt, and targeted LCOV coverage gates.
 
 ## 0.1.0 Metadata Baseline
 

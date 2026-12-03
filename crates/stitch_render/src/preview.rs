@@ -17,11 +17,11 @@ use crate::annotations::{
 use crate::compositing::CompositeOptions;
 use crate::error::RenderError;
 use crate::tiled_canvas::{
-    apply_border, apply_scaled_reconstruction_regions, atomic_save_png, blend_pixel, build_layout,
-    build_reconstruction_regions, document_view, effective_border_width, has_png_signature,
-    png_row_pixel, project_sources, rgba_bytes, seam_y_at, shifted_annotations,
-    source_pixel_is_visible, validate_render_request, validate_source_dimensions, CanvasLayout,
-    PlacedSource, ViewRect,
+    annotation_intersects_view, apply_border, apply_scaled_reconstruction_regions, atomic_save_png,
+    blend_pixel, build_layout, build_reconstruction_regions_for_view, document_view,
+    effective_border_width, has_png_signature, png_row_pixel, project_sources,
+    rectangles_intersect, rgba_bytes, seam_y_at, shifted_annotations, source_pixel_is_visible,
+    validate_render_request, validate_source_dimensions, CanvasLayout, PlacedSource, ViewRect,
 };
 
 const PREVIEW_MAX_DIMENSION: u32 = 4096;
@@ -32,6 +32,14 @@ pub fn render_preview(
     max_dimension: u32,
 ) -> Result<(PathBuf, u32, u32), RenderError> {
     render_preview_with_options(project_dir, max_dimension, true, PREVIEW_MEMORY_BUDGET)
+}
+
+pub(crate) fn preview_composite_options(doc: &ProjectDocument) -> CompositeOptions {
+    let mut options = CompositeOptions::default();
+    if doc.floating_control_mode == FloatingControlMode::PreserveEverything {
+        options.enable_floating_removal = false;
+    }
+    options
 }
 
 /// Render a document preview, optionally excluding annotations.
@@ -53,10 +61,7 @@ pub fn render_preview_with_options(
     }
     let doc = project::load_project(project_dir)
         .map_err(|error| RenderError::invalid(format!("{error:?}")))?;
-    let mut options = CompositeOptions::default();
-    if doc.floating_control_mode == FloatingControlMode::PreserveEverything {
-        options.enable_floating_removal = false;
-    }
+    let options = preview_composite_options(&doc);
     validate_render_request(&doc, &options)?;
     if include_annotations && options.enable_annotations {
         validate_annotations_for_render(&doc.annotations)?;
@@ -66,6 +71,58 @@ pub fn render_preview_with_options(
 
     let maximum = max_dimension.min(PREVIEW_MAX_DIMENSION);
     let scale = (f64::from(maximum) / f64::from(view.width.max(view.height))).min(1.0);
+    let preview = render_preview_image_for_view(
+        &doc,
+        project_dir,
+        &layout,
+        view,
+        view,
+        scale,
+        &options,
+        include_annotations,
+        memory_budget_bytes,
+    )?;
+    let preview_width = preview.width();
+    let preview_height = preview.height();
+
+    // A stable filename is unsafe for Flutter's FileImage cache: a project
+    // mutation can render new bytes at the same path while the UI continues
+    // displaying the old decoded image. Revisioned paths also make racing
+    // requests resolve deterministically at the widget layer.
+    let revision = Uuid::new_v4();
+    let file_name = format!("full_preview_{revision}.png");
+    let preview_path = project_dir.join("previews").join(&file_name);
+    atomic_save_png(&preview, &preview_path)?;
+    cleanup_revisioned_previews(project_dir, "full_preview_", &file_name, 4);
+    Ok((preview_path, preview_width, preview_height))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "bounded preview renderer keeps layout, crop view, scale, and budget explicit"
+)]
+pub(crate) fn render_preview_image_for_view(
+    doc: &ProjectDocument,
+    project_dir: &Path,
+    layout: &CanvasLayout,
+    view: ViewRect,
+    full_view: ViewRect,
+    scale: f64,
+    options: &CompositeOptions,
+    include_annotations: bool,
+    memory_budget_bytes: usize,
+) -> Result<RgbaImage, RenderError> {
+    if memory_budget_bytes == 0 {
+        return Err(RenderError::invalid(
+            "preview memory budget must be greater than zero",
+        ));
+    }
+    if !scale.is_finite() || scale <= 0.0 {
+        return Err(RenderError::invalid(
+            "preview scale must be finite and greater than zero",
+        ));
+    }
+
     let preview_width = scaled_dimension(view.width, scale);
     let preview_height = scaled_dimension(view.height, scale);
     let preview_bytes = rgba_bytes(preview_width, preview_height)?;
@@ -75,8 +132,13 @@ pub fn render_preview_with_options(
         )));
     }
 
-    let sources = project_sources(project_dir, &doc);
-    let floating_policy = FloatingMaskPolicy::for_document(&doc);
+    let is_sub_view = view.x != full_view.x
+        || view.y != full_view.y
+        || view.width != full_view.width
+        || view.height != full_view.height;
+
+    let sources = project_sources(project_dir, doc);
+    let floating_policy = FloatingMaskPolicy::for_document(doc);
     let mut preview = RgbaImage::from_pixel(
         preview_width,
         preview_height,
@@ -89,6 +151,11 @@ pub fn render_preview_with_options(
                 placement.source_index
             ))
         })?;
+        if is_sub_view
+            && !rectangles_intersect(placement.x, placement.y, source.width, source.height, view)
+        {
+            continue;
+        }
         let scaled_width = scaled_dimension(source.width, scale);
         let scaled_height = scaled_dimension(source.height, scale);
         let resized = decode_preview_source(
@@ -104,16 +171,24 @@ pub fn render_preview_with_options(
             &resized,
             source,
             placement,
-            &doc,
-            &layout,
+            doc,
+            layout,
             view,
             scale,
-            &options,
+            options,
             &floating_policy,
         );
     }
 
-    let reconstruction = build_reconstruction_regions(&sources, &doc, &layout, &options, || false)?;
+    let mut never_cancelled = || false;
+    let reconstruction = build_reconstruction_regions_for_view(
+        &sources,
+        doc,
+        layout,
+        options,
+        is_sub_view.then_some(view),
+        &mut never_cancelled,
+    )?;
     let reconstruction_bytes = reconstruction.iter().try_fold(0usize, |total, region| {
         rgba_bytes(region.pixels.width(), region.pixels.height()).and_then(|bytes| {
             total.checked_add(bytes).ok_or_else(|| {
@@ -150,36 +225,87 @@ pub fn render_preview_with_options(
                 "bounded preview annotations require {annotation_peak} bytes, exceeding its memory budget"
             )));
         }
-        let shifted = shifted_annotations(&doc.annotations, view.x, view.y);
-        let annotation_cache_budget = memory_budget_bytes.saturating_sub(annotation_peak);
-        render_annotations_with_assets_at(
-            &mut preview,
-            &shifted,
-            scale,
-            Some(project_dir),
-            &mut AnnotationAssetCache::with_limit(annotation_cache_budget),
-            (view.x as f64, view.y as f64),
-        )?;
+        let filtered;
+        let active_annotations = if is_sub_view {
+            filtered = doc
+                .annotations
+                .iter()
+                .filter(|annotation| annotation_intersects_view(annotation, view))
+                .cloned()
+                .collect::<Vec<_>>();
+            &filtered
+        } else {
+            &doc.annotations
+        };
+        if !active_annotations.is_empty() {
+            let shifted = shifted_annotations(active_annotations, view.x, view.y);
+            let annotation_cache_budget = memory_budget_bytes.saturating_sub(annotation_peak);
+            render_annotations_with_assets_at(
+                &mut preview,
+                &shifted,
+                scale,
+                Some(project_dir),
+                &mut AnnotationAssetCache::with_limit(annotation_cache_budget),
+                (view.x as f64, view.y as f64),
+            )?;
+        }
     }
-    apply_border(
-        &mut preview,
-        0,
-        preview_width,
-        preview_height,
-        effective_border_width(&options, doc.export_settings.include_borders),
-        options.border_color,
-    );
+    let border_width = effective_border_width(options, doc.export_settings.include_borders);
+    if border_width > 0 {
+        if !is_sub_view {
+            apply_border(
+                &mut preview,
+                0,
+                preview_width,
+                preview_height,
+                border_width,
+                options.border_color,
+            );
+        } else {
+            apply_sub_view_border(
+                &mut preview,
+                view,
+                full_view,
+                border_width,
+                options.border_color,
+            );
+        }
+    }
 
-    // A stable filename is unsafe for Flutter's FileImage cache: a project
-    // mutation can render new bytes at the same path while the UI continues
-    // displaying the old decoded image. Revisioned paths also make racing
-    // requests resolve deterministically at the widget layer.
-    let revision = Uuid::new_v4();
-    let file_name = format!("full_preview_{revision}.png");
-    let preview_path = project_dir.join("previews").join(&file_name);
-    atomic_save_png(&preview, &preview_path)?;
-    cleanup_revisioned_previews(project_dir, "full_preview_", &file_name, 4);
-    Ok((preview_path, preview_width, preview_height))
+    Ok(preview)
+}
+
+fn apply_sub_view_border(
+    preview: &mut RgbaImage,
+    view: ViewRect,
+    full_view: ViewRect,
+    border_width: u32,
+    color: [u8; 4],
+) {
+    let width = preview.width();
+    let height = preview.height();
+    let border = border_width.min(width.div_ceil(2)).min(height.div_ceil(2));
+    if border == 0 {
+        return;
+    }
+    let paint_left = view.x == full_view.x;
+    let paint_top = view.y == full_view.y;
+    let paint_right = view.x.saturating_add(i64::from(view.width))
+        == full_view.x.saturating_add(i64::from(full_view.width));
+    let paint_bottom = view.y.saturating_add(i64::from(view.height))
+        == full_view.y.saturating_add(i64::from(full_view.height));
+    let color = Rgba(color);
+    for y in 0..height {
+        let on_top = paint_top && y < border;
+        let on_bottom = paint_bottom && y >= height.saturating_sub(border);
+        for x in 0..width {
+            let on_left = paint_left && x < border;
+            let on_right = paint_right && x >= width.saturating_sub(border);
+            if on_top || on_bottom || on_left || on_right {
+                preview.put_pixel(x, y, color);
+            }
+        }
+    }
 }
 
 #[expect(
@@ -382,7 +508,7 @@ fn decode_png_preview_streaming(
     Ok(output)
 }
 
-fn scaled_dimension(dimension: u32, scale: f64) -> u32 {
+pub(crate) fn scaled_dimension(dimension: u32, scale: f64) -> u32 {
     (f64::from(dimension) * scale).round().max(1.0) as u32
 }
 

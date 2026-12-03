@@ -16,6 +16,8 @@ ANDROID_PACKAGE_ID = "com.stitcher.stitcher"
 EXPECTED_ABIS = ("armeabi-v7a", "arm64-v8a", "x86_64")
 EXPECTED_PERMISSIONS = frozenset(
     {
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION",
         "android.permission.READ_EXTERNAL_STORAGE",
         "android.permission.READ_MEDIA_IMAGES",
         "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",

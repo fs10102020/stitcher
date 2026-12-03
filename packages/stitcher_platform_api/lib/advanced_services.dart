@@ -173,6 +173,49 @@ abstract interface class ProjectCloudSyncService {
   });
 }
 
+String _redactUriCredentials(Uri uri) {
+  if (uri.userInfo.isEmpty) return uri.toString();
+  try {
+    return uri.replace(userInfo: 'REDACTED').toString();
+  } catch (_) {
+    return '${uri.scheme}://[REDACTED]';
+  }
+}
+
+/// Non-persisted endpoint and bearer-token configuration for project cloud sync.
+///
+/// [toString] redacts [bearerToken] and any URI user info so credentials cannot
+/// leak into logs or diagnostics.
+class CloudSyncEndpointConfig {
+  final Uri endpoint;
+  final String bearerToken;
+
+  const CloudSyncEndpointConfig({
+    required this.endpoint,
+    required this.bearerToken,
+  });
+
+  @override
+  String toString() =>
+      'CloudSyncEndpointConfig(endpoint: ${_redactUriCredentials(endpoint)}, bearerToken: [REDACTED])';
+}
+
+/// Runtime-configurable project cloud sync service.
+///
+/// Implementations retain credentials in memory only, enforce HTTPS and a
+/// non-empty bearer token in production, and never expose the raw token back
+/// out through getters or [toString].
+abstract interface class ConfigurableProjectCloudSyncService
+    implements ProjectCloudSyncService {
+  Uri? get configuredEndpoint;
+
+  bool get hasBearerToken;
+
+  void configure({required Uri endpoint, required String bearerToken});
+
+  void clearConfiguration();
+}
+
 class PluginManifest {
   final String id;
   final String name;
@@ -209,6 +252,40 @@ abstract interface class PluginCatalogService {
     PluginManifest manifest, {
     ServiceCancellationToken? cancellationToken,
   });
+}
+
+/// Non-persisted endpoint and bearer-token configuration for a plugin catalog.
+///
+/// [toString] redacts [bearerToken] and any URI user info so credentials cannot
+/// leak into logs or diagnostics.
+class PluginCatalogEndpointConfig {
+  final Uri catalogUri;
+  final String bearerToken;
+
+  const PluginCatalogEndpointConfig({
+    required this.catalogUri,
+    required this.bearerToken,
+  });
+
+  @override
+  String toString() =>
+      'PluginCatalogEndpointConfig(catalogUri: ${_redactUriCredentials(catalogUri)}, bearerToken: [REDACTED])';
+}
+
+/// Runtime-configurable plugin catalog service.
+///
+/// Implementations retain credentials in memory only, enforce HTTPS and a
+/// non-empty bearer token in production, and never expose the raw token back
+/// out through getters or [toString].
+abstract interface class ConfigurablePluginCatalogService
+    implements PluginCatalogService {
+  Uri? get configuredCatalogUri;
+
+  bool get hasBearerToken;
+
+  void configure({required Uri catalogUri, required String bearerToken});
+
+  void clearConfiguration();
 }
 
 class DeviceMockupDefinition {

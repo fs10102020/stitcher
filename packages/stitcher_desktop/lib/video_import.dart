@@ -155,7 +155,7 @@ class DesktopVideoProbe {
   const DesktopVideoProbe({required this.durationMs, required this.transfer});
 }
 
-class DesktopVideoImportService implements VideoImportService {
+class DesktopVideoImportService implements LocalVideoStagingService {
   final StitchPlatform platform;
   final String? ffmpegExecutable;
   final String? ffprobeExecutable;
@@ -178,13 +178,10 @@ class DesktopVideoImportService implements VideoImportService {
       ffmpegExecutable?.trim().isNotEmpty == true &&
       ffprobeExecutable?.trim().isNotEmpty == true;
 
-  @override
-  Future<VideoImportBatch?> pickVideo({
-    int maximumFrames = 120,
-    int byteQuota = defaultVideoImportByteQuota,
-    VideoImportCancellationToken? cancellationToken,
-    void Function(VideoImportProgress progress)? onProgress,
-  }) async {
+  void _validateStagingRequest({
+    required int maximumFrames,
+    required int byteQuota,
+  }) {
     if (maximumFrames < 2) {
       throw const PlatformServiceException(
         code: 'invalid_video_frame_limit',
@@ -204,17 +201,51 @@ class DesktopVideoImportService implements VideoImportService {
             'Desktop video import requires FFmpeg and FFprobe. Install both tools or configure STITCHER_FFMPEG and STITCHER_FFPROBE.',
       );
     }
-    final effectiveMaximum = maximumFrames.clamp(2, 120).toInt();
+  }
 
+  @override
+  Future<VideoImportBatch?> pickVideo({
+    int maximumFrames = 120,
+    int byteQuota = defaultVideoImportByteQuota,
+    VideoImportCancellationToken? cancellationToken,
+    void Function(VideoImportProgress progress)? onProgress,
+  }) async {
+    _validateStagingRequest(maximumFrames: maximumFrames, byteQuota: byteQuota);
     final selectedPath = await picker();
     if (selectedPath == null) return null;
+    return stageVideoFile(
+      selectedPath,
+      maximumFrames: maximumFrames,
+      byteQuota: byteQuota,
+      cancellationToken: cancellationToken,
+      onProgress: onProgress,
+    );
+  }
+
+  @override
+  Future<VideoImportBatch> stageVideoFile(
+    String localPath, {
+    int maximumFrames = 120,
+    int byteQuota = defaultVideoImportByteQuota,
+    VideoImportCancellationToken? cancellationToken,
+    void Function(VideoImportProgress progress)? onProgress,
+  }) async {
+    _validateStagingRequest(maximumFrames: maximumFrames, byteQuota: byteQuota);
+    final effectiveMaximum = maximumFrames.clamp(2, 120).toInt();
     if (cancellationToken?.isCancelled ?? false) {
       throw const PlatformServiceException(
         code: 'video_import_cancelled',
         message: 'Video frame extraction was cancelled.',
       );
     }
-    final source = File(p.normalize(p.absolute(selectedPath)));
+    final trimmed = localPath.trim();
+    if (trimmed.isEmpty) {
+      throw const PlatformServiceException(
+        code: 'video_source_missing',
+        message: 'The selected screen recording is no longer available.',
+      );
+    }
+    final source = File(p.normalize(p.absolute(trimmed)));
     if (!await source.exists()) {
       throw const PlatformServiceException(
         code: 'video_source_missing',

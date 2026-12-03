@@ -412,4 +412,49 @@ void main() {
     );
     expect(extractionArguments, contains('smpte2084'));
   });
+
+  test(
+    'stageVideoFile bypasses picker and extracts frames from a local recording',
+    () async {
+      final root = await Directory.systemTemp.createTemp(
+        'stitcher-video-stage-test-',
+      );
+      addTearDown(() async {
+        if (await root.exists()) await root.delete(recursive: true);
+      });
+      final source = File(p.join(root.path, 'live-capture.mp4'));
+      await source.writeAsBytes([0, 1, 2]);
+      var pickerCalled = false;
+
+      late _StagingProcess staging;
+      final service = DesktopVideoImportService(
+        platform: StitchPlatform.linux,
+        ffmpegExecutable: 'fake-ffmpeg',
+        ffprobeExecutable: 'fake-ffprobe',
+        picker: () async {
+          pickerCalled = true;
+          return null;
+        },
+        temporaryRoot: () async => Directory(p.join(root.path, 'temporary')),
+        processRunner: (_, __) async =>
+            ProcessResult(1, 0, '{"format":{"duration":"0.500"}}', ''),
+        processStarter: (_, arguments) async {
+          staging = _StagingProcess(
+            Directory(p.dirname(arguments.last)),
+            2,
+            16,
+          );
+          unawaited(staging.stage());
+          return staging;
+        },
+      );
+
+      final batch = await service.stageVideoFile(source.path, maximumFrames: 8);
+      expect(pickerCalled, isFalse);
+      expect(batch.displayName, 'live-capture');
+      expect(batch.originalReference, p.normalize(p.absolute(source.path)));
+      expect(batch.frames, hasLength(2));
+      expect(batch.frames.every((frame) => frame.asset.isTemporary), isTrue);
+    },
+  );
 }

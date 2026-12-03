@@ -7,8 +7,13 @@ import 'dart:ui' as ui;
 import 'package:convert/convert.dart';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 import 'package:stitcher_platform_api/stitcher_platform_api.dart';
 import 'package:uuid/uuid.dart';
+
+import 'wayland_screen_cast.dart';
+
+export 'wayland_screen_cast.dart';
 
 typedef DesktopProcessRunner =
     Future<ProcessResult> Function(String executable, List<String> arguments);
@@ -20,39 +25,86 @@ const _maxCloudFileBytes = 512 * 1024 * 1024;
 const _maxPluginCatalogBytes = 1024 * 1024;
 const _maxPluginArtifactBytes = 256 * 1024 * 1024;
 
-/// Streams a bounded desktop screen capture to an FFmpeg-owned file.
+/// Windows FFmpeg screen-capture input mode.
 ///
-/// Linux prefers PipeWire on Wayland and uses X11 capture otherwise. Windows
-/// uses the Desktop Duplication-compatible `gdigrab` input. This is an
-/// adapter fallback: native Windows Graphics Capture and Android
-/// MediaProjection use the same [LiveCaptureService] contract when their host
-/// plugins are installed.
+/// [gdigrab] works universally across desktop, RDP, and headless Windows CI
+/// runners without requiring D3D11/DXGI Desktop Duplication. [ddagrab] uses
+/// FFmpeg's DXGI Desktop Duplication filter (`-filter_complex
+/// ddagrab=...,hwdownload,format=bgra`), which requires a D3D11 display output.
+enum WindowsCaptureInput { gdigrab, ddagrab }
+
+/// Streams a bounded desktop screen capture to a media-tool-owned MP4 file.
+///
+/// - Linux Wayland negotiates a ScreenCast session over D-Bus
+///   (`org.freedesktop.portal.ScreenCast`) and captures the PipeWire stream via
+///   `gst-launch-1.0 -e pipewiresrc path=<node_id> ...` (connecting directly via
+///   the PipeWire daemon socket because Dart `Process.start` marks non-stdio
+///   FDs `O_CLOEXEC` and cannot inherit `OpenPipeWireRemote` FDs), using a
+///   bounded duration timer that sends `SIGINT` so `-e` flushes EOS and writes
+///   a valid `moov` atom.
+/// - Linux X11 captures through FFmpeg `x11grab`.
+/// - Windows defaults to FFmpeg `gdigrab` (`LiveCaptureBackend.ffmpegFallback`)
+///   or uses `ddagrab` (`LiveCaptureBackend.windowsGraphicsCapture`) when
+///   explicitly configured, and stops cleanly by writing `'q\n'` to FFmpeg's
+///   `stdin` before falling back to `process.kill()` on timeout.
 class DesktopLiveCaptureService implements LiveCaptureService {
   final StitchPlatform platform;
   final String? ffmpegExecutable;
+  final String? gstLaunchExecutable;
+  final WindowsCaptureInput windowsCaptureInput;
   final Future<Directory> Function() temporaryDirectory;
   final Future<Process> Function(String executable, List<String> arguments)
   _processStarter;
+  final WaylandScreenCastPortal? _waylandPortal;
+  final bool? _isWaylandOverride;
+  final Map<String, String> _environment;
+  final Duration _stopTimeout;
 
   DesktopLiveCaptureService({
     required this.platform,
     required this.ffmpegExecutable,
+    this.gstLaunchExecutable,
+    this.windowsCaptureInput = WindowsCaptureInput.gdigrab,
     this.temporaryDirectory = _defaultTemporaryDirectory,
     Future<Process> Function(String executable, List<String> arguments)?
     processStarter,
-  }) : _processStarter = processStarter ?? Process.start;
+    WaylandScreenCastPortal? waylandPortal,
+    bool? isWayland,
+    Map<String, String>? environment,
+    Duration stopTimeout = const Duration(seconds: 5),
+  }) : _processStarter = processStarter ?? Process.start,
+       _waylandPortal = waylandPortal,
+       _isWaylandOverride = isWayland,
+       _environment = environment ?? Platform.environment,
+       _stopTimeout = stopTimeout;
+
+  bool get _isWayland =>
+      platform == StitchPlatform.linux &&
+      (_isWaylandOverride ??
+          (_environment['WAYLAND_DISPLAY']?.isNotEmpty == true));
 
   @override
-  bool get isAvailable =>
-      ffmpegExecutable != null &&
-      (platform == StitchPlatform.linux || platform == StitchPlatform.windows);
+  bool get isAvailable {
+    if (platform == StitchPlatform.windows) {
+      return ffmpegExecutable?.isNotEmpty == true;
+    }
+    if (platform == StitchPlatform.linux) {
+      if (_isWayland) {
+        return gstLaunchExecutable?.isNotEmpty == true;
+      }
+      return ffmpegExecutable?.isNotEmpty == true;
+    }
+    return false;
+  }
 
   @override
   LiveCaptureBackend get backend {
     if (platform == StitchPlatform.windows) {
-      return LiveCaptureBackend.windowsGraphicsCapture;
+      return windowsCaptureInput == WindowsCaptureInput.ddagrab
+          ? LiveCaptureBackend.windowsGraphicsCapture
+          : LiveCaptureBackend.ffmpegFallback;
     }
-    return Platform.environment['WAYLAND_DISPLAY']?.isNotEmpty == true
+    return _isWayland
         ? LiveCaptureBackend.linuxPipeWire
         : LiveCaptureBackend.ffmpegFallback;
   }
@@ -61,22 +113,66 @@ class DesktopLiveCaptureService implements LiveCaptureService {
   Future<LiveCaptureHandle> start({
     LiveCaptureOptions options = const LiveCaptureOptions(),
   }) async {
-    final executable = ffmpegExecutable;
-    if (!isAvailable || executable == null) {
+    if (!isAvailable) {
       throw const PlatformServiceException(
         code: 'live_capture_unavailable',
         message: 'A supported desktop capture backend is not available.',
       );
     }
+    final activeBackend = backend;
     final directory = await temporaryDirectory();
     await directory.create(recursive: true);
     final output = File(
       p.join(directory.path, 'stitcher-capture-${const Uuid().v4()}.mp4'),
     );
-    final process = await _processStarter(
-      executable,
-      _arguments(options, output.path),
-    );
+
+    if (activeBackend == LiveCaptureBackend.linuxPipeWire) {
+      final gstExecutable = gstLaunchExecutable!;
+      final portal = _waylandPortal ?? DbusWaylandScreenCastPortal();
+      final session = await portal.startSession();
+      final Process process;
+      try {
+        process = await _processStarter(
+          gstExecutable,
+          _gstArguments(options, session.nodeId, output.path),
+        );
+      } catch (error) {
+        await session.close();
+        if (error is PlatformServiceException) rethrow;
+        throw PlatformServiceException(
+          code: 'live_capture_failed',
+          message: 'Could not launch GStreamer for Wayland screen capture.',
+          cause: error,
+        );
+      }
+      unawaited(process.stdout.drain<void>());
+      unawaited(process.stderr.drain<void>());
+      return _DesktopLiveCaptureHandle(
+        process: process,
+        output: output,
+        backend: activeBackend,
+        platform: platform,
+        maxDuration: options.maxDuration,
+        waylandSession: session,
+        stopTimeout: _stopTimeout,
+      );
+    }
+
+    final executable = ffmpegExecutable!;
+    final Process process;
+    try {
+      process = await _processStarter(
+        executable,
+        _ffmpegArguments(options, output.path),
+      );
+    } catch (error) {
+      if (error is PlatformServiceException) rethrow;
+      throw PlatformServiceException(
+        code: 'live_capture_failed',
+        message: 'Could not launch FFmpeg for desktop screen capture.',
+        cause: error,
+      );
+    }
     // FFmpeg must be drained continuously or a verbose backend can block on
     // its pipe before the capture reaches its duration limit.
     unawaited(process.stdout.drain<void>());
@@ -84,21 +180,63 @@ class DesktopLiveCaptureService implements LiveCaptureService {
     return _DesktopLiveCaptureHandle(
       process: process,
       output: output,
-      backend: backend,
+      backend: activeBackend,
+      platform: platform,
+      stopTimeout: _stopTimeout,
     );
   }
 
-  List<String> _arguments(LiveCaptureOptions options, String output) {
-    final size = '${options.maxWidth}x${options.maxHeight}';
-    final common = <String>[
-      '-hide_banner',
-      '-loglevel',
-      'error',
-      '-y',
-      '-t',
-      (options.maxDuration.inMilliseconds / 1000).toString(),
+  List<String> _gstArguments(
+    LiveCaptureOptions options,
+    int nodeId,
+    String output,
+  ) {
+    final width = options.maxWidth > 1 && options.maxWidth.isOdd
+        ? options.maxWidth - 1
+        : options.maxWidth;
+    final height = options.maxHeight > 1 && options.maxHeight.isOdd
+        ? options.maxHeight - 1
+        : options.maxHeight;
+    // OpenPipeWireRemote returns a Unix FD meant for sandboxed PipeWire
+    // clients, whereas Dart's Process.start sets O_CLOEXEC on non-stdio FDs.
+    // On standard desktop sessions `pipewiresrc path=<nodeId>` connects
+    // directly through the PipeWire daemon socket without FD inheritance.
+    return <String>[
+      '-e',
+      'pipewiresrc',
+      'path=$nodeId',
+      'do-timestamp=true',
+      '!',
+      'videoconvert',
+      '!',
+      'videorate',
+      '!',
+      'videoscale',
+      '!',
+      'video/x-raw,format=I420,width=$width,height=$height,framerate=${options.framesPerSecond}/1',
+      '!',
+      'x264enc',
+      'tune=zerolatency',
+      'speed-preset=veryfast',
+      '!',
+      'mp4mux',
+      '!',
+      'filesink',
+      'location=$output',
     ];
+  }
+
+  List<String> _ffmpegArguments(LiveCaptureOptions options, String output) {
+    final size = '${options.maxWidth}x${options.maxHeight}';
+    final duration = (options.maxDuration.inMilliseconds / 1000).toString();
+    final common = <String>['-hide_banner', '-loglevel', 'error', '-y'];
     final input = switch (platform) {
+      StitchPlatform.windows
+          when windowsCaptureInput == WindowsCaptureInput.ddagrab =>
+        <String>[
+          '-filter_complex',
+          'ddagrab=framerate=${options.framesPerSecond}:video_size=$size,hwdownload,format=bgra',
+        ],
       StitchPlatform.windows => <String>[
         '-f',
         'gdigrab',
@@ -109,17 +247,6 @@ class DesktopLiveCaptureService implements LiveCaptureService {
         '-i',
         'desktop',
       ],
-      StitchPlatform.linux when backend == LiveCaptureBackend.linuxPipeWire =>
-        <String>[
-          '-f',
-          'pipewire',
-          '-framerate',
-          '${options.framesPerSecond}',
-          '-video_size',
-          size,
-          '-i',
-          '0',
-        ],
       _ => <String>[
         '-f',
         'x11grab',
@@ -128,12 +255,14 @@ class DesktopLiveCaptureService implements LiveCaptureService {
         '-video_size',
         size,
         '-i',
-        '${Platform.environment['DISPLAY'] ?? ':0.0'}',
+        '${_environment['DISPLAY'] ?? ':0.0'}',
       ],
     };
     return [
       ...common,
       ...input,
+      '-t',
+      duration,
       '-an',
       '-c:v',
       'libx264',
@@ -151,14 +280,67 @@ class _DesktopLiveCaptureHandle implements LiveCaptureHandle {
   final File output;
   @override
   final LiveCaptureBackend backend;
+  final StitchPlatform platform;
+  final WaylandScreenCastSession? waylandSession;
+  final Duration stopTimeout;
   final String _id = const Uuid().v4();
+  Timer? _maxDurationTimer;
+  Timer? _killFallbackTimer;
+  bool _processExited = false;
+  bool _gracefulStopSent = false;
   Future<CapturedMedia>? _stopping;
 
   _DesktopLiveCaptureHandle({
     required this.process,
     required this.output,
     required this.backend,
-  });
+    required this.platform,
+    this.waylandSession,
+    Duration? maxDuration,
+    this.stopTimeout = const Duration(seconds: 5),
+  }) {
+    unawaited(
+      process.exitCode.then(
+        (_) {
+          _processExited = true;
+          _maxDurationTimer?.cancel();
+          _killFallbackTimer?.cancel();
+          if (waylandSession != null && _stopping == null) {
+            unawaited(waylandSession!.close());
+          }
+        },
+        onError: (_, __) {
+          _processExited = true;
+          _maxDurationTimer?.cancel();
+          _killFallbackTimer?.cancel();
+          if (waylandSession != null && _stopping == null) {
+            unawaited(waylandSession!.close());
+          }
+        },
+      ),
+    );
+    if (maxDuration != null) {
+      _maxDurationTimer = Timer(maxDuration, _handleMaxDurationReached);
+    }
+  }
+
+  void _handleMaxDurationReached() {
+    if (_processExited || _stopping != null || _gracefulStopSent) return;
+    _gracefulStopSent = true;
+    // gst-launch-1.0 -e turns SIGINT into EOS so mp4mux finalizes the moov atom.
+    try {
+      process.kill(ProcessSignal.sigint);
+    } catch (_) {
+      // Process may have already exited.
+    }
+    _killFallbackTimer ??= Timer(stopTimeout, () {
+      if (!_processExited) {
+        try {
+          process.kill();
+        } catch (_) {}
+      }
+    });
+  }
 
   @override
   String get id => _id;
@@ -172,28 +354,54 @@ class _DesktopLiveCaptureHandle implements LiveCaptureHandle {
   }
 
   Future<CapturedMedia> _finish({required bool cancelled}) async {
-    if (cancelled) {
-      if (Platform.isWindows) {
-        process.kill();
-      } else {
-        process.kill(ProcessSignal.sigterm);
+    _maxDurationTimer?.cancel();
+    _killFallbackTimer?.cancel();
+    final isWindows = platform == StitchPlatform.windows;
+
+    final int exitCode;
+    try {
+      if (cancelled) {
+        if (!_processExited) {
+          try {
+            if (isWindows) {
+              process.kill();
+            } else {
+              process.kill(ProcessSignal.sigterm);
+            }
+          } catch (_) {}
+        }
+      } else if (!_processExited && !_gracefulStopSent) {
+        _gracefulStopSent = true;
+        if (isWindows) {
+          // On Windows, sending 'q\n' to FFmpeg's stdin asks it to finalize
+          // the MP4 moov trailer cleanly instead of corrupting via TerminateProcess.
+          try {
+            process.stdin.write('q\n');
+            await process.stdin.flush();
+            await process.stdin.close();
+          } catch (_) {
+            // Process may have already exited; exitCode check below decides outcome.
+          }
+        } else {
+          try {
+            process.kill(ProcessSignal.sigint);
+          } catch (_) {}
+        }
       }
-    } else {
-      // SIGINT asks FFmpeg to write the trailer before it exits. On Windows
-      // the default kill is the only portable option exposed by dart:io.
-      if (Platform.isWindows) {
-        process.kill();
-      } else {
-        process.kill(ProcessSignal.sigint);
-      }
+      exitCode = await process.exitCode.timeout(
+        stopTimeout,
+        onTimeout: () {
+          try {
+            process.kill();
+          } catch (_) {}
+          return -1;
+        },
+      );
+    } finally {
+      _killFallbackTimer?.cancel();
+      await waylandSession?.close();
     }
-    final exitCode = await process.exitCode.timeout(
-      const Duration(seconds: 5),
-      onTimeout: () {
-        process.kill();
-        return -1;
-      },
-    );
+
     if (cancelled) {
       await _deleteOutput();
       throw const PlatformServiceException(
@@ -203,7 +411,7 @@ class _DesktopLiveCaptureHandle implements LiveCaptureHandle {
     }
     if (exitCode != 0 || !await output.exists() || await output.length() == 0) {
       await _deleteOutput();
-      throw PlatformServiceException(
+      throw const PlatformServiceException(
         code: 'live_capture_failed',
         message: 'The desktop capture backend did not produce a recording.',
       );
@@ -966,7 +1174,8 @@ class HttpProjectCloudSyncService implements ProjectCloudSyncService {
       (endpoint.scheme == 'https' ||
           (_allowInsecureHttp && endpoint.scheme == 'http')) &&
       endpoint.host.isNotEmpty &&
-      (_allowInsecureHttp || bearerToken?.trim().isNotEmpty == true);
+      endpoint.userInfo.isEmpty &&
+      (_allowInsecureHttp || _isValidBearerToken(bearerToken));
 
   @override
   Future<CloudSyncReceipt> pushProject({
@@ -1230,8 +1439,8 @@ class HttpProjectCloudSyncService implements ProjectCloudSyncService {
   }
 
   void _authorize(HttpClientRequest request) {
-    final token = bearerToken;
-    if (token != null && token.isNotEmpty) {
+    final token = bearerToken?.trim();
+    if (_isValidBearerToken(token)) {
       request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
     }
   }
@@ -1255,6 +1464,185 @@ class HttpProjectCloudSyncService implements ProjectCloudSyncService {
       );
     }
   }
+
+  @override
+  String toString() =>
+      'HttpProjectCloudSyncService(endpoint: ${_redactUriCredentials(endpoint)}, configured: $isConfigured, hasBearerToken: ${_isValidBearerToken(bearerToken)})';
+}
+
+/// Runtime-configurable desktop project cloud sync service.
+///
+/// Starts unconfigured by default and retains endpoint and bearer token only
+/// in memory for the active session.
+class ConfigurableDesktopCloudSyncService
+    implements ConfigurableProjectCloudSyncService {
+  final bool _allowInsecureHttp;
+  final HttpClient? _injectedClient;
+  final int maxJsonBytes;
+  final int maxFileBytes;
+
+  HttpProjectCloudSyncService? _activeService;
+  Uri? _configuredEndpoint;
+  bool _hasBearerToken = false;
+  bool _ownsActiveClient = false;
+
+  ConfigurableDesktopCloudSyncService({
+    Uri? initialEndpoint,
+    String? initialBearerToken,
+    HttpClient? client,
+    this.maxJsonBytes = _maxCloudJsonBytes,
+    this.maxFileBytes = _maxCloudFileBytes,
+  }) : _allowInsecureHttp = false,
+       _injectedClient = client,
+       assert(maxJsonBytes > 0),
+       assert(maxFileBytes > 0) {
+    _applyInitialConfiguration(
+      endpoint: initialEndpoint,
+      bearerToken: initialBearerToken,
+    );
+  }
+
+  /// Local loopback-only test seam allowing HTTP endpoints while still
+  /// requiring a non-empty host, no embedded credentials, and a bearer token.
+  ConfigurableDesktopCloudSyncService.forTesting({
+    Uri? initialEndpoint,
+    String? initialBearerToken,
+    HttpClient? client,
+    this.maxJsonBytes = _maxCloudJsonBytes,
+    this.maxFileBytes = _maxCloudFileBytes,
+  }) : _allowInsecureHttp = true,
+       _injectedClient = client,
+       assert(maxJsonBytes > 0),
+       assert(maxFileBytes > 0) {
+    _applyInitialConfiguration(
+      endpoint: initialEndpoint,
+      bearerToken: initialBearerToken,
+    );
+  }
+
+  void _applyInitialConfiguration({
+    required Uri? endpoint,
+    required String? bearerToken,
+  }) {
+    if (endpoint == null && bearerToken == null) return;
+    if (endpoint == null) {
+      throw const PlatformServiceException(
+        code: 'cloud_sync_invalid_endpoint',
+        message: 'Cloud synchronization requires an endpoint URL.',
+      );
+    }
+    if (bearerToken == null) {
+      throw const PlatformServiceException(
+        code: 'cloud_sync_invalid_token',
+        message: 'Cloud synchronization requires a non-empty bearer token.',
+      );
+    }
+    configure(endpoint: endpoint, bearerToken: bearerToken);
+  }
+
+  @override
+  bool get isConfigured => _activeService?.isConfigured ?? false;
+
+  @override
+  Uri? get configuredEndpoint => _configuredEndpoint;
+
+  @override
+  bool get hasBearerToken => _hasBearerToken;
+
+  @override
+  void configure({required Uri endpoint, required String bearerToken}) {
+    final validated = _validateEndpointConfiguration(
+      uri: endpoint,
+      bearerToken: bearerToken,
+      allowInsecureHttp: _allowInsecureHttp,
+      invalidUriCode: 'cloud_sync_invalid_endpoint',
+      invalidTokenCode: 'cloud_sync_invalid_token',
+      serviceLabel: 'Cloud synchronization',
+    );
+    final previousService = _activeService;
+    final previousOwned = _ownsActiveClient;
+    final client = _injectedClient ?? _boundedHttpClient();
+    final ownsClient = _injectedClient == null;
+    final nextService = _allowInsecureHttp
+        ? HttpProjectCloudSyncService.forTesting(
+            endpoint: validated.uri,
+            bearerToken: validated.bearerToken,
+            client: client,
+            maxJsonBytes: maxJsonBytes,
+            maxFileBytes: maxFileBytes,
+          )
+        : HttpProjectCloudSyncService(
+            endpoint: validated.uri,
+            bearerToken: validated.bearerToken,
+            client: client,
+            maxJsonBytes: maxJsonBytes,
+            maxFileBytes: maxFileBytes,
+          );
+    _activeService = nextService;
+    _configuredEndpoint = validated.uri;
+    _hasBearerToken = true;
+    _ownsActiveClient = ownsClient;
+    if (previousOwned) {
+      previousService?.client.close();
+    }
+  }
+
+  @override
+  void clearConfiguration() {
+    final previousService = _activeService;
+    final previousOwned = _ownsActiveClient;
+    _activeService = null;
+    _configuredEndpoint = null;
+    _hasBearerToken = false;
+    _ownsActiveClient = false;
+    if (previousOwned) {
+      previousService?.client.close();
+    }
+  }
+
+  @override
+  Future<CloudSyncReceipt> pushProject({
+    required String projectId,
+    required String projectDirectory,
+    ServiceCancellationToken? cancellationToken,
+  }) async {
+    final service = _activeService;
+    if (service == null || !service.isConfigured) {
+      throw const PlatformServiceException(
+        code: 'cloud_sync_unconfigured',
+        message: 'Cloud synchronization has not been configured.',
+      );
+    }
+    return service.pushProject(
+      projectId: projectId,
+      projectDirectory: projectDirectory,
+      cancellationToken: cancellationToken,
+    );
+  }
+
+  @override
+  Future<CloudSyncReceipt> pullProject({
+    required String projectId,
+    required String projectDirectory,
+    ServiceCancellationToken? cancellationToken,
+  }) async {
+    final service = _activeService;
+    if (service == null || !service.isConfigured) {
+      throw const PlatformServiceException(
+        code: 'cloud_sync_unconfigured',
+        message: 'Cloud synchronization has not been configured.',
+      );
+    }
+    return service.pullProject(
+      projectId: projectId,
+      projectDirectory: projectDirectory,
+      cancellationToken: cancellationToken,
+    );
+  }
+
+  @override
+  String toString() =>
+      'ConfigurableDesktopCloudSyncService(endpoint: ${_configuredEndpoint == null ? null : _redactUriCredentials(_configuredEndpoint!)}, configured: $isConfigured, hasBearerToken: $hasBearerToken)';
 }
 
 class _JsonResponse {
@@ -1268,7 +1656,9 @@ class _JsonResponse {
 
 class HttpPluginCatalogService implements PluginCatalogService {
   final Uri catalogUri;
-  final Directory installDirectory;
+  final Directory? installDirectory;
+  final Future<Directory> Function() _installDirectoryProvider;
+  final String? bearerToken;
   final HttpClient client;
   final bool _allowInsecureHttp;
   final int maxCatalogBytes;
@@ -1276,11 +1666,13 @@ class HttpPluginCatalogService implements PluginCatalogService {
 
   HttpPluginCatalogService({
     required this.catalogUri,
-    required this.installDirectory,
+    required Directory this.installDirectory,
+    this.bearerToken,
     HttpClient? client,
     this.maxCatalogBytes = _maxPluginCatalogBytes,
     this.maxArtifactBytes = _maxPluginArtifactBytes,
-  }) : client = client ?? _boundedHttpClient(),
+  }) : _installDirectoryProvider = (() async => installDirectory),
+       client = client ?? _boundedHttpClient(),
        _allowInsecureHttp = false,
        assert(maxCatalogBytes > 0),
        assert(maxArtifactBytes > 0);
@@ -1288,12 +1680,29 @@ class HttpPluginCatalogService implements PluginCatalogService {
   /// Local loopback-only test seam. Production construction remains HTTPS-only.
   HttpPluginCatalogService.forTesting({
     required this.catalogUri,
-    required this.installDirectory,
+    required Directory this.installDirectory,
+    this.bearerToken,
     HttpClient? client,
     this.maxCatalogBytes = _maxPluginCatalogBytes,
     this.maxArtifactBytes = _maxPluginArtifactBytes,
-  }) : client = client ?? _boundedHttpClient(),
+  }) : _installDirectoryProvider = (() async => installDirectory),
+       client = client ?? _boundedHttpClient(),
        _allowInsecureHttp = true,
+       assert(maxCatalogBytes > 0),
+       assert(maxArtifactBytes > 0);
+
+  HttpPluginCatalogService._withDirectoryProvider({
+    required this.catalogUri,
+    required Future<Directory> Function() installDirectoryProvider,
+    required bool allowInsecureHttp,
+    this.bearerToken,
+    HttpClient? client,
+    this.maxCatalogBytes = _maxPluginCatalogBytes,
+    this.maxArtifactBytes = _maxPluginArtifactBytes,
+  }) : installDirectory = null,
+       _installDirectoryProvider = installDirectoryProvider,
+       client = client ?? _boundedHttpClient(),
+       _allowInsecureHttp = allowInsecureHttp,
        assert(maxCatalogBytes > 0),
        assert(maxArtifactBytes > 0);
 
@@ -1301,7 +1710,9 @@ class HttpPluginCatalogService implements PluginCatalogService {
   bool get isConfigured =>
       (catalogUri.scheme == 'https' ||
           (_allowInsecureHttp && catalogUri.scheme == 'http')) &&
-      catalogUri.host.isNotEmpty;
+      catalogUri.host.isNotEmpty &&
+      catalogUri.userInfo.isEmpty &&
+      (_allowInsecureHttp || _isValidBearerToken(bearerToken));
 
   @override
   Future<List<PluginManifest>> discover({
@@ -1311,10 +1722,11 @@ class HttpPluginCatalogService implements PluginCatalogService {
     if (!isConfigured) {
       throw const PlatformServiceException(
         code: 'plugin_catalog_unconfigured',
-        message: 'The plugin catalog requires an HTTPS URL.',
+        message: 'The plugin catalog requires an HTTPS URL and a bearer token.',
       );
     }
     final request = await client.getUrl(catalogUri);
+    _authorize(request, catalogUri);
     final response = await request.close();
     final body = await _readBoundedResponseText(
       response,
@@ -1345,7 +1757,7 @@ class HttpPluginCatalogService implements PluginCatalogService {
     if (!isConfigured) {
       throw const PlatformServiceException(
         code: 'plugin_catalog_unconfigured',
-        message: 'The plugin catalog requires an HTTPS URL.',
+        message: 'The plugin catalog requires an HTTPS URL and a bearer token.',
       );
     }
     _validatePluginManifest(
@@ -1353,8 +1765,9 @@ class HttpPluginCatalogService implements PluginCatalogService {
       catalogUri: catalogUri,
       allowInsecureHttp: _allowInsecureHttp,
     );
-    final response = await client.getUrl(manifest.artifactUri);
-    final result = await response.close();
+    final request = await client.getUrl(manifest.artifactUri);
+    _authorize(request, manifest.artifactUri);
+    final result = await request.close();
     if (result.statusCode != 200) {
       await result.drain<void>();
       throw const PlatformServiceException(
@@ -1362,9 +1775,10 @@ class HttpPluginCatalogService implements PluginCatalogService {
         message: 'The plugin artifact could not be downloaded.',
       );
     }
-    await _ensurePluginDirectory(installDirectory);
+    final resolvedInstallDirectory = await _installDirectoryProvider();
+    await _ensurePluginDirectory(resolvedInstallDirectory);
     final pluginDirectory = Directory(
-      p.join(installDirectory.path, manifest.id),
+      p.join(resolvedInstallDirectory.path, manifest.id),
     );
     await _ensurePluginDirectory(pluginDirectory);
     final versionDirectory = Directory(
@@ -1453,6 +1867,195 @@ class HttpPluginCatalogService implements PluginCatalogService {
     );
     return manifest;
   }
+
+  void _authorize(HttpClientRequest request, Uri targetUri) {
+    final token = bearerToken?.trim();
+    if (!_isValidBearerToken(token)) return;
+    if (targetUri.scheme == catalogUri.scheme &&
+        targetUri.host == catalogUri.host &&
+        targetUri.port == catalogUri.port) {
+      request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+    }
+  }
+
+  @override
+  String toString() =>
+      'HttpPluginCatalogService(catalogUri: ${_redactUriCredentials(catalogUri)}, configured: $isConfigured, hasBearerToken: ${_isValidBearerToken(bearerToken)})';
+}
+
+/// Runtime-configurable desktop plugin catalog service.
+///
+/// Starts unconfigured by default and retains catalog URI and bearer token
+/// only in memory for the active session.
+class ConfigurableDesktopPluginCatalogService
+    implements ConfigurablePluginCatalogService {
+  final Future<Directory> Function() _installDirectoryProvider;
+  final bool _allowInsecureHttp;
+  final HttpClient? _injectedClient;
+  final int maxCatalogBytes;
+  final int maxArtifactBytes;
+
+  HttpPluginCatalogService? _activeService;
+  Uri? _configuredCatalogUri;
+  bool _hasBearerToken = false;
+  bool _ownsActiveClient = false;
+
+  ConfigurableDesktopPluginCatalogService({
+    Directory? installDirectory,
+    Future<Directory> Function()? installDirectoryProvider,
+    Uri? initialCatalogUri,
+    String? initialBearerToken,
+    HttpClient? client,
+    this.maxCatalogBytes = _maxPluginCatalogBytes,
+    this.maxArtifactBytes = _maxPluginArtifactBytes,
+  }) : assert(installDirectory == null || installDirectoryProvider == null),
+       assert(maxCatalogBytes > 0),
+       assert(maxArtifactBytes > 0),
+       _installDirectoryProvider =
+           installDirectoryProvider ??
+           (installDirectory != null
+               ? (() async => installDirectory)
+               : _defaultPluginInstallDirectory),
+       _allowInsecureHttp = false,
+       _injectedClient = client {
+    _applyInitialConfiguration(
+      catalogUri: initialCatalogUri,
+      bearerToken: initialBearerToken,
+    );
+  }
+
+  /// Local loopback-only test seam allowing HTTP catalog URIs while still
+  /// requiring a non-empty host, no embedded credentials, and a bearer token.
+  ConfigurableDesktopPluginCatalogService.forTesting({
+    Directory? installDirectory,
+    Future<Directory> Function()? installDirectoryProvider,
+    Uri? initialCatalogUri,
+    String? initialBearerToken,
+    HttpClient? client,
+    this.maxCatalogBytes = _maxPluginCatalogBytes,
+    this.maxArtifactBytes = _maxPluginArtifactBytes,
+  }) : assert(installDirectory == null || installDirectoryProvider == null),
+       assert(maxCatalogBytes > 0),
+       assert(maxArtifactBytes > 0),
+       _installDirectoryProvider =
+           installDirectoryProvider ??
+           (installDirectory != null
+               ? (() async => installDirectory)
+               : _defaultPluginInstallDirectory),
+       _allowInsecureHttp = true,
+       _injectedClient = client {
+    _applyInitialConfiguration(
+      catalogUri: initialCatalogUri,
+      bearerToken: initialBearerToken,
+    );
+  }
+
+  void _applyInitialConfiguration({
+    required Uri? catalogUri,
+    required String? bearerToken,
+  }) {
+    if (catalogUri == null && bearerToken == null) return;
+    if (catalogUri == null) {
+      throw const PlatformServiceException(
+        code: 'plugin_catalog_invalid_uri',
+        message: 'The plugin catalog requires a catalog URL.',
+      );
+    }
+    if (bearerToken == null) {
+      throw const PlatformServiceException(
+        code: 'plugin_catalog_invalid_token',
+        message: 'The plugin catalog requires a non-empty bearer token.',
+      );
+    }
+    configure(catalogUri: catalogUri, bearerToken: bearerToken);
+  }
+
+  @override
+  bool get isConfigured => _activeService?.isConfigured ?? false;
+
+  @override
+  Uri? get configuredCatalogUri => _configuredCatalogUri;
+
+  @override
+  bool get hasBearerToken => _hasBearerToken;
+
+  @override
+  void configure({required Uri catalogUri, required String bearerToken}) {
+    final validated = _validateEndpointConfiguration(
+      uri: catalogUri,
+      bearerToken: bearerToken,
+      allowInsecureHttp: _allowInsecureHttp,
+      invalidUriCode: 'plugin_catalog_invalid_uri',
+      invalidTokenCode: 'plugin_catalog_invalid_token',
+      serviceLabel: 'The plugin catalog',
+    );
+    final previousService = _activeService;
+    final previousOwned = _ownsActiveClient;
+    final client = _injectedClient ?? _boundedHttpClient();
+    final ownsClient = _injectedClient == null;
+    final nextService = HttpPluginCatalogService._withDirectoryProvider(
+      catalogUri: validated.uri,
+      installDirectoryProvider: _installDirectoryProvider,
+      allowInsecureHttp: _allowInsecureHttp,
+      bearerToken: validated.bearerToken,
+      client: client,
+      maxCatalogBytes: maxCatalogBytes,
+      maxArtifactBytes: maxArtifactBytes,
+    );
+    _activeService = nextService;
+    _configuredCatalogUri = validated.uri;
+    _hasBearerToken = true;
+    _ownsActiveClient = ownsClient;
+    if (previousOwned) {
+      previousService?.client.close();
+    }
+  }
+
+  @override
+  void clearConfiguration() {
+    final previousService = _activeService;
+    final previousOwned = _ownsActiveClient;
+    _activeService = null;
+    _configuredCatalogUri = null;
+    _hasBearerToken = false;
+    _ownsActiveClient = false;
+    if (previousOwned) {
+      previousService?.client.close();
+    }
+  }
+
+  @override
+  Future<List<PluginManifest>> discover({
+    ServiceCancellationToken? cancellationToken,
+  }) async {
+    final service = _activeService;
+    if (service == null || !service.isConfigured) {
+      throw const PlatformServiceException(
+        code: 'plugin_catalog_unconfigured',
+        message: 'The plugin catalog has not been configured.',
+      );
+    }
+    return service.discover(cancellationToken: cancellationToken);
+  }
+
+  @override
+  Future<InstalledPlugin> install(
+    PluginManifest manifest, {
+    ServiceCancellationToken? cancellationToken,
+  }) async {
+    final service = _activeService;
+    if (service == null || !service.isConfigured) {
+      throw const PlatformServiceException(
+        code: 'plugin_catalog_unconfigured',
+        message: 'The plugin catalog has not been configured.',
+      );
+    }
+    return service.install(manifest, cancellationToken: cancellationToken);
+  }
+
+  @override
+  String toString() =>
+      'ConfigurableDesktopPluginCatalogService(catalogUri: ${_configuredCatalogUri == null ? null : _redactUriCredentials(_configuredCatalogUri!)}, configured: $isConfigured, hasBearerToken: $hasBearerToken)';
 }
 
 Future<List<File>> _projectFiles(Directory root) async {
@@ -1662,7 +2265,9 @@ void _validatePluginManifest(
   final allowedScheme = allowInsecureHttp ? 'http' : 'https';
   if (manifest.artifactUri.scheme != allowedScheme ||
       manifest.artifactUri.host.isEmpty ||
-      manifest.artifactUri.host != catalogUri.host) {
+      manifest.artifactUri.userInfo.isNotEmpty ||
+      manifest.artifactUri.host != catalogUri.host ||
+      manifest.artifactUri.port != catalogUri.port) {
     throw const PlatformServiceException(
       code: 'plugin_artifact_uri_invalid',
       message: 'Plugin artifacts must use HTTPS on the catalog host.',
@@ -1685,6 +2290,65 @@ void _validatePluginManifest(
       message: 'Plugin permissions must be unique bounded identifiers.',
     );
   }
+}
+
+bool _isValidBearerToken(String? token) {
+  if (token == null) return false;
+  final trimmed = token.trim();
+  return trimmed.isNotEmpty && !RegExp(r'[\x00-\x1F\x7F]').hasMatch(trimmed);
+}
+
+String _redactUriCredentials(Uri uri) {
+  if (uri.userInfo.isEmpty) return uri.toString();
+  try {
+    return uri.replace(userInfo: 'REDACTED').toString();
+  } catch (_) {
+    return '${uri.scheme}://[REDACTED]';
+  }
+}
+
+({Uri uri, String bearerToken}) _validateEndpointConfiguration({
+  required Uri uri,
+  required String bearerToken,
+  required bool allowInsecureHttp,
+  required String invalidUriCode,
+  required String invalidTokenCode,
+  required String serviceLabel,
+}) {
+  final scheme = uri.scheme.toLowerCase();
+  final schemeAllowed =
+      scheme == 'https' || (allowInsecureHttp && scheme == 'http');
+  if (!schemeAllowed) {
+    throw PlatformServiceException(
+      code: invalidUriCode,
+      message: '$serviceLabel requires an HTTPS URL.',
+    );
+  }
+  if (uri.host.isEmpty || (uri.hasPort && uri.port <= 0)) {
+    throw PlatformServiceException(
+      code: invalidUriCode,
+      message: '$serviceLabel requires a valid host.',
+    );
+  }
+  if (uri.userInfo.isNotEmpty) {
+    throw PlatformServiceException(
+      code: invalidUriCode,
+      message: '$serviceLabel URLs must not contain embedded credentials.',
+    );
+  }
+  final trimmedToken = bearerToken.trim();
+  if (!_isValidBearerToken(trimmedToken)) {
+    throw PlatformServiceException(
+      code: invalidTokenCode,
+      message: '$serviceLabel requires a valid non-empty bearer token.',
+    );
+  }
+  return (uri: uri, bearerToken: trimmedToken);
+}
+
+Future<Directory> _defaultPluginInstallDirectory() async {
+  final documents = await getApplicationDocumentsDirectory();
+  return Directory(p.join(documents.path, 'plugins'));
 }
 
 HttpClient _boundedHttpClient() {

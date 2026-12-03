@@ -454,17 +454,7 @@ pub(crate) fn project_sources(
         .collect()
 }
 
-pub(crate) fn build_reconstruction_regions(
-    sources: &[(SourceAsset, PathBuf)],
-    doc: &ProjectDocument,
-    layout: &CanvasLayout,
-    options: &CompositeOptions,
-    mut is_cancelled: impl FnMut() -> bool,
-) -> Result<Vec<ReconstructedRegion>, RenderError> {
-    build_reconstruction_regions_for_view(sources, doc, layout, options, None, &mut is_cancelled)
-}
-
-fn build_reconstruction_regions_for_view(
+pub(crate) fn build_reconstruction_regions_for_view(
     sources: &[(SourceAsset, PathBuf)],
     doc: &ProjectDocument,
     layout: &CanvasLayout,
@@ -2682,14 +2672,20 @@ pub(crate) fn rgba_bytes(width: u32, height: u32) -> Result<usize, RenderError> 
         .ok_or_else(|| RenderError::invalid("RGBA byte count overflows this platform"))
 }
 
-fn rectangles_intersect(left: i64, top: i64, width: u32, height: u32, view: ViewRect) -> bool {
+pub(crate) fn rectangles_intersect(
+    left: i64,
+    top: i64,
+    width: u32,
+    height: u32,
+    view: ViewRect,
+) -> bool {
     left < view.x + i64::from(view.width)
         && left + i64::from(width) > view.x
         && top < view.y + i64::from(view.height)
         && top + i64::from(height) > view.y
 }
 
-fn annotation_intersects_view(annotation: &Annotation, view: ViewRect) -> bool {
+pub(crate) fn annotation_intersects_view(annotation: &Annotation, view: ViewRect) -> bool {
     let Some((left, top, right, bottom)) = authoritative_annotation_bounds(annotation, 1.0) else {
         return false;
     };

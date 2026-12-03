@@ -829,6 +829,36 @@ class FrbStitchEngineGateway implements StitchEngineGateway {
   }
 
   @override
+  Future<MockupExportReceipt> exportProjectMockup(
+    String projectId, {
+    required String mockupId,
+    required String outputPath,
+    MockupFitMode fitMode = MockupFitMode.coverTop,
+    bool includeAnnotations = true,
+    int? memoryBudgetMiB,
+  }) async {
+    try {
+      final projectDirectory = await _resolveProjectPath(projectId);
+      final result = await api.exportProjectMockup(
+        projectDir: projectDirectory,
+        mockupId: mockupId,
+        outputPath: outputPath,
+        fitMode: _mockupFitMode(fitMode),
+        includeAnnotations: includeAnnotations,
+        memoryBudgetMib: memoryBudgetMiB,
+      );
+      return MockupExportReceipt(
+        outputPath: result.outputPath,
+        width: result.width,
+        height: result.height,
+        mockupId: result.mockupId,
+      );
+    } on operation.BridgeError catch (error) {
+      throw _engineFailure(error);
+    }
+  }
+
+  @override
   Future<FolderWatchHandle> startFolderWatch(List<String> paths) async {
     try {
       final result = await watch.startFolderWatch(paths: paths);
@@ -1285,6 +1315,12 @@ api.BridgeExportFormat _exportFormat(ExportFormat format) => switch (format) {
   ExportFormat.jpeg => api.BridgeExportFormat.jpeg,
   ExportFormat.pdf => api.BridgeExportFormat.pdf,
   ExportFormat.slicedPng => api.BridgeExportFormat.slicedPng,
+};
+
+api.BridgeMockupFitMode _mockupFitMode(MockupFitMode mode) => switch (mode) {
+  MockupFitMode.contain => api.BridgeMockupFitMode.contain,
+  MockupFitMode.cover => api.BridgeMockupFitMode.cover,
+  MockupFitMode.coverTop => api.BridgeMockupFitMode.coverTop,
 };
 
 ExportFormat _mapExportFormatForDescriptor(api.BridgeExportFormat? format) =>

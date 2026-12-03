@@ -45,6 +45,40 @@ enum BaselineAction {
     Compare,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+enum CliMockupPreset {
+    PhonePortrait,
+    TabletLandscape,
+    BrowserWindow,
+}
+
+impl From<CliMockupPreset> for stitch_render::mockup::DeviceMockupPreset {
+    fn from(value: CliMockupPreset) -> Self {
+        match value {
+            CliMockupPreset::PhonePortrait => Self::PhonePortrait,
+            CliMockupPreset::TabletLandscape => Self::TabletLandscape,
+            CliMockupPreset::BrowserWindow => Self::BrowserWindow,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+enum CliMockupFitMode {
+    Contain,
+    Cover,
+    CoverTop,
+}
+
+impl From<CliMockupFitMode> for stitch_render::mockup::MockupFitMode {
+    fn from(value: CliMockupFitMode) -> Self {
+        match value {
+            CliMockupFitMode::Contain => Self::Contain,
+            CliMockupFitMode::Cover => Self::Cover,
+            CliMockupFitMode::CoverTop => Self::CoverTop,
+        }
+    }
+}
+
 struct BenchmarkOptions<'a> {
     json: bool,
     baseline: Option<BaselineAction>,
@@ -160,6 +194,18 @@ enum Commands {
         #[arg(long, default_value = "export.png")]
         output: PathBuf,
     },
+    Mockup {
+        #[arg(long)]
+        input: PathBuf,
+        #[arg(long, value_enum)]
+        preset: CliMockupPreset,
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long, value_enum, default_value = "cover-top")]
+        fit: CliMockupFitMode,
+        #[arg(long)]
+        no_annotations: bool,
+    },
     Project {
         #[command(subcommand)]
         cmd: ProjectCommand,
@@ -267,6 +313,13 @@ fn main() -> Result<(), anyhow::Error> {
             project_dir,
             output,
         } => cmd_render(&project_dir, &output),
+        Commands::Mockup {
+            input,
+            preset,
+            output,
+            fit,
+            no_annotations,
+        } => cmd_mockup(&input, preset.into(), &output, fit.into(), !no_annotations),
         Commands::Project { cmd } => match cmd {
             ProjectCommand::Create { paths, output } => {
                 cmd_project_create(&paths, output.as_deref())
@@ -1673,12 +1726,15 @@ fn discover_manifests_recursive(
         let path = entry?.path();
         if path.is_dir() {
             // The fixture tree also contains authoritative contracts for
-            // annotations and recordings. They intentionally have different
-            // schemas and are exercised by their own manifest tests; feeding
-            // them to the grouping benchmark produces a misleading parse
-            // failure instead of running the six image categories.
+            // annotations, codecs, color/OpenCV references, and recordings.
+            // They intentionally have different schemas and are exercised by
+            // their own tests; feeding them to the grouping benchmark produces
+            // a misleading parse failure instead of running the image categories.
             let directory_name = path.file_name().and_then(|name| name.to_str());
-            if matches!(directory_name, Some("annotations" | "video")) {
+            if matches!(
+                directory_name,
+                Some("annotations" | "codecs" | "color-reference" | "opencv-reference" | "video")
+            ) {
                 continue;
             }
             discover_manifests_recursive(root, &path, paths)?;
@@ -2123,6 +2179,41 @@ fn cmd_render(project_dir: &Path, output: &Path) -> Result<(), anyhow::Error> {
     .map_err(|e| anyhow::anyhow!("render: {}", e))?;
 
     println!("Rendered to {}", output.display());
+    Ok(())
+}
+
+fn cmd_mockup(
+    input: &Path,
+    preset: stitch_render::mockup::DeviceMockupPreset,
+    output: &Path,
+    fit: stitch_render::mockup::MockupFitMode,
+    include_annotations: bool,
+) -> Result<(), anyhow::Error> {
+    let result = if input.is_dir() {
+        let doc = project::load_project(input)
+            .map_err(|e| anyhow::anyhow!("load project {}: {:?}", input.display(), e))?;
+        stitch_render::mockup::render_project_mockup(
+            &doc,
+            input,
+            preset,
+            fit,
+            include_annotations,
+            output,
+            256 * 1024 * 1024,
+        )
+        .map_err(|e| anyhow::anyhow!("render project mockup: {}", e))?
+    } else {
+        stitch_render::mockup::render_image_file_mockup(input, preset, fit, output)
+            .map_err(|e| anyhow::anyhow!("render image mockup: {}", e))?
+    };
+
+    println!(
+        "Rendered {} mockup ({}x{}) to {}",
+        result.mockup_id,
+        result.width,
+        result.height,
+        result.output_path.display()
+    );
     Ok(())
 }
 
@@ -2754,5 +2845,142 @@ mod tests {
         let result = reorder_paths(&paths, &[0, 0]);
 
         assert!(result.unwrap_err().to_string().contains("duplicate index"));
+    }
+
+    #[test]
+    fn mockup_subcommand_parses_flags_and_renders_image_and_project() {
+        let cli = Cli::try_parse_from([
+            "stitch-cli",
+            "mockup",
+            "--input",
+            "in.png",
+            "--preset",
+            "browser-window",
+            "--output",
+            "out.png",
+            "--fit",
+            "cover",
+            "--no-annotations",
+        ])
+        .expect("mockup CLI args should parse");
+        assert!(matches!(
+            cli.command,
+            Commands::Mockup {
+                preset: CliMockupPreset::BrowserWindow,
+                fit: CliMockupFitMode::Cover,
+                no_annotations: true,
+                ..
+            }
+        ));
+        assert!(Cli::try_parse_from([
+            "stitch-cli",
+            "mockup",
+            "--input",
+            "in.png",
+            "--preset",
+            "invalid-device",
+            "--output",
+            "out.png",
+        ])
+        .is_err());
+
+        let dir = TestDirectory::new();
+        let standalone = dir.path().join("standalone.png");
+        make_test_image(&standalone, 304, 628, [25, 190, 220, 255]);
+        let image_out = dir.path().join("phone.png");
+        cmd_mockup(
+            &standalone,
+            stitch_render::mockup::DeviceMockupPreset::PhonePortrait,
+            &image_out,
+            stitch_render::mockup::MockupFitMode::CoverTop,
+            true,
+        )
+        .expect("standalone image mockup");
+        let rendered_image = image::open(&image_out).unwrap().into_rgba8();
+        assert_eq!(
+            (rendered_image.width(), rendered_image.height()),
+            (400, 800)
+        );
+        let phone_spec = stitch_render::mockup::DeviceMockupPreset::PhonePortrait.spec();
+        assert_eq!(
+            *rendered_image.get_pixel(
+                phone_spec.screen_left + phone_spec.screen_width / 2,
+                phone_spec.screen_top + phone_spec.screen_height / 2
+            ),
+            image::Rgba([25, 190, 220, 255])
+        );
+
+        let project_dir = dir.path().join("project");
+        let source_path = dir.path().join("source.png");
+        make_test_image(&source_path, 936, 596, [40, 80, 160, 255]);
+        let mut doc = project::create_project(
+            &[IngestSource {
+                source_path: source_path.to_string_lossy().into(),
+                source_platform: "cli".into(),
+                original_reference: None,
+                captured_at_utc: None,
+            }],
+            &project_dir,
+            true,
+            CompositionMode::Vertical,
+        )
+        .expect("create test project");
+        doc.annotations.push(Annotation {
+            id: uuid::Uuid::new_v4(),
+            annotation_type: AnnotationType::Rectangle,
+            geometry: AnnotationGeometry {
+                x: 200.0,
+                y: 100.0,
+                width: 536.0,
+                height: 396.0,
+                points: None,
+                rotation: 0.0,
+            },
+            style: AnnotationStyle {
+                color: "#00ff00".into(),
+                stroke_width: 4.0,
+                fill_color: Some("#00ff00".into()),
+                font_size: None,
+                opacity: 1.0,
+                blur_radius: 0.0,
+                pixelate_block_size: 1.0,
+            },
+            text: None,
+            z_order: 0,
+            visible: true,
+        });
+        project::save_project(&doc, &project_dir).expect("save project");
+
+        let browser_spec = stitch_render::mockup::DeviceMockupPreset::BrowserWindow.spec();
+        let cx = browser_spec.screen_left + browser_spec.screen_width / 2;
+        let cy = browser_spec.screen_top + browser_spec.screen_height / 2;
+
+        let proj_out_ann = dir.path().join("browser-ann.png");
+        cmd_mockup(
+            &project_dir,
+            stitch_render::mockup::DeviceMockupPreset::BrowserWindow,
+            &proj_out_ann,
+            stitch_render::mockup::MockupFitMode::Contain,
+            true,
+        )
+        .expect("project mockup with annotations");
+        let img_ann = image::open(&proj_out_ann).unwrap().into_rgba8();
+        assert_eq!((img_ann.width(), img_ann.height()), (1000, 700));
+        assert_eq!(*img_ann.get_pixel(cx, cy), image::Rgba([0, 255, 0, 255]));
+
+        let proj_out_no_ann = dir.path().join("browser-no-ann.png");
+        cmd_mockup(
+            &project_dir,
+            stitch_render::mockup::DeviceMockupPreset::BrowserWindow,
+            &proj_out_no_ann,
+            stitch_render::mockup::MockupFitMode::Contain,
+            false,
+        )
+        .expect("project mockup without annotations");
+        let img_no_ann = image::open(&proj_out_no_ann).unwrap().into_rgba8();
+        assert_eq!(
+            *img_no_ann.get_pixel(cx, cy),
+            image::Rgba([40, 80, 160, 255])
+        );
     }
 }

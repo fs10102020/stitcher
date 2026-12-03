@@ -951,6 +951,7 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
                 maxHeight = (args["maxHeight"] as? Number)?.toInt() ?: 1_080,
                 includeAudio = args["includeAudio"] as? Boolean ?: false,
             )
+        screenCapture.validateStartOptions(options)
         pendingScreenCaptureResult = result
         pendingScreenCaptureOptions = options
         try {

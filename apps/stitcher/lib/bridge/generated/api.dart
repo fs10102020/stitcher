@@ -7,9 +7,9 @@ import 'frb_generated.dart';
 import 'operation.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `analyze_project_worker`, `apply_seam_update`, `core_error`, `descriptor`, `ensure_project_directory`, `grouping_descriptor`, `load_document`, `parse_uuid`, `project_delete_error`, `project_load_error`, `project_recovery_error`, `reanalyze_join_inner`, `render_bridge_error`, `resolve`, `resolve`, `validate_annotation_asset_path`, `validate_delete_project_path`, `validate_discovery_source_path`, `validate_managed_project_path`, `validate_managed_projects_root`
+// These functions are ignored because they are not marked as `pub`: `analyze_project_worker`, `annotation_asset_decode_error`, `apply_seam_update`, `core_error`, `descriptor`, `ensure_project_directory`, `grouping_descriptor`, `load_document`, `parse_uuid`, `project_delete_error`, `project_load_error`, `project_recovery_error`, `reanalyze_join_inner`, `render_bridge_error`, `resolve`, `resolve`, `validate_annotation_asset_path`, `validate_delete_project_path`, `validate_discovery_source_path`, `validate_managed_project_path`, `validate_managed_projects_root`, `validate_mockup_output_path`, `validate_project_read_path`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `BridgePairDecision`, `GroupingAlignmentDescriptor`, `GroupingPairEvidenceDescriptor`, `GroupingResultDescriptor`, `ScreenshotGroupDescriptor`, `SeamEdit`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 Future<ProjectDescriptor> createProject({
   required String projectDir,
@@ -220,6 +220,22 @@ Future<OperationHandle> exportProject({
   options: options,
 );
 
+Future<BridgeMockupExportResult> exportProjectMockup({
+  required String projectDir,
+  required String mockupId,
+  required String outputPath,
+  required BridgeMockupFitMode fitMode,
+  required bool includeAnnotations,
+  int? memoryBudgetMib,
+}) => RustLib.instance.api.crateApiExportProjectMockup(
+  projectDir: projectDir,
+  mockupId: mockupId,
+  outputPath: outputPath,
+  fitMode: fitMode,
+  includeAnnotations: includeAnnotations,
+  memoryBudgetMib: memoryBudgetMib,
+);
+
 class AlignmentOptionsDto {
   final int? maxHorizontalShift;
   final double? minOverlapRatio;
@@ -411,6 +427,35 @@ class BridgeMaskRegion {
 }
 
 enum BridgeMaskType { floatingControl, ignore, keep }
+
+class BridgeMockupExportResult {
+  final String outputPath;
+  final int width;
+  final int height;
+  final String mockupId;
+
+  const BridgeMockupExportResult({
+    required this.outputPath,
+    required this.width,
+    required this.height,
+    required this.mockupId,
+  });
+
+  @override
+  int get hashCode => outputPath.hashCode ^ width.hashCode ^ height.hashCode ^ mockupId.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BridgeMockupExportResult &&
+          runtimeType == other.runtimeType &&
+          outputPath == other.outputPath &&
+          width == other.width &&
+          height == other.height &&
+          mockupId == other.mockupId;
+}
+
+enum BridgeMockupFitMode { contain, cover, coverTop }
 
 class ConfirmedSeamUpdate {
   final int offsetX;

@@ -458,6 +458,16 @@ class _MockGateway implements StitchEngineGateway {
   }) => exportEvents.stream;
 
   @override
+  Future<MockupExportReceipt> exportProjectMockup(
+    String projectId, {
+    required String mockupId,
+    required String outputPath,
+    MockupFitMode fitMode = MockupFitMode.coverTop,
+    bool includeAnnotations = true,
+    int? memoryBudgetMiB,
+  }) => Future<MockupExportReceipt>.error(UnimplementedError());
+
+  @override
   Future<String> requestDiscoveryThumbnail(
     String sourcePath, {
     int maxDimension = discoveryThumbnailMaxDimension,

@@ -236,19 +236,49 @@ files were cleared from disk and must be regenerated):
 - No physical Android device has yet supplied long-output or recording memory
   measurements; the pinned adb probe previously reported `no_connected_device`.
   The emulator result is a bounded smoke/journey result only.
-- Coverage reports and local `target/` receipts were cleared from disk and must
-  be regenerated; hosted coverage evidence remains pending until `Targeted
-  coverage gates` runs on a final SHA.
-- The warmed benchmark workflow and candidate baseline have not yet run on a
-  hosted final SHA; local optimized timing remains advisory.
-- Expanded Phase 8 capabilities still have open implementation work before
-  release (owner decision: implement all planned features rather than dropping
-  them): Android `MediaProjection` foreground-service + manifest permission
-  alignment, Wayland ScreenCast portal + Windows WGC/graceful-stop live capture,
-  `stitch_render` device-mockup compositing + interactive Tools application,
-  Tools live/web-capture handoff into project import, runtime configuration UI
-  for cloud sync and plugin catalog, the missing `apps/stitcher/ios/` Flutter
-  app target, and a passing real Chromium CDP loopback run.
+- Expanded Phase 8 code gaps are now implemented and locally verified
+  (2026-12-03):
+  - Android `MediaProjectionForegroundService` (`foregroundServiceType="mediaProjection"`,
+    non-exported) acquires `MediaProjection` strictly after `startForeground()`,
+    with `AndroidManifest.xml`, `verify_android_package.py`, `validate_distribution.py`,
+    and `AndroidScreenCaptureTest` aligned and passing `run_host_gate.sh both`
+    (`:app:testDebugUnitTest` + `:app:lintDebug`, `BUILD SUCCESSFUL`).
+  - Desktop live capture replaces the invalid `ffmpeg -f pipewire -i 0`
+    Wayland command with `xdg-desktop-portal` (`org.freedesktop.portal.ScreenCast`)
+    D-Bus negotiation + PipeWire GStreamer (`gst-launch-1.0 -e pipewiresrc`)
+    capture, and adds graceful `'q\n'` stdin finalization + `gdigrab`/`ddagrab`
+    handling on Windows.
+  - Rust `stitch_render::mockup` implements real Lanczos3 + rounded-corner SDF
+    + linear-light device-frame compositing across all 3 embedded mockups,
+    exposed through FRB (`export_project_mockup`), `stitch-cli mockup`, and
+    interactive Tools export with fit-mode selection.
+  - `AdvancedToolsScreen` wires live-capture video and web-capture PNG handoffs
+    directly into `ManualImportScreen` (via `LocalVideoStagingService` on
+    desktop and Android) with safe temporary-file ownership transfer.
+  - Desktop Cloud Sync and Plugin Catalog are wired through runtime-configurable
+    HTTPS + session-only bearer-token services and Tools configuration dialogs
+    (persisting only non-secret endpoint URLs; tokens stay strictly in memory
+    and are redacted in `toString()`).
+  - `apps/stitcher/ios/` Flutter Runner target + `packages/stitcher_ios/ios/stitcher_ios.podspec`
+    + static validation tests (`packaging/tests/test_ios_target.py`) are added
+    and verified locally.
+  - Full local verification pass (2026-12-03): Rust `cargo fmt`,
+    `cargo clippy -D warnings`, all 298 Rust tests across all 5 crates,
+    `stitch-cli benchmark fixtures/ --json` (after excluding non-benchmark
+    `codecs`/`color-reference`/`opencv-reference` fixture dirs), `flutter analyze`
+    (0 issues), full Flutter app suite + all 5 package suites (70/70 desktop,
+    20/20 android, 3/3 iOS, 8/8 platform_api, 6/6 widgets), Linux debug build +
+    all 3 real-engine Linux integration journeys (`app_journey_test.dart`,
+    `video_recording_journey_test.dart`, `export_formats_journey_test.dart`),
+    41 packaging tests + 9 fixture tests + signed-tag shell tests, regenerated
+    `target/release-evidence/` receipts (`cargokit-offline-receipt.json: passed`,
+    `store-validation-receipt.json: passed`, `fdroid-network-restricted-receipt.json: unavailable`),
+    and all 6 Dart/Rust LCOV reports passing `packaging/validate_coverage.py`.
+  - Remaining external/hardware items that cannot be executed locally on this
+    Linux workstation: physical Android API 34 live-capture/profiling, native
+    Windows/macOS/iOS execution, a live Chromium binary for the real CDP
+    loopback test (Chromium is not installed on this host), hosted CI/release
+    signing, and store publication.
 
 ## Hosted repository audit — 2026-08-15
 

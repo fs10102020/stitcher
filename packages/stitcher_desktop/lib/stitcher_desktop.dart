@@ -71,6 +71,9 @@ PlatformServiceBundle createDesktopPlatformServices(
   );
   final ffmpeg = findDesktopMediaExecutable('ffmpeg');
   final ffprobe = findDesktopMediaExecutable('ffprobe');
+  final gstLaunch = platform == StitchPlatform.linux
+      ? findDesktopGstLaunchExecutable(ffmpegExecutable: ffmpeg)
+      : null;
   final videoImportService = DesktopVideoImportService(
     platform: platform,
     ffmpegExecutable: ffmpeg,
@@ -79,6 +82,7 @@ PlatformServiceBundle createDesktopPlatformServices(
   final defaultLiveCaptureService = DesktopLiveCaptureService(
     platform: platform,
     ffmpegExecutable: ffmpeg,
+    gstLaunchExecutable: gstLaunch,
     temporaryDirectory: defaultDesktopTemporaryAssetRoot,
   );
   final defaultWebPageCaptureService = DesktopWebPageCaptureService(
@@ -92,6 +96,17 @@ PlatformServiceBundle createDesktopPlatformServices(
   final liveCapture = liveCaptureService ?? defaultLiveCaptureService;
   final webCapture = webPageCaptureService ?? defaultWebPageCaptureService;
   final ocr = ocrService ?? defaultOcrService;
+  final cloudSync = cloudSyncService ?? ConfigurableDesktopCloudSyncService();
+  final pluginCatalog =
+      pluginCatalogService ??
+      ConfigurableDesktopPluginCatalogService(
+        installDirectoryProvider: documentsDirectory == null
+            ? null
+            : () async {
+                final documents = await documentsDirectory();
+                return Directory(p.join(documents.path, 'plugins'));
+              },
+      );
   final mockups =
       deviceMockupCatalogService ?? defaultDeviceMockupCatalogService;
   final supportsFileSharing = platform == StitchPlatform.windows;
@@ -111,10 +126,8 @@ PlatformServiceBundle createDesktopPlatformServices(
       if (liveCapture.isAvailable) PlatformCapability.canLiveCapture,
       if (webCapture.isAvailable) PlatformCapability.canCaptureWebPages,
       if (ocr.isAvailable) PlatformCapability.canOcr,
-      if (cloudSyncService?.isConfigured == true)
-        PlatformCapability.canCloudSync,
-      if (pluginCatalogService?.isConfigured == true)
-        PlatformCapability.canInstallPlugins,
+      if (cloudSync.isConfigured) PlatformCapability.canCloudSync,
+      if (pluginCatalog.isConfigured) PlatformCapability.canInstallPlugins,
       PlatformCapability.canUseDeviceMockups,
     },
     importService: DesktopImportService(platform, portalDialogs: portalDialogs),
@@ -142,8 +155,8 @@ PlatformServiceBundle createDesktopPlatformServices(
     liveCaptureService: liveCapture,
     webPageCaptureService: webCapture,
     ocrService: ocr,
-    cloudSyncService: cloudSyncService,
-    pluginCatalogService: pluginCatalogService,
+    cloudSyncService: cloudSync,
+    pluginCatalogService: pluginCatalog,
     deviceMockupCatalogService: mockups,
   );
 }
