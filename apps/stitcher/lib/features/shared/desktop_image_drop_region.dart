@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:stitcher/l10n/app_localizations.dart';
 import 'package:stitcher_platform_api/stitcher_platform_api.dart';
 
+import '../../design/tokens.dart';
+
 /// Capability-gated desktop drop surface that forwards only local paths.
 class DesktopImageDropRegion extends StatefulWidget {
   final bool enabled;
@@ -30,6 +32,7 @@ class _DesktopImageDropRegionState extends State<DesktopImageDropRegion> {
   Widget build(BuildContext context) {
     final dropTargetService = widget.dropTargetService;
     if (!widget.enabled || dropTargetService == null) return widget.child;
+    final colors = Theme.of(context).colorScheme;
     return dropTargetService.buildDropTarget(
       onDragActiveChanged: (active) {
         if (mounted && _dragging != active) setState(() => _dragging = active);
@@ -42,15 +45,25 @@ class _DesktopImageDropRegionState extends State<DesktopImageDropRegion> {
           if (_dragging)
             IgnorePointer(
               child: ColoredBox(
-                color: Theme.of(
-                  context,
-                ).colorScheme.primaryContainer.withValues(alpha: 0.86),
-                child: Center(
-                  child: Semantics(
-                    liveRegion: true,
-                    child: Text(
-                      AppLocalizations.of(context).dropImagesToImport,
-                      style: Theme.of(context).textTheme.headlineSmall,
+                color: colors.primaryContainer.withValues(alpha: 0.92),
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(
+                        StitcherTokens.radiusPanel,
+                      ),
+                      border: Border.all(color: colors.primary, width: 2),
+                    ),
+                    child: Center(
+                      child: Semantics(
+                        liveRegion: true,
+                        child: Text(
+                          AppLocalizations.of(context).dropImagesToImport,
+                          style: Theme.of(context).textTheme.headlineSmall
+                              ?.copyWith(color: colors.onPrimaryContainer),
+                        ),
+                      ),
                     ),
                   ),
                 ),

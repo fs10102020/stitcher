@@ -22,6 +22,8 @@ pub enum RenderError {
     },
     /// JPEG cannot address axes beyond 65 535 pixels.
     JpegDimensionLimit { width: u32, height: u32 },
+    /// Lossless WebP (VP8L) cannot address axes beyond 16 383 pixels.
+    WebpDimensionLimit { width: u32, height: u32 },
     /// The shared render budget was exhausted or overflowed.
     MemoryBudgetExceeded(String),
     /// A source image could not be decoded or validated.
@@ -57,6 +59,7 @@ impl RenderError {
             RenderError::Cancelled => "operationCancelled",
             RenderError::JoinRequiresReview { .. } => "joinRequiresReview",
             RenderError::JpegDimensionLimit { .. } => "jpegDimensionLimit",
+            RenderError::WebpDimensionLimit { .. } => "webpDimensionLimit",
             RenderError::MemoryBudgetExceeded(_) => "memoryBudgetExceeded",
             RenderError::SourceDecodeFailed { .. } => "sourceDecodeFailed",
             RenderError::Io { .. } | RenderError::Invalid(_) | RenderError::Overflow(_) => {
@@ -73,6 +76,7 @@ impl RenderError {
             RenderError::Cancelled
                 | RenderError::JoinRequiresReview { .. }
                 | RenderError::JpegDimensionLimit { .. }
+                | RenderError::WebpDimensionLimit { .. }
                 | RenderError::MemoryBudgetExceeded(_)
                 | RenderError::Invalid(_)
         )
@@ -93,6 +97,10 @@ impl std::fmt::Display for RenderError {
             RenderError::JpegDimensionLimit { width, height } => write!(
                 formatter,
                 "JPEG export is limited to 65535 pixels per axis; requested {width}x{height}"
+            ),
+            RenderError::WebpDimensionLimit { width, height } => write!(
+                formatter,
+                "WebP export is limited to 16383 pixels per axis; requested {width}x{height}"
             ),
             RenderError::MemoryBudgetExceeded(detail) => {
                 write!(formatter, "render memory budget exceeded: {detail}")
@@ -146,6 +154,14 @@ mod tests {
                     height: 100,
                 },
                 "jpegDimensionLimit",
+                true,
+            ),
+            (
+                RenderError::WebpDimensionLimit {
+                    width: 20000,
+                    height: 100,
+                },
+                "webpDimensionLimit",
                 true,
             ),
             (

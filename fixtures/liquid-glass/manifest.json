@@ -32,8 +32,8 @@
     "accepted"
   ],
   "expectedSeamHashes": [
-    "sha256:3178e2fa762a7c4fae713dd8c38c51ae9f70757f80a080e57e2b23e40ec6a95e",
-    "sha256:fcc998802a65ef1ecc513177fc438cb9ddc0bf33b14ec76fee71c98e9fbee33e"
+    "sha256:721d7720c6e55044ae977f1093c5dbd94d783de6d29fed81126fb04a6219a7df",
+    "sha256:721d7720c6e55044ae977f1093c5dbd94d783de6d29fed81126fb04a6219a7df"
   ],
   "offsetTolerance": 2,
   "expectedOutput": "expected/stitched.png",

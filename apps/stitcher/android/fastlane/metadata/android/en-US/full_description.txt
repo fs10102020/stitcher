@@ -1,5 +1,10 @@
-Cross-Platform Stitch aligns overlapping screenshots and exports a single,
-readable document while preserving the original image sources.
+Cross-Platform Stitch aligns overlapping screenshots and screen recordings into
+one editable document while preserving your original image sources.
 
-Use it for long screenshots, stitched references, and image sets that need
-repeatable alignment. Processing is performed locally on your device.
+Edit seams, annotate or redact regions, frame exports in device mockups, and
+save PNG, JPEG, lossless WebP, PDF, or sliced PNG outputs. Optional live screen
+capture uses a foreground-only MediaProjection session with an ongoing
+notification and records video locally without audio only when you start it.
+
+Core processing runs locally on your device with no account, ads, analytics,
+telemetry, or cloud image processing.

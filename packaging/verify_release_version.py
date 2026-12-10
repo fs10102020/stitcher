@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 import xml.etree.ElementTree as ET
@@ -117,7 +118,50 @@ def distribution_versions(root: Path) -> dict[str, str]:
     if pkgver is None:
         fail(f"{pkgbuild} has no pkgver")
     versions[str(pkgbuild.relative_to(root))] = pkgver.group(1)
+
+    store_metadata = root / "packaging" / "store" / "STORE_METADATA.json"
+    if store_metadata.is_file():
+        try:
+            store_doc = json.loads(store_metadata.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            fail(f"{store_metadata} is invalid JSON: {exc}")
+        store_release = store_doc.get("release", {})
+        store_version = store_release.get("version")
+        if not isinstance(store_version, str) or not store_version:
+            fail(f"{store_metadata} is missing release.version")
+        versions[f"{store_metadata.relative_to(root)} release.version"] = store_version
     return versions
+
+
+def store_version_code_mismatches(root: Path, flutter_code: int) -> list[str]:
+    mismatches: list[str] = []
+    store_metadata = root / "packaging" / "store" / "STORE_METADATA.json"
+    if store_metadata.is_file():
+        try:
+            store_doc = json.loads(store_metadata.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            fail(f"{store_metadata} is invalid JSON: {exc}")
+        store_code = store_doc.get("release", {}).get("androidVersionCode")
+        if store_code != flutter_code:
+            mismatches.append(
+                f"{store_metadata.relative_to(root)} release.androidVersionCode="
+                f"{store_code!r} (expected {flutter_code})"
+            )
+    changelog = (
+        root
+        / "apps"
+        / "stitcher"
+        / "android"
+        / "fastlane"
+        / "metadata"
+        / "android"
+        / "en-US"
+        / "changelogs"
+        / f"{flutter_code}.txt"
+    )
+    if not changelog.is_file() or not changelog.read_text(encoding="utf-8").strip():
+        mismatches.append(f"missing or empty Fastlane changelog {changelog.relative_to(root)}")
+    return mismatches
 
 
 def consistency_mismatches(
@@ -153,13 +197,16 @@ def main() -> None:
     )
 
     package_versions = product_package_versions(root)
+    dist_versions = distribution_versions(root)
+    code_mismatches = store_version_code_mismatches(root, flutter_code)
     if len(sys.argv) == 2 and sys.argv[1] == "--self-consistent":
         mismatches = consistency_mismatches(
             rust,
             flutter_name,
             package_versions,
-            distribution_versions(root),
+            dist_versions,
         )
+        mismatches.extend(code_mismatches)
         if mismatches:
             fail(
                 "Checked-in product and distribution versions disagree with "
@@ -204,6 +251,12 @@ def main() -> None:
         for path, version in package_versions.items()
         if version != requested_flutter_name
     )
+    mismatches.extend(
+        f"{path}={version}"
+        for path, version in dist_versions.items()
+        if version != requested_flutter_name
+    )
+    mismatches.extend(code_mismatches)
     mismatches = [item for item in mismatches if item]
     if mismatches:
         fail(

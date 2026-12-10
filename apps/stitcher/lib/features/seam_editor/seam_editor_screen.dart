@@ -10,9 +10,10 @@ import 'package:stitcher_domain/stitcher_domain.dart';
 import 'package:stitcher_widgets/stitcher_widgets.dart';
 
 import '../../application/providers.dart';
+import '../../design/tokens.dart';
 import '../../design/widgets/app_scaffold.dart';
 
-/// Editor for the joins in an analyzed project.  The editor only sends paths,
+/// Editor for the joins in an analyzed project. The editor only sends paths,
 /// IDs, and small seam metadata through the gateway; the rendered crop remains
 /// owned by Rust and is addressed by a temporary preview path.
 class SeamEditorScreen extends ConsumerStatefulWidget {
@@ -26,6 +27,7 @@ class SeamEditorScreen extends ConsumerStatefulWidget {
 }
 
 class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
+  final ScrollController _controlsScrollController = ScrollController();
   ProjectDescriptor? _descriptor;
   String? _selectedJoinId;
   SeamPreviewDescriptor? _preview;
@@ -50,6 +52,7 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
   @override
   void dispose() {
     _previewGeneration += 1;
+    _controlsScrollController.dispose();
     super.dispose();
   }
 
@@ -119,7 +122,9 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
     _manualOffsetX = join?.manualOffsetX ?? 0;
     _manualOffsetY = join?.manualOffsetY ?? 0;
     _enabled = join?.enabled ?? false;
-    _manualOverride = join != null && join.enabled && join.isRejected;
+    _manualOverride =
+        join?.manualOverride ??
+        (join != null && join.enabled && join.isRejected);
     _floatingMasks = List<MaskRegion>.unmodifiable(
       join?.floatingMasks ?? const [],
     );
@@ -142,7 +147,7 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
       _stroke.clear();
       _error = null;
     });
-    _requestPreview();
+    unawaited(_requestPreview());
   }
 
   Future<void> _requestPreview() async {
@@ -208,7 +213,7 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
       _error = null;
     });
     try {
-      final result = await _engine.updateSeam(
+      final updatedDescriptor = await _engine.updateSeam(
         project.id,
         join.joinId,
         SeamAdjustment(
@@ -221,27 +226,24 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
         ),
       );
       if (!mounted) return;
-      final current = _selectedJoin;
-      if (current != null) {
-        final authoritative = await _engine.loadProject(project.id);
-        if (mounted) {
-          _adoptDescriptor(authoritative, preferredJoinId: current.joinId);
-        }
+      _adoptDescriptor(
+        updatedDescriptor,
+        preferredJoinId: join.joinId,
+        requestPreview: false,
+      );
+      if (seamPath != null || masks != null) {
+        setState(() {
+          if (seamPath != null) {
+            _seamPath = List<(double, double)>.unmodifiable(seamPath);
+          }
+          if (masks != null) {
+            _floatingMasks = List<MaskRegion>.unmodifiable(masks);
+          }
+        });
       }
-      if (!mounted) return;
       setState(() {
-        _manualOffsetX = result.offsetX;
-        _manualOffsetY = result.offsetY;
-        _enabled = result.enabled;
-        _manualOverride = result.manualOverride;
-        if (seamPath != null) {
-          _seamPath = List<(double, double)>.unmodifiable(seamPath);
-        }
-        if (masks != null) {
-          _floatingMasks = List<MaskRegion>.unmodifiable(masks);
-        }
         _busy = false;
-        _notice = result.enabled
+        _notice = _enabled
             ? AppLocalizations.of(context).seamEditorNoticeJoinAccepted
             : AppLocalizations.of(context).seamEditorNoticeJoinRejected;
       });
@@ -278,11 +280,9 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
       _error = null;
     });
     try {
-      await _engine.setFloatingControlMode(project.id, mode);
+      final descriptor = await _engine.setFloatingControlMode(project.id, mode);
       if (!mounted) return;
-      final descriptor = await _engine.loadProject(project.id);
-      if (!mounted) return;
-      _adoptDescriptor(descriptor);
+      _adoptDescriptor(descriptor, requestPreview: false);
       setState(() {
         _busy = false;
         _notice = AppLocalizations.of(
@@ -318,11 +318,16 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
     try {
       final descriptor = await _engine.reanalyzeJoin(project.id, join.joinId);
       if (!mounted) return;
-      _adoptDescriptor(descriptor, preferredJoinId: join.joinId);
+      _adoptDescriptor(
+        descriptor,
+        preferredJoinId: join.joinId,
+        requestPreview: false,
+      );
       setState(() {
         _busy = false;
         _notice = AppLocalizations.of(context).seamEditorNoticeAlignmentRerun;
       });
+      await _requestPreview();
     } on StitchEngineException catch (error) {
       if (!mounted) return;
       setState(() {
@@ -370,11 +375,16 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
         join.joinId,
       );
       if (!mounted) return;
-      _adoptDescriptor(descriptor, preferredJoinId: join.joinId);
+      _adoptDescriptor(
+        descriptor,
+        preferredJoinId: join.joinId,
+        requestPreview: false,
+      );
       setState(() {
         _busy = false;
         _notice = AppLocalizations.of(context).seamEditorNoticeSeamReset;
       });
+      await _requestPreview();
     } on StitchEngineException catch (error) {
       if (!mounted) return;
       setState(() {
@@ -405,7 +415,11 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
         index,
       ]);
       if (!mounted) return;
-      _adoptDescriptor(descriptor, preferredJoinId: join.joinId);
+      _adoptDescriptor(
+        descriptor,
+        preferredJoinId: join.joinId,
+        requestPreview: false,
+      );
       setState(() {
         _busy = false;
         _notice = AppLocalizations.of(context).seamEditorNoticeMaskDeleted;
@@ -439,7 +453,11 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
     try {
       final descriptor = await _engine.clearMasks(project.id, join.joinId);
       if (!mounted) return;
-      _adoptDescriptor(descriptor, preferredJoinId: join.joinId);
+      _adoptDescriptor(
+        descriptor,
+        preferredJoinId: join.joinId,
+        requestPreview: false,
+      );
       setState(() {
         _busy = false;
         _notice = AppLocalizations.of(context).seamEditorNoticeAllMasksCleared;
@@ -462,7 +480,7 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
 
   Future<void> _undoMasksOperation() async {
     final join = _selectedJoin;
-    if (join == null) return;
+    if (join == null || _busy) return;
     final restored = _undoMasksByJoin.remove(join.joinId);
     if (restored == null) return;
     await _saveSeam(masks: restored);
@@ -650,6 +668,29 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
     return viewport.x <= overlap.x && viewportRight >= overlapRight;
   }
 
+  bool _isInteractiveControlFocused() {
+    final ctx = FocusManager.instance.primaryFocus?.context;
+    if (ctx == null) return false;
+    bool isInteractiveWidget(Widget widget) =>
+        widget is EditableText ||
+        widget is DropdownButton ||
+        widget is ButtonStyleButton ||
+        widget is Slider ||
+        widget is Switch ||
+        widget is Radio ||
+        widget is PopupMenuButton;
+    if (isInteractiveWidget(ctx.widget)) return true;
+    var focused = false;
+    ctx.visitAncestorElements((element) {
+      if (isInteractiveWidget(element.widget)) {
+        focused = true;
+        return false;
+      }
+      return true;
+    });
+    return focused;
+  }
+
   Widget _buildPreview(BuildContext context) {
     final strings = AppLocalizations.of(context);
     final descriptor = _descriptor;
@@ -657,8 +698,10 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
     final unavailable =
         _engine.availability != EngineAvailability.ready ||
         widget.project == null;
+    final semantic = StitcherSemanticColors.of(context);
+    final colors = Theme.of(context).colorScheme;
     return ColoredBox(
-      color: Theme.of(context).colorScheme.surfaceContainerLowest,
+      color: semantic.canvasMat,
       child: Padding(
         padding: const EdgeInsets.all(24),
         child: descriptor == null || descriptor.joins.isEmpty
@@ -676,6 +719,7 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
                       ),
                   icon: Icons.content_cut_outlined,
                   isError: unavailable,
+                  liveRegion: unavailable,
                 ),
               )
             : LayoutBuilder(
@@ -706,12 +750,13 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
                       ? Size(maxWidth, maxWidth / imageRatio)
                       : Size(maxHeight * imageRatio, maxHeight);
                   final editing = _painting || _editingSeam;
-                  final colors = Theme.of(context).colorScheme;
                   return Stack(
                     children: [
                       Center(
                         child: ClipRRect(
-                          borderRadius: BorderRadius.circular(12),
+                          borderRadius: BorderRadius.circular(
+                            StitcherTokens.radiusPanel,
+                          ),
                           child: SizedBox(
                             key: const Key('seam-preview-canvas'),
                             width: size.width,
@@ -746,11 +791,14 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
                                     gaplessPlayback: false,
                                     errorBuilder: (context, error, stack) =>
                                         ColoredBox(
-                                          color: Colors.black12,
+                                          color: colors.surfaceContainerLow,
                                           child: Center(
                                             child: Text(
                                               strings
                                                   .seamEditorPreviewFileUnavailable,
+                                              style: TextStyle(
+                                                color: colors.onSurface,
+                                              ),
                                             ),
                                           ),
                                         ),
@@ -768,8 +816,15 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
                                                   (point.dx, point.dy),
                                               ]
                                             : const [],
-                                        seamColor: colors.tertiary,
-                                        overlapColor: colors.primary,
+                                        seamColor: colors.primary,
+                                        overlapColor: colors.tertiary,
+                                        keepColor: semantic.accepted,
+                                        ignoreColor: semantic.rejected,
+                                        floatingColor: semantic.review,
+                                        outerHaloColor:
+                                            semantic.overlayOuterStroke,
+                                        innerDraftColor:
+                                            semantic.overlayInnerStroke,
                                       ),
                                     ),
                                   ),
@@ -804,10 +859,14 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
                           child: Semantics(
                             container: true,
                             liveRegion: true,
-                            label: _notice!,
                             child: Material(
                               color: colors.surfaceContainerHigh,
-                              borderRadius: BorderRadius.circular(8),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(
+                                  StitcherTokens.radiusControl,
+                                ),
+                                side: BorderSide(color: colors.outline),
+                              ),
                               child: Padding(
                                 padding: const EdgeInsets.symmetric(
                                   horizontal: 12,
@@ -816,10 +875,12 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
                                 child: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    Icon(
-                                      Icons.info_outline,
-                                      color: colors.primary,
-                                      size: 18,
+                                    ExcludeSemantics(
+                                      child: Icon(
+                                        Icons.info_outline,
+                                        color: colors.primary,
+                                        size: 18,
+                                      ),
                                     ),
                                     const SizedBox(width: 6),
                                     Text(_notice!),
@@ -847,13 +908,13 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
     final canEdit = !unavailable && join != null && !_busy;
     return ListView(
       key: const Key('seam-controls-scroll'),
+      controller: _controlsScrollController,
       padding: const EdgeInsets.all(16),
       children: [
-        Text(
-          strings.seamEditorJoinControls,
-          style: Theme.of(context).textTheme.titleMedium,
+        SectionHeading(
+          title: strings.seamEditorJoinControls,
+          padding: const EdgeInsets.only(bottom: 8),
         ),
-        const SizedBox(height: 8),
         if (descriptor != null && descriptor.joins.isNotEmpty)
           DropdownButtonFormField<String>(
             key: const Key('seam-join-selector'),
@@ -899,6 +960,9 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
                 : strings.seamEditorConfidenceDisabled(
                     (join.confidence * 100).toStringAsFixed(1),
                   ),
+            style: StitcherTypography.tabular(
+              Theme.of(context).textTheme.bodyMedium,
+            ),
           ),
           if (_preview != null) ...[
             const SizedBox(height: 4),
@@ -910,6 +974,9 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
                 _preview!.viewport.y,
               ),
               key: const Key('seam-pair-crop-label'),
+              style: StitcherTypography.tabular(
+                Theme.of(context).textTheme.bodySmall,
+              ),
             ),
           ],
         ],
@@ -939,15 +1006,14 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
         const SizedBox(height: 12),
         OutlinedButton.icon(
           onPressed: canEdit ? _reanalyze : null,
-          icon: const Icon(Icons.auto_fix_high),
+          icon: const Icon(Icons.sync),
           label: Text(strings.seamEditorReRunAlignment),
         ),
         const Divider(height: 32),
-        Text(
-          strings.seamEditorSeamPath,
-          style: Theme.of(context).textTheme.titleSmall,
+        SectionHeading(
+          title: strings.seamEditorSeamPath,
+          padding: const EdgeInsets.only(bottom: 8),
         ),
-        const SizedBox(height: 8),
         Text(
           _preview == null
               ? strings.seamEditorSeamLoading
@@ -990,26 +1056,37 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
           label: Text(strings.seamEditorResetToAutomatic),
         ),
         const Divider(height: 32),
-        Text(
-          strings.seamEditorPixelNudge,
-          style: Theme.of(context).textTheme.titleSmall,
+        SectionHeading(
+          title: strings.seamEditorPixelNudge,
+          padding: const EdgeInsets.only(bottom: 8),
         ),
-        const SizedBox(height: 8),
         Text(
           strings.seamEditorOffsetLabel(
             '${_manualOffsetX >= 0 ? '+' : ''}$_manualOffsetX',
             '${_manualOffsetY >= 0 ? '+' : ''}$_manualOffsetY',
           ),
           key: const Key('seam-offset-label'),
+          style: StitcherTypography.tabular(
+            Theme.of(context).textTheme.bodyMedium,
+          ),
         ),
-        const SizedBox(height: 8),
-        _NudgePad(onNudge: canEdit ? _nudge : null),
-        const Divider(height: 32),
+        const SizedBox(height: 4),
         Text(
-          strings.seamEditorFloatingControls,
-          style: Theme.of(context).textTheme.titleSmall,
+          strings.seamEditorNudgeHint,
+          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+          ),
         ),
         const SizedBox(height: 8),
+        _NudgePad(
+          key: const Key('seam-nudge-pad'),
+          onNudge: canEdit ? _nudge : null,
+        ),
+        const Divider(height: 32),
+        SectionHeading(
+          title: strings.seamEditorFloatingControls,
+          padding: const EdgeInsets.only(bottom: 8),
+        ),
         DropdownButtonFormField<FloatingControlMode>(
           initialValue: _floatingMode,
           isExpanded: true,
@@ -1091,10 +1168,13 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
               ),
               const Spacer(),
               if (_undoMasksByJoin[_selectedJoin?.joinId] != null)
-                TextButton.icon(
-                  onPressed: canEdit ? _undoMasksOperation : null,
-                  icon: const Icon(Icons.undo, size: 18),
-                  label: Text(strings.commonUndo),
+                Tooltip(
+                  message: strings.seamEditorUndoMaskTooltip,
+                  child: TextButton.icon(
+                    onPressed: canEdit ? _undoMasksOperation : null,
+                    icon: const Icon(Icons.undo, size: 18),
+                    label: Text(strings.commonUndo),
+                  ),
                 ),
               TextButton(
                 onPressed: canEdit ? _clearAllMasks : null,
@@ -1103,8 +1183,8 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
             ],
           ),
           SizedBox(
-            height: (_floatingMasks.length * 44.0)
-                .clamp(44.0, 176.0)
+            height: (_floatingMasks.length * 56.0)
+                .clamp(56.0, 224.0)
                 .toDouble(),
             child: ListView.builder(
               itemCount: _floatingMasks.length,
@@ -1117,13 +1197,14 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
                     strings.seamEditorMaskListFloating,
                 };
                 return ListTile(
-                  dense: true,
-                  visualDensity: VisualDensity.compact,
-                  leading: Icon(switch (mask.maskType) {
-                    MaskType.keep => Icons.visibility_outlined,
-                    MaskType.ignore => Icons.visibility_off_outlined,
-                    MaskType.floatingControl => Icons.adjust_outlined,
-                  }, size: 20),
+                  minTileHeight: 52,
+                  leading: ExcludeSemantics(
+                    child: Icon(switch (mask.maskType) {
+                      MaskType.keep => Icons.visibility_outlined,
+                      MaskType.ignore => Icons.visibility_off_outlined,
+                      MaskType.floatingControl => Icons.adjust_outlined,
+                    }, size: 20),
+                  ),
                   title: Text(
                     strings.seamEditorMaskPosition(
                       typeLabel,
@@ -1132,7 +1213,9 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
                       mask.width,
                       mask.height,
                     ),
-                    style: Theme.of(context).textTheme.bodySmall,
+                    style: StitcherTypography.tabular(
+                      Theme.of(context).textTheme.bodySmall,
+                    ),
                   ),
                   trailing: IconButton(
                     icon: const Icon(Icons.close, size: 18),
@@ -1171,16 +1254,27 @@ class _SeamEditorScreenState extends ConsumerState<SeamEditorScreen> {
             _NudgeIntent(-10, 0),
         SingleActivator(LogicalKeyboardKey.arrowRight, shift: true):
             _NudgeIntent(10, 0),
+        SingleActivator(LogicalKeyboardKey.keyZ, control: true):
+            _UndoMasksIntent(),
       },
       child: Actions(
         actions: {
           _NudgeIntent: CallbackAction<_NudgeIntent>(
             onInvoke: (intent) {
-              _nudge(
-                intent.dx.sign,
-                intent.dy.sign,
-                math.max(intent.dx.abs(), intent.dy.abs()).toInt(),
+              if (_isInteractiveControlFocused()) return null;
+              unawaited(
+                _nudge(
+                  intent.dx.sign,
+                  intent.dy.sign,
+                  math.max(intent.dx.abs(), intent.dy.abs()).toInt(),
+                ),
               );
+              return null;
+            },
+          ),
+          _UndoMasksIntent: CallbackAction<_UndoMasksIntent>(
+            onInvoke: (_) {
+              unawaited(_undoMasksOperation());
               return null;
             },
           ),
@@ -1230,6 +1324,11 @@ class _SeamOverlayPainter extends CustomPainter {
   final List<(double, double)> draft;
   final Color seamColor;
   final Color overlapColor;
+  final Color keepColor;
+  final Color ignoreColor;
+  final Color floatingColor;
+  final Color outerHaloColor;
+  final Color innerDraftColor;
 
   const _SeamOverlayPainter({
     required this.preview,
@@ -1238,6 +1337,11 @@ class _SeamOverlayPainter extends CustomPainter {
     required this.draft,
     required this.seamColor,
     required this.overlapColor,
+    required this.keepColor,
+    required this.ignoreColor,
+    required this.floatingColor,
+    required this.outerHaloColor,
+    required this.innerDraftColor,
   });
 
   @override
@@ -1259,16 +1363,23 @@ class _SeamOverlayPainter extends CustomPainter {
     canvas.drawRect(
       overlapRect,
       Paint()
-        ..color = overlapColor.withValues(alpha: 0.72)
+        ..color = outerHaloColor.withValues(alpha: 0.65)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3.5,
+    );
+    canvas.drawRect(
+      overlapRect,
+      Paint()
+        ..color = overlapColor
         ..style = PaintingStyle.stroke
         ..strokeWidth = 1.5,
     );
 
     for (final mask in masks) {
       final color = switch (mask.maskType) {
-        MaskType.keep => Colors.greenAccent,
-        MaskType.ignore => Colors.redAccent,
-        MaskType.floatingControl => Colors.orangeAccent,
+        MaskType.keep => keepColor,
+        MaskType.ignore => ignoreColor,
+        MaskType.floatingControl => floatingColor,
       };
       final rect = Rect.fromLTWH(
         (mask.x - viewport.x) * scaleX,
@@ -1276,24 +1387,31 @@ class _SeamOverlayPainter extends CustomPainter {
         mask.width * scaleX,
         mask.height * scaleY,
       );
-      canvas.drawRect(rect, Paint()..color = color.withValues(alpha: 0.2));
+      canvas.drawRect(rect, Paint()..color = color.withValues(alpha: 0.22));
       canvas.drawRect(
         rect,
         Paint()
-          ..color = color.withValues(alpha: 0.9)
+          ..color = outerHaloColor.withValues(alpha: 0.7)
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.5,
+          ..strokeWidth = 3.5,
+      );
+      canvas.drawRect(
+        rect,
+        Paint()
+          ..color = color
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.75,
       );
     }
 
-    _drawPolyline(canvas, size, seamPath, seamColor, 3);
+    _drawDualPolyline(canvas, size, seamPath, seamColor, 3);
     if (draft.isNotEmpty) {
-      _drawPolyline(canvas, size, draft, Colors.white, 2);
+      _drawDualPolyline(canvas, size, draft, innerDraftColor, 2.5);
     }
     canvas.restore();
   }
 
-  void _drawPolyline(
+  void _drawDualPolyline(
     Canvas canvas,
     Size size,
     List<(double, double)> points,
@@ -1318,6 +1436,15 @@ class _SeamOverlayPainter extends CustomPainter {
     canvas.drawPath(
       path,
       Paint()
+        ..color = outerHaloColor.withValues(alpha: 0.8)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = strokeWidth + 2.5
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round,
+    );
+    canvas.drawPath(
+      path,
+      Paint()
         ..color = color
         ..style = PaintingStyle.stroke
         ..strokeWidth = strokeWidth
@@ -1333,7 +1460,10 @@ class _SeamOverlayPainter extends CustomPainter {
         oldDelegate.masks != masks ||
         oldDelegate.draft != draft ||
         oldDelegate.seamColor != seamColor ||
-        oldDelegate.overlapColor != overlapColor;
+        oldDelegate.overlapColor != overlapColor ||
+        oldDelegate.keepColor != keepColor ||
+        oldDelegate.ignoreColor != ignoreColor ||
+        oldDelegate.floatingColor != floatingColor;
   }
 }
 
@@ -1344,10 +1474,14 @@ class _NudgeIntent extends Intent {
   const _NudgeIntent(this.dx, this.dy);
 }
 
+class _UndoMasksIntent extends Intent {
+  const _UndoMasksIntent();
+}
+
 class _NudgePad extends StatelessWidget {
   final Future<void> Function(int dx, int dy, [int amount])? onNudge;
 
-  const _NudgePad({required this.onNudge});
+  const _NudgePad({super.key, required this.onNudge});
 
   @override
   Widget build(BuildContext context) {
@@ -1361,77 +1495,92 @@ class _NudgePad extends StatelessWidget {
       );
     }
 
-    return Column(
-      children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            button(
-              Icons.keyboard_arrow_up,
-              strings.seamEditorNudgeUp,
-              0,
-              -1,
-              1,
-            ),
-            const SizedBox(width: 8),
-            button(
-              Icons.keyboard_double_arrow_up,
-              strings.seamEditorNudgeUp,
-              0,
-              -1,
-              10,
-            ),
-          ],
-        ),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            button(
-              Icons.keyboard_arrow_left,
-              strings.seamEditorNudgeLeft,
-              -1,
-              0,
-              1,
-            ),
-            const SizedBox(width: 48, height: 48),
-            button(
-              Icons.keyboard_arrow_right,
-              strings.seamEditorNudgeRight,
-              1,
-              0,
-              1,
-            ),
-          ],
-        ),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            button(
-              Icons.keyboard_double_arrow_left,
-              strings.seamEditorNudgeLeft,
-              -1,
-              0,
-              10,
-            ),
-            const SizedBox(width: 8),
-            button(
-              Icons.keyboard_arrow_down,
-              strings.seamEditorNudgeDown,
-              0,
-              1,
-              1,
-            ),
-            const SizedBox(width: 8),
-            button(
-              Icons.keyboard_double_arrow_down,
-              strings.seamEditorNudgeDown,
-              0,
-              1,
-              10,
-            ),
-          ],
-        ),
-      ],
+    // Physical pixel nudging must preserve physical Left (-X) / Right (+X)
+    // orientation even inside RTL locales.
+    return Directionality(
+      textDirection: TextDirection.ltr,
+      child: Column(
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              button(
+                Icons.keyboard_double_arrow_up,
+                strings.seamEditorNudgeUp,
+                0,
+                -1,
+                10,
+              ),
+              const SizedBox(width: 8),
+              button(
+                Icons.keyboard_arrow_up,
+                strings.seamEditorNudgeUp,
+                0,
+                -1,
+                1,
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              button(
+                Icons.keyboard_double_arrow_left,
+                strings.seamEditorNudgeLeft,
+                -1,
+                0,
+                10,
+              ),
+              const SizedBox(width: 6),
+              button(
+                Icons.keyboard_arrow_left,
+                strings.seamEditorNudgeLeft,
+                -1,
+                0,
+                1,
+              ),
+              const SizedBox(width: 20),
+              button(
+                Icons.keyboard_arrow_right,
+                strings.seamEditorNudgeRight,
+                1,
+                0,
+                1,
+              ),
+              const SizedBox(width: 6),
+              button(
+                Icons.keyboard_double_arrow_right,
+                strings.seamEditorNudgeRight,
+                1,
+                0,
+                10,
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              button(
+                Icons.keyboard_arrow_down,
+                strings.seamEditorNudgeDown,
+                0,
+                1,
+                1,
+              ),
+              const SizedBox(width: 8),
+              button(
+                Icons.keyboard_double_arrow_down,
+                strings.seamEditorNudgeDown,
+                0,
+                1,
+                10,
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }

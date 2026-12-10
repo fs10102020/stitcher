@@ -63,7 +63,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.12.0';
 
   @override
-  int get rustContentHash => -505399121;
+  int get rustContentHash => -531672623;
 
   static const kDefaultExternalLibraryLoaderConfig = ExternalLibraryLoaderConfig(
     stem: 'stitch_bridge',
@@ -120,13 +120,13 @@ abstract class RustLibApi extends BaseApi {
     required BridgeExportOptions options,
   });
 
-  Future<BridgeMockupExportResult> crateApiExportProjectMockup({
+  Future<OperationHandle> crateApiExportProjectMockup({
     required String projectDir,
     required String mockupId,
     required String outputPath,
     required BridgeMockupFitMode fitMode,
     required bool includeAnnotations,
-    int? memoryBudgetMib,
+    int? memoryBudgetMb,
   });
 
   Future<void> crateOperationForgetOperation({required String operationId});
@@ -161,6 +161,15 @@ abstract class RustLibApi extends BaseApi {
   Future<String> crateApiRequestDiscoveryThumbnail({
     required String sourcePath,
     required int maxDimension,
+  });
+
+  Future<BridgeMockupExportResult> crateApiRequestMockupPreview({
+    required String projectDir,
+    required String presetId,
+    required BridgeMockupFitMode fitMode,
+    required bool includeAnnotations,
+    required int maxDimension,
+    int? memoryBudgetMb,
   });
 
   Future<PreviewDescriptor> crateApiRequestPreview({
@@ -210,7 +219,7 @@ abstract class RustLibApi extends BaseApi {
 
   Future<ProjectDescriptor> crateApiUpdateCrop({required String projectDir, BridgeCropRect? crop});
 
-  Future<ConfirmedSeamUpdateResult> crateApiUpdateSeamConfirmed({
+  Future<ProjectDescriptor> crateApiUpdateSeamConfirmed({
     required String projectDir,
     required String seamId,
     required ConfirmedSeamUpdate adjustment,
@@ -483,13 +492,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
-  Future<BridgeMockupExportResult> crateApiExportProjectMockup({
+  Future<OperationHandle> crateApiExportProjectMockup({
     required String projectDir,
     required String mockupId,
     required String outputPath,
     required BridgeMockupFitMode fitMode,
     required bool includeAnnotations,
-    int? memoryBudgetMib,
+    int? memoryBudgetMb,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -500,15 +509,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_String(outputPath, serializer);
           sse_encode_bridge_mockup_fit_mode(fitMode, serializer);
           sse_encode_bool(includeAnnotations, serializer);
-          sse_encode_opt_box_autoadd_u_32(memoryBudgetMib, serializer);
+          sse_encode_opt_box_autoadd_u_32(memoryBudgetMb, serializer);
           pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 10, port: port_);
         },
         codec: SseCodec(
-          decodeSuccessData: sse_decode_bridge_mockup_export_result,
+          decodeSuccessData: sse_decode_operation_handle,
           decodeErrorData: sse_decode_bridge_error,
         ),
         constMeta: kCrateApiExportProjectMockupConstMeta,
-        argValues: [projectDir, mockupId, outputPath, fitMode, includeAnnotations, memoryBudgetMib],
+        argValues: [projectDir, mockupId, outputPath, fitMode, includeAnnotations, memoryBudgetMb],
         apiImpl: this,
       ),
     );
@@ -522,7 +531,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       'outputPath',
       'fitMode',
       'includeAnnotations',
-      'memoryBudgetMib',
+      'memoryBudgetMb',
     ],
   );
 
@@ -785,6 +794,57 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
+  Future<BridgeMockupExportResult> crateApiRequestMockupPreview({
+    required String projectDir,
+    required String presetId,
+    required BridgeMockupFitMode fitMode,
+    required bool includeAnnotations,
+    required int maxDimension,
+    int? memoryBudgetMb,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(projectDir, serializer);
+          sse_encode_String(presetId, serializer);
+          sse_encode_bridge_mockup_fit_mode(fitMode, serializer);
+          sse_encode_bool(includeAnnotations, serializer);
+          sse_encode_u_32(maxDimension, serializer);
+          sse_encode_opt_box_autoadd_u_32(memoryBudgetMb, serializer);
+          pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 21, port: port_);
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bridge_mockup_export_result,
+          decodeErrorData: sse_decode_bridge_error,
+        ),
+        constMeta: kCrateApiRequestMockupPreviewConstMeta,
+        argValues: [
+          projectDir,
+          presetId,
+          fitMode,
+          includeAnnotations,
+          maxDimension,
+          memoryBudgetMb,
+        ],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiRequestMockupPreviewConstMeta => const TaskConstMeta(
+    debugName: 'request_mockup_preview',
+    argNames: [
+      'projectDir',
+      'presetId',
+      'fitMode',
+      'includeAnnotations',
+      'maxDimension',
+      'memoryBudgetMb',
+    ],
+  );
+
+  @override
   Future<PreviewDescriptor> crateApiRequestPreview({
     required String projectDir,
     required int maxDimension,
@@ -799,7 +859,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_u_32(maxDimension, serializer);
           sse_encode_opt_box_autoadd_bool(includeAnnotations, serializer);
           sse_encode_opt_box_autoadd_usize(memoryBudgetMb, serializer);
-          pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 21, port: port_);
+          pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 22, port: port_);
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_preview_descriptor,
@@ -828,7 +888,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(projectDir, serializer);
           sse_encode_String(seamId, serializer);
-          pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 22, port: port_);
+          pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 23, port: port_);
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_seam_preview_descriptor,
@@ -857,7 +917,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(projectDir, serializer);
           sse_encode_String(seamId, serializer);
-          pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 23, port: port_);
+          pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 24, port: port_);
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_project_descriptor,
@@ -880,7 +940,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_list_video_frame_input(frames, serializer);
-          pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 24, port: port_);
+          pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 25, port: port_);
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_operation_handle,
@@ -907,7 +967,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(projectDir, serializer);
           sse_encode_bridge_composition_mode(mode, serializer);
-          pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 25, port: port_);
+          pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 26, port: port_);
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_project_descriptor,
@@ -934,7 +994,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(projectDir, serializer);
           sse_encode_box_autoadd_bridge_export_options(options, serializer);
-          pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 26, port: port_);
+          pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 27, port: port_);
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_project_descriptor,
@@ -961,7 +1021,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(projectDir, serializer);
           sse_encode_bridge_floating_control_mode(mode, serializer);
-          pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 27, port: port_);
+          pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 28, port: port_);
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_project_descriptor,
@@ -984,7 +1044,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_list_String(paths, serializer);
-          pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 28, port: port_);
+          pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 29, port: port_);
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_folder_watch_handle,
@@ -1007,7 +1067,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(watchId, serializer);
-          pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 29, port: port_);
+          pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 30, port: port_);
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -1030,7 +1090,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(operationId, serializer);
-          pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 30, port: port_);
+          pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 31, port: port_);
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_opt_String,
@@ -1057,7 +1117,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(projectDir, serializer);
           sse_encode_String(annotationsJson, serializer);
-          pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 31, port: port_);
+          pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 32, port: port_);
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_project_descriptor,
@@ -1083,7 +1143,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(projectDir, serializer);
           sse_encode_opt_box_autoadd_bridge_crop_rect(crop, serializer);
-          pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 32, port: port_);
+          pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 33, port: port_);
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_project_descriptor,
@@ -1100,7 +1160,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: 'update_crop', argNames: ['projectDir', 'crop']);
 
   @override
-  Future<ConfirmedSeamUpdateResult> crateApiUpdateSeamConfirmed({
+  Future<ProjectDescriptor> crateApiUpdateSeamConfirmed({
     required String projectDir,
     required String seamId,
     required ConfirmedSeamUpdate adjustment,
@@ -1112,10 +1172,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_String(projectDir, serializer);
           sse_encode_String(seamId, serializer);
           sse_encode_box_autoadd_confirmed_seam_update(adjustment, serializer);
-          pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 33, port: port_);
+          pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 34, port: port_);
         },
         codec: SseCodec(
-          decodeSuccessData: sse_decode_confirmed_seam_update_result,
+          decodeSuccessData: sse_decode_project_descriptor,
           decodeErrorData: sse_decode_bridge_error,
         ),
         constMeta: kCrateApiUpdateSeamConfirmedConstMeta,
@@ -1399,21 +1459,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  ConfirmedSeamUpdateResult dco_decode_confirmed_seam_update_result(dynamic raw) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    final arr = raw as List<dynamic>;
-    if (arr.length != 6) throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
-    return ConfirmedSeamUpdateResult(
-      seamId: dco_decode_String(arr[0]),
-      enabled: dco_decode_bool(arr[1]),
-      manualOverride: dco_decode_bool(arr[2]),
-      offsetX: dco_decode_i_32(arr[3]),
-      offsetY: dco_decode_i_32(arr[4]),
-      revision: dco_decode_String(arr[5]),
-    );
-  }
-
-  @protected
   CreateProjectRequest dco_decode_create_project_request(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -1494,20 +1539,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   JoinDescriptor dco_decode_join_descriptor(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 12) throw Exception('unexpected arr length: expect 12 but see ${arr.length}');
+    if (arr.length != 13) throw Exception('unexpected arr length: expect 13 but see ${arr.length}');
     return JoinDescriptor(
       joinId: dco_decode_String(arr[0]),
       aboveSourceId: dco_decode_String(arr[1]),
       belowSourceId: dco_decode_String(arr[2]),
       status: dco_decode_bridge_join_status(arr[3]),
       enabled: dco_decode_bool(arr[4]),
-      confidence: dco_decode_f_64(arr[5]),
-      offsetX: dco_decode_i_32(arr[6]),
-      offsetY: dco_decode_i_32(arr[7]),
-      manualOffsetX: dco_decode_i_32(arr[8]),
-      manualOffsetY: dco_decode_i_32(arr[9]),
-      floatingMasks: dco_decode_list_bridge_mask_region(arr[10]),
-      seamOrigin: dco_decode_String(arr[11]),
+      manualOverride: dco_decode_bool(arr[5]),
+      confidence: dco_decode_f_64(arr[6]),
+      offsetX: dco_decode_i_32(arr[7]),
+      offsetY: dco_decode_i_32(arr[8]),
+      manualOffsetX: dco_decode_i_32(arr[9]),
+      manualOffsetY: dco_decode_i_32(arr[10]),
+      floatingMasks: dco_decode_list_bridge_mask_region(arr[11]),
+      seamOrigin: dco_decode_String(arr[12]),
     );
   }
 
@@ -2112,25 +2158,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  ConfirmedSeamUpdateResult sse_decode_confirmed_seam_update_result(SseDeserializer deserializer) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    var var_seamId = sse_decode_String(deserializer);
-    var var_enabled = sse_decode_bool(deserializer);
-    var var_manualOverride = sse_decode_bool(deserializer);
-    var var_offsetX = sse_decode_i_32(deserializer);
-    var var_offsetY = sse_decode_i_32(deserializer);
-    var var_revision = sse_decode_String(deserializer);
-    return ConfirmedSeamUpdateResult(
-      seamId: var_seamId,
-      enabled: var_enabled,
-      manualOverride: var_manualOverride,
-      offsetX: var_offsetX,
-      offsetY: var_offsetY,
-      revision: var_revision,
-    );
-  }
-
-  @protected
   CreateProjectRequest sse_decode_create_project_request(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_sources = sse_decode_list_create_project_source(deserializer);
@@ -2221,6 +2248,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_belowSourceId = sse_decode_String(deserializer);
     var var_status = sse_decode_bridge_join_status(deserializer);
     var var_enabled = sse_decode_bool(deserializer);
+    var var_manualOverride = sse_decode_bool(deserializer);
     var var_confidence = sse_decode_f_64(deserializer);
     var var_offsetX = sse_decode_i_32(deserializer);
     var var_offsetY = sse_decode_i_32(deserializer);
@@ -2234,6 +2262,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       belowSourceId: var_belowSourceId,
       status: var_status,
       enabled: var_enabled,
+      manualOverride: var_manualOverride,
       confidence: var_confidence,
       offsetX: var_offsetX,
       offsetY: var_offsetY,
@@ -2945,20 +2974,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  void sse_encode_confirmed_seam_update_result(
-    ConfirmedSeamUpdateResult self,
-    SseSerializer serializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    sse_encode_String(self.seamId, serializer);
-    sse_encode_bool(self.enabled, serializer);
-    sse_encode_bool(self.manualOverride, serializer);
-    sse_encode_i_32(self.offsetX, serializer);
-    sse_encode_i_32(self.offsetY, serializer);
-    sse_encode_String(self.revision, serializer);
-  }
-
-  @protected
   void sse_encode_create_project_request(CreateProjectRequest self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_list_create_project_source(self.sources, serializer);
@@ -3025,6 +3040,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.belowSourceId, serializer);
     sse_encode_bridge_join_status(self.status, serializer);
     sse_encode_bool(self.enabled, serializer);
+    sse_encode_bool(self.manualOverride, serializer);
     sse_encode_f_64(self.confidence, serializer);
     sse_encode_i_32(self.offsetX, serializer);
     sse_encode_i_32(self.offsetY, serializer);

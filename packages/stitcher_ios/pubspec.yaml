@@ -10,8 +10,11 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  drift: ^2.34.2
+  drift_flutter: ^0.3.1
   path: ^1.9.1
   path_provider: ^2.1.6
+  share_plus: ^10.1.4
   stitcher_platform_api:
     path: ../stitcher_platform_api
   uuid: ^4.6.0

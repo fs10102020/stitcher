@@ -6,6 +6,14 @@ import 'package:drift/drift.dart' show QueryExecutor;
 import 'package:flutter/widgets.dart' show Widget;
 
 export 'advanced_services.dart';
+export 'mockup_catalog.dart';
+
+/// Optional lifecycle hook for platform services holding open streams, timers,
+/// or HTTP clients that should be released when a [PlatformServiceBundle] is
+/// disposed.
+abstract interface class DisposablePlatformService {
+  Future<void> dispose();
+}
 
 enum StitchPlatform { android, ios, windows, linux, unsupported }
 
@@ -462,6 +470,7 @@ class PlatformServiceBundle {
   final ProjectCloudSyncService? cloudSyncService;
   final PluginCatalogService? pluginCatalogService;
   final DeviceMockupCatalogService? deviceMockupCatalogService;
+  final Future<void> Function()? _onDispose;
 
   PlatformServiceBundle({
     required this.platform,
@@ -490,7 +499,9 @@ class PlatformServiceBundle {
     this.cloudSyncService,
     this.pluginCatalogService,
     this.deviceMockupCatalogService,
-  }) : capabilities = Set.unmodifiable(capabilities) {
+    Future<void> Function()? onDispose,
+  }) : _onDispose = onDispose,
+       capabilities = Set.unmodifiable(capabilities) {
     assert(
       !this.capabilities.contains(PlatformCapability.canImportPhotos) ||
           importService != null,
@@ -502,6 +513,10 @@ class PlatformServiceBundle {
     assert(
       !this.capabilities.contains(PlatformCapability.canWatchFolders) ||
           folderWatchService != null,
+    );
+    assert(
+      !this.capabilities.contains(PlatformCapability.canReceiveSharedImages) ||
+          importService != null,
     );
     assert(
       !this.capabilities.contains(PlatformCapability.canShareFiles) ||
@@ -539,15 +554,15 @@ class PlatformServiceBundle {
     );
     assert(
       !this.capabilities.contains(PlatformCapability.canLiveCapture) ||
-          liveCaptureService != null,
+          (liveCaptureService != null && liveCaptureService!.isAvailable),
     );
     assert(
       !this.capabilities.contains(PlatformCapability.canCaptureWebPages) ||
-          webPageCaptureService != null,
+          (webPageCaptureService != null && webPageCaptureService!.isAvailable),
     );
     assert(
       !this.capabilities.contains(PlatformCapability.canOcr) ||
-          ocrService != null,
+          (ocrService != null && ocrService!.isAvailable),
     );
     assert(
       !this.capabilities.contains(PlatformCapability.canCloudSync) ||
@@ -574,20 +589,45 @@ class PlatformServiceBundle {
   }
 
   bool supports(PlatformCapability capability) => switch (capability) {
-    PlatformCapability.canCloudSync => switch (cloudSyncService) {
-      final ConfigurableProjectCloudSyncService configurable =>
-        configurable.isConfigured,
-      final ProjectCloudSyncService service =>
-        capabilities.contains(capability) || service.isConfigured,
-      null => capabilities.contains(capability),
-    },
-    PlatformCapability.canInstallPlugins => switch (pluginCatalogService) {
-      final ConfigurablePluginCatalogService configurable =>
-        configurable.isConfigured,
-      final PluginCatalogService service =>
-        capabilities.contains(capability) || service.isConfigured,
-      null => capabilities.contains(capability),
-    },
+    PlatformCapability.canCloudSync => cloudSyncService?.isConfigured ?? false,
+    PlatformCapability.canInstallPlugins =>
+      pluginCatalogService?.isConfigured ?? false,
+    PlatformCapability.canLiveCapture =>
+      capabilities.contains(capability) &&
+          (liveCaptureService?.isAvailable ?? false),
+    PlatformCapability.canCaptureWebPages =>
+      capabilities.contains(capability) &&
+          (webPageCaptureService?.isAvailable ?? false),
+    PlatformCapability.canOcr =>
+      capabilities.contains(capability) && (ocrService?.isAvailable ?? false),
     _ => capabilities.contains(capability),
   };
+
+  /// Releases owned platform resources (HTTP clients, watchers, event streams).
+  Future<void> dispose() async {
+    final services = <Object?>[
+      folderWatchService,
+      platformEventService,
+      liveCaptureService,
+      webPageCaptureService,
+      ocrService,
+      cloudSyncService,
+      pluginCatalogService,
+    ];
+    for (final service in services) {
+      if (service is DisposablePlatformService) {
+        try {
+          await service.dispose();
+        } catch (_) {
+          // Disposal is best-effort so remaining resources are still released.
+        }
+      }
+    }
+    final onDispose = _onDispose;
+    if (onDispose != null) {
+      try {
+        await onDispose();
+      } catch (_) {}
+    }
+  }
 }

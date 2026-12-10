@@ -28,6 +28,7 @@ class SettingsScreen extends ConsumerWidget {
     final memoryBudgetMiB = ref.watch(memoryBudgetMiBProvider);
     final automaticDiscovery = ref.watch(automaticDiscoveryEnabledProvider);
     final floatingUiRemoval = ref.watch(floatingUiRemovalEnabledProvider);
+    final themePreference = ref.watch(themePreferenceProvider);
     final foldersBusy =
         !watchedFolders.loaded || watchedFolders.changingFolders;
     final body = ConstrainedContent(
@@ -35,16 +36,15 @@ class SettingsScreen extends ConsumerWidget {
       padding: const EdgeInsets.symmetric(horizontal: 16),
       child: ListView(
         children: [
-          const SizedBox(height: 16),
-          StatusBanner(
-            title: indexIsPersistent
-                ? strings.settingsSavedTitle
-                : strings.settingsSessionOnlyTitle,
-            message: indexIsPersistent
-                ? strings.settingsSavedMessage
-                : strings.settingsSessionOnlyMessage,
-            icon: Icons.save_outlined,
-          ),
+          if (!indexIsPersistent) ...[
+            const SizedBox(height: 16),
+            StatusBanner(
+              title: strings.settingsSessionOnlyTitle,
+              message: strings.settingsSessionOnlyMessage,
+              icon: Icons.info_outline,
+              liveRegion: false,
+            ),
+          ],
           if (appSettings.persistenceError != null) ...[
             const SizedBox(height: 12),
             StatusBanner(
@@ -69,7 +69,49 @@ class SettingsScreen extends ConsumerWidget {
               isError: true,
             ),
           ],
-          _SectionHeader(title: strings.settingsStorageSection),
+          SectionHeading(
+            title: strings.settingsAppearanceSection,
+            padding: const EdgeInsetsDirectional.fromSTEB(16, 24, 16, 8),
+          ),
+          Padding(
+            padding: const EdgeInsetsDirectional.fromSTEB(16, 4, 16, 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  strings.settingsThemeTitle,
+                  style: Theme.of(context).textTheme.bodyLarge,
+                ),
+                const SizedBox(height: 8),
+                SegmentedButton<AppThemePreference>(
+                  key: const Key('settings-theme-selector'),
+                  segments: [
+                    ButtonSegment(
+                      value: AppThemePreference.system,
+                      label: Text(strings.settingsThemeSystem),
+                    ),
+                    ButtonSegment(
+                      value: AppThemePreference.light,
+                      label: Text(strings.settingsThemeLight),
+                    ),
+                    ButtonSegment(
+                      value: AppThemePreference.dark,
+                      label: Text(strings.settingsThemeDark),
+                    ),
+                  ],
+                  selected: {themePreference},
+                  onSelectionChanged: (selection) {
+                    appSettingsController.setThemePreference(selection.first);
+                  },
+                ),
+              ],
+            ),
+          ),
+          const Divider(),
+          SectionHeading(
+            title: strings.settingsStorageSection,
+            padding: const EdgeInsetsDirectional.fromSTEB(16, 24, 16, 8),
+          ),
           SwitchListTile(
             title: Text(strings.settingsCopySourcesTitle),
             subtitle: Text(
@@ -88,7 +130,10 @@ class SettingsScreen extends ConsumerWidget {
                   },
           ),
           const Divider(),
-          _SectionHeader(title: strings.settingsWatchedFoldersSection),
+          SectionHeading(
+            title: strings.settingsWatchedFoldersSection,
+            padding: const EdgeInsetsDirectional.fromSTEB(16, 24, 16, 8),
+          ),
           if (!services.supports(PlatformCapability.canWatchFolders))
             ListTile(
               leading: const Icon(Icons.folder_off_outlined),
@@ -130,7 +175,10 @@ class SettingsScreen extends ConsumerWidget {
             ),
           ],
           const Divider(),
-          _SectionHeader(title: strings.settingsProcessingSection),
+          SectionHeading(
+            title: strings.settingsProcessingSection,
+            padding: const EdgeInsetsDirectional.fromSTEB(16, 24, 16, 8),
+          ),
           ListTile(
             title: Text(strings.settingsMemoryBudgetTitle),
             subtitle: Text(
@@ -181,7 +229,10 @@ class SettingsScreen extends ConsumerWidget {
             },
           ),
           const Divider(),
-          _SectionHeader(title: strings.settingsPrivacySection),
+          SectionHeading(
+            title: strings.settingsPrivacySection,
+            padding: const EdgeInsetsDirectional.fromSTEB(16, 24, 16, 8),
+          ),
           ListTile(
             leading: const Icon(Icons.offline_bolt_outlined),
             title: Text(strings.settingsOfflineTitle),
@@ -200,26 +251,6 @@ class SettingsScreen extends ConsumerWidget {
 
     if (embedded) return body;
     return AppScaffold(title: strings.settings, body: body);
-  }
-}
-
-class _SectionHeader extends StatelessWidget {
-  final String title;
-
-  const _SectionHeader({required this.title});
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 24, 16, 8),
-      child: Text(
-        title,
-        style: Theme.of(context).textTheme.titleSmall?.copyWith(
-          color: Theme.of(context).colorScheme.primary,
-          fontWeight: FontWeight.w600,
-        ),
-      ),
-    );
   }
 }
 

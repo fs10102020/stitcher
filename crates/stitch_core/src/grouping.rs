@@ -128,6 +128,12 @@ pub fn group_screenshots_with_options(
         .expect("non-cancellable grouping cannot be cancelled")
 }
 
+struct PreviewAsset {
+    image: DynamicImage,
+    color_histogram: [[f64; HISTOGRAM_BINS]; 4],
+    thumb_luma: image::GrayImage,
+}
+
 fn group_screenshots_with_options_cancellable(
     sources: &[SourceAsset],
     image_paths: &[PathBuf],
@@ -141,7 +147,7 @@ fn group_screenshots_with_options_cancellable(
         return Ok(GroupingResult::default());
     }
 
-    let previews: Vec<Result<DynamicImage, String>> = (0..sources.len())
+    let previews: Vec<Result<PreviewAsset, String>> = (0..sources.len())
         .into_par_iter()
         .map(|index| {
             if is_cancelled() {
@@ -196,22 +202,31 @@ fn group_screenshots_with_options_cancellable(
     ))
 }
 
-fn load_preview(path: &Path) -> Result<DynamicImage, String> {
+fn load_preview(path: &Path) -> Result<PreviewAsset, String> {
     let image = stitch_formats::decode_image_with_metadata(path)
         .map_err(|error| error.to_string())?
         .image;
-    if image.width().max(image.height()) <= PREVIEW_MAX_DIMENSION {
-        Ok(image)
+    let preview = if image.width().max(image.height()) <= PREVIEW_MAX_DIMENSION {
+        image
     } else {
-        Ok(image.thumbnail(PREVIEW_MAX_DIMENSION, PREVIEW_MAX_DIMENSION))
-    }
+        image.thumbnail(PREVIEW_MAX_DIMENSION, PREVIEW_MAX_DIMENSION)
+    };
+    let thumb = preview.thumbnail(96, 96);
+    let thumb_rgb = thumb.to_rgb8();
+    let color_histogram = color_histogram(&thumb_rgb);
+    let thumb_luma = thumb.to_luma8();
+    Ok(PreviewAsset {
+        image: preview,
+        color_histogram,
+        thumb_luma,
+    })
 }
 
 fn evaluate_pair(
     above_index: usize,
     below_index: usize,
     sources: &[SourceAsset],
-    previews: &[Result<DynamicImage, String>],
+    previews: &[Result<PreviewAsset, String>],
     options: &GroupingOptions,
 ) -> PairEvidence {
     let above_source = &sources[above_index];
@@ -250,12 +265,12 @@ fn evaluate_pair(
         }
     };
 
-    // Histogram descriptors are inexpensive on bounded previews and give the
-    // alignment stage a useful color/profile prior. The edge-strip descriptor
-    // specifically compares the trailing strip of the upper capture with the
-    // leading strip of the lower capture before invoking phase correlation.
-    evidence.color_similarity = color_profile_similarity(above, below);
-    evidence.edge_overlap_score = edge_strip_overlap_score(above, below);
+    // Reuse precomputed 96x96 thumbnail histograms and luma strips so dense
+    // pair evaluation does not re-thumbnail every source per neighbor.
+    evidence.color_similarity =
+        color_histogram_similarity(&above.color_histogram, &below.color_histogram);
+    evidence.edge_overlap_score =
+        edge_strip_overlap_score_luma(&above.thumb_luma, &below.thumb_luma);
     if evidence.edge_overlap_score < options.minimum_edge_overlap_score
         && evidence.color_similarity < options.minimum_color_similarity
     {
@@ -267,7 +282,7 @@ fn evaluate_pair(
         return evidence;
     }
 
-    let alignment = match align_pair(above, below, &options.alignment_options) {
+    let alignment = match align_pair(&above.image, &below.image, &options.alignment_options) {
         Ok(alignment) => alignment,
         Err(error) => {
             evidence.decision = PairDecision::RejectedAlignment;
@@ -332,8 +347,34 @@ fn select_pair_graph(
             })
     };
 
-    // If two similarly strong transitions compete for either side of a node,
-    // leave that node ungrouped rather than silently choosing one.
+    // Map each eligible directed transition to its best alignment offset so
+    // transitive scroll chains (A->B, B->C, and A->C where dy(A->B)+dy(B->C) ≈
+    // dy(A->C)) are recognized as consistent shortcuts rather than ambiguous
+    // branches.
+    let mut eligible_offsets: HashMap<(usize, usize), (i32, i32)> = HashMap::new();
+    for evidence in pair_evidence.iter() {
+        if !eligible(evidence) {
+            continue;
+        }
+        if let Some(alignment) = &evidence.alignment {
+            eligible_offsets
+                .entry((evidence.above_index, evidence.below_index))
+                .or_insert((alignment.offset_y, alignment.offset_x));
+        }
+    }
+    let is_geometrically_consistent_chain =
+        |first: (i32, i32), second: (i32, i32), shortcut: (i32, i32)| -> bool {
+            let expected_y = i64::from(first.0) + i64::from(second.0);
+            let expected_x = i64::from(first.1) + i64::from(second.1);
+            let tol_y = (expected_y.abs() / 10).max(8);
+            let tol_x = 12i64;
+            (expected_y - i64::from(shortcut.0)).abs() <= tol_y
+                && (expected_x - i64::from(shortcut.1)).abs() <= tol_x
+        };
+
+    // If two similarly strong transitions compete for either side of a node
+    // without forming a geometrically consistent transitive chain, leave those
+    // nodes ungrouped rather than silently choosing one.
     let mut ambiguous_nodes = HashSet::new();
     for node in 0..source_count {
         for outgoing in [true, false] {
@@ -351,18 +392,71 @@ fn select_pair_graph(
                 .map(|(index, evidence)| (index, evidence.combined_score))
                 .collect();
             competing.sort_by(|left, right| total_cmp_desc(left.1, right.1));
-            if competing.len() >= 2 && competing[0].1 - competing[1].1 <= options.ambiguity_margin {
-                ambiguous_nodes.insert(node);
-                ambiguous_nodes.insert(if outgoing {
-                    pair_evidence[competing[0].0].below_index
+            if competing.len() < 2 {
+                continue;
+            }
+            let primary = &pair_evidence[competing[0].0];
+            let primary_peer = if outgoing {
+                primary.below_index
+            } else {
+                primary.above_index
+            };
+            let primary_offset = primary
+                .alignment
+                .as_ref()
+                .map_or((0, 0), |a| (a.offset_y, a.offset_x));
+
+            for &(other_index, other_score) in competing.iter().skip(1) {
+                if competing[0].1 - other_score > options.ambiguity_margin {
+                    break;
+                }
+                let other = &pair_evidence[other_index];
+                let other_peer = if outgoing {
+                    other.below_index
                 } else {
-                    pair_evidence[competing[0].0].above_index
-                });
-                ambiguous_nodes.insert(if outgoing {
-                    pair_evidence[competing[1].0].below_index
+                    other.above_index
+                };
+                let other_offset = other
+                    .alignment
+                    .as_ref()
+                    .map_or((0, 0), |a| (a.offset_y, a.offset_x));
+
+                let is_transitive = if outgoing {
+                    eligible_offsets
+                        .get(&(primary_peer, other_peer))
+                        .is_some_and(|&bridge| {
+                            is_geometrically_consistent_chain(primary_offset, bridge, other_offset)
+                        })
+                        || eligible_offsets
+                            .get(&(other_peer, primary_peer))
+                            .is_some_and(|&bridge| {
+                                is_geometrically_consistent_chain(
+                                    other_offset,
+                                    bridge,
+                                    primary_offset,
+                                )
+                            })
                 } else {
-                    pair_evidence[competing[1].0].above_index
-                });
+                    eligible_offsets
+                        .get(&(primary_peer, other_peer))
+                        .is_some_and(|&bridge| {
+                            is_geometrically_consistent_chain(bridge, other_offset, primary_offset)
+                        })
+                        || eligible_offsets
+                            .get(&(other_peer, primary_peer))
+                            .is_some_and(|&bridge| {
+                                is_geometrically_consistent_chain(
+                                    bridge,
+                                    primary_offset,
+                                    other_offset,
+                                )
+                            })
+                };
+                if !is_transitive {
+                    ambiguous_nodes.insert(node);
+                    ambiguous_nodes.insert(primary_peer);
+                    ambiguous_nodes.insert(other_peer);
+                }
             }
         }
     }
@@ -498,22 +592,82 @@ fn maximum_confidence_matching(
         return Vec::new();
     }
 
-    // Add one private dummy destination per source. Hungarian assignment over
-    // real plus dummy destinations therefore permits unmatched sources while
-    // maximizing the sum of selected edge confidence.
-    let destination_count = source_count.saturating_mul(2);
-    let unavailable_cost = 1_000_000.0;
-    let mut costs = vec![vec![0.0; destination_count]; source_count];
-    for row in &mut costs {
-        row[..source_count].fill(unavailable_cost);
-    }
-    let mut edge_by_pair = vec![vec![None; source_count]; source_count];
+    // Partition active edges into undirected connected components so Hungarian
+    // assignment runs on small local subgraphs instead of one dense N x 2N
+    // matrix across unrelated screenshots.
+    let mut adjacency: Vec<Vec<(usize, usize)>> = vec![Vec::new(); source_count];
     for &edge_index in edge_indices {
         if forbidden.contains(&edge_index) {
             continue;
         }
         let evidence = &pair_evidence[edge_index];
-        let entry = &mut edge_by_pair[evidence.above_index][evidence.below_index];
+        adjacency[evidence.above_index].push((evidence.below_index, edge_index));
+        adjacency[evidence.below_index].push((evidence.above_index, edge_index));
+    }
+
+    let mut visited = vec![false; source_count];
+    let mut selected = Vec::new();
+    for start in 0..source_count {
+        if visited[start] || adjacency[start].is_empty() {
+            continue;
+        }
+        let mut nodes = Vec::new();
+        let mut stack = vec![start];
+        visited[start] = true;
+        while let Some(node) = stack.pop() {
+            nodes.push(node);
+            for &(neighbor, _) in &adjacency[node] {
+                if !visited[neighbor] {
+                    visited[neighbor] = true;
+                    stack.push(neighbor);
+                }
+            }
+        }
+        nodes.sort_unstable();
+        let mut local_id: HashMap<usize, usize> = HashMap::with_capacity(nodes.len());
+        for (local, &global) in nodes.iter().enumerate() {
+            local_id.insert(global, local);
+        }
+        let mut component_edges = Vec::new();
+        for &global in &nodes {
+            for &(_, edge_index) in &adjacency[global] {
+                if pair_evidence[edge_index].above_index == global {
+                    component_edges.push(edge_index);
+                }
+            }
+        }
+        selected.extend(maximum_confidence_matching_component(
+            nodes.len(),
+            &local_id,
+            &component_edges,
+            pair_evidence,
+        ));
+    }
+    selected.sort_unstable();
+    selected
+}
+
+fn maximum_confidence_matching_component(
+    component_size: usize,
+    local_id: &HashMap<usize, usize>,
+    component_edges: &[usize],
+    pair_evidence: &[PairEvidence],
+) -> Vec<usize> {
+    // Add one private dummy destination per source. Hungarian assignment over
+    // real plus dummy destinations therefore permits unmatched sources while
+    // maximizing the sum of selected edge confidence.
+    let destination_count = component_size.saturating_mul(2);
+    let unavailable_cost = 1_000_000.0;
+    let mut costs = vec![vec![0.0; destination_count]; component_size];
+    for row in &mut costs {
+        row[..component_size].fill(unavailable_cost);
+    }
+    let mut edge_by_pair = vec![vec![None; component_size]; component_size];
+    for &edge_index in component_edges {
+        let evidence = &pair_evidence[edge_index];
+        let above = local_id[&evidence.above_index];
+        let below = local_id[&evidence.below_index];
+        let entry = &mut edge_by_pair[above][below];
         let replace = entry.is_none_or(|(score, existing_index)| {
             evidence.combined_score.total_cmp(&score).is_gt()
                 || (evidence.combined_score.total_cmp(&score).is_eq()
@@ -521,16 +675,16 @@ fn maximum_confidence_matching(
         });
         if replace {
             *entry = Some((evidence.combined_score, edge_index));
-            costs[evidence.above_index][evidence.below_index] = -evidence.combined_score;
+            costs[above][below] = -evidence.combined_score;
         }
     }
 
-    let mut row_potentials = vec![0.0; source_count + 1];
+    let mut row_potentials = vec![0.0; component_size + 1];
     let mut column_potentials = vec![0.0; destination_count + 1];
     let mut matched_row = vec![0usize; destination_count + 1];
     let mut previous_column = vec![0usize; destination_count + 1];
 
-    for row in 1..=source_count {
+    for row in 1..=component_size {
         matched_row[0] = row;
         let mut column = 0;
         let mut minimum = vec![f64::INFINITY; destination_count + 1];
@@ -588,7 +742,7 @@ fn maximum_confidence_matching(
     for (destination, &row) in matched_row
         .iter()
         .enumerate()
-        .take(source_count + 1)
+        .take(component_size + 1)
         .skip(1)
     {
         if row == 0 {
@@ -600,7 +754,6 @@ fn maximum_confidence_matching(
             selected.push(edge_index);
         }
     }
-    selected.sort_unstable();
     selected
 }
 
@@ -684,7 +837,8 @@ fn dimension_prior(first: &SourceAsset, second: &SourceAsset) -> f64 {
 fn screenshot_dimension_prior(first: &SourceAsset, second: &SourceAsset) -> f64 {
     const COMMON_WIDTHS: &[u32] = &[
         320, 360, 375, 390, 393, 400, 414, 430, 540, 600, 667, 720, 768, 800, 834, 900, 1024, 1080,
-        1280, 1366, 1440, 1536, 1600, 1920, 2048, 2560, 2880, 3840,
+        1170, 1179, 1206, 1242, 1280, 1284, 1290, 1320, 1344, 1366, 1440, 1536, 1600, 1920, 2048,
+        2160, 2560, 2880, 3840,
     ];
     let nearest = |width: u32| {
         COMMON_WIDTHS
@@ -724,11 +878,19 @@ fn ratio_similarity(first: u32, second: u32) -> f64 {
 
 const HISTOGRAM_BINS: usize = 16;
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn color_profile_similarity(first: &DynamicImage, second: &DynamicImage) -> f64 {
     let first = first.thumbnail(96, 96).to_rgb8();
     let second = second.thumbnail(96, 96).to_rgb8();
     let first_histogram = color_histogram(&first);
     let second_histogram = color_histogram(&second);
+    color_histogram_similarity(&first_histogram, &second_histogram)
+}
+
+fn color_histogram_similarity(
+    first_histogram: &[[f64; HISTOGRAM_BINS]; 4],
+    second_histogram: &[[f64; HISTOGRAM_BINS]; 4],
+) -> f64 {
     first_histogram
         .iter()
         .zip(second_histogram.iter())
@@ -769,36 +931,68 @@ fn histogram_similarity(first: &[f64; HISTOGRAM_BINS], second: &[f64; HISTOGRAM_
         .clamp(0.0, 1.0)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn edge_strip_overlap_score(first: &DynamicImage, second: &DynamicImage) -> f64 {
     let first = first.thumbnail(96, 96).to_luma8();
     let second = second.thumbnail(96, 96).to_luma8();
-    // The true overlap offset is unknown before alignment, so compare the
-    // bottom strip of the upper capture against strips at several plausible
-    // starting rows of the lower capture and keep the best match. Comparing
-    // only row zero rejects valid pairs whose scroll offset is large.
-    let strip_height = first.height().clamp(8, 48);
-    let first_strip = image::imageops::crop_imm(
-        &first,
+    edge_strip_overlap_score_luma(&first, &second)
+}
+
+fn edge_strip_overlap_score_luma(first: &image::GrayImage, second: &image::GrayImage) -> f64 {
+    let min_height = first.height().min(second.height());
+    if min_height == 0 || first.width() == 0 || second.width() == 0 {
+        return 0.0;
+    }
+    // Use a ~20% strip height (8..20 rows on the 96px thumbnail) and scan in
+    // both directions (bottom of `first` across `second`, and top of `second`
+    // across `first`) so both minimal 10-20% overlaps and large 50-85%
+    // overlaps align cleanly without mismatched strip margins.
+    let strip_height = (min_height / 5).clamp(8, 20).min(min_height);
+    let step = (strip_height / 2).max(4);
+    let mut best = 0.0f64;
+
+    let first_bottom = image::imageops::crop_imm(
+        first,
         0,
         first.height().saturating_sub(strip_height),
         first.width(),
         strip_height,
     )
     .to_image();
-    let first_histogram = grayscale_histogram(&first_strip);
-    let mut best = 0.0f64;
-    for offset in [0u32, 8, 16, 24, 32] {
-        let Some(second_strip) = (second.height() >= offset + strip_height).then(|| {
-            image::imageops::crop_imm(&second, 0, offset, second.width(), strip_height).to_image()
-        }) else {
-            continue;
-        };
-        let second_histogram = grayscale_histogram(&second_strip);
-        let histogram_score = histogram_similarity(&first_histogram, &second_histogram);
-        let correlation_score = edge_strip_correlation(&first_strip, &second_strip);
-        best = best.max(0.6 * histogram_score + 0.4 * correlation_score);
+    let first_bottom_hist = grayscale_histogram(&first_bottom);
+    let max_second_offset = second.height().saturating_sub(strip_height);
+    for offset in strip_scan_offsets(max_second_offset, step) {
+        let second_strip =
+            image::imageops::crop_imm(second, 0, offset, second.width(), strip_height).to_image();
+        let second_hist = grayscale_histogram(&second_strip);
+        let hist_score = histogram_similarity(&first_bottom_hist, &second_hist);
+        let corr_score = edge_strip_correlation(&first_bottom, &second_strip);
+        best = best.max(0.6 * hist_score + 0.4 * corr_score);
     }
+
+    let second_top =
+        image::imageops::crop_imm(second, 0, 0, second.width(), strip_height).to_image();
+    let second_top_hist = grayscale_histogram(&second_top);
+    let max_first_offset = first.height().saturating_sub(strip_height);
+    for offset in strip_scan_offsets(max_first_offset, step) {
+        let first_strip =
+            image::imageops::crop_imm(first, 0, offset, first.width(), strip_height).to_image();
+        let first_hist = grayscale_histogram(&first_strip);
+        let hist_score = histogram_similarity(&first_hist, &second_top_hist);
+        let corr_score = edge_strip_correlation(&first_strip, &second_top);
+        best = best.max(0.6 * hist_score + 0.4 * corr_score);
+    }
+
     best.clamp(0.0, 1.0)
+}
+
+fn strip_scan_offsets(max_offset: u32, step: u32) -> Vec<u32> {
+    let step = step.max(1);
+    let mut offsets: Vec<u32> = (0..=max_offset).step_by(step as usize).collect();
+    if offsets.last().copied() != Some(max_offset) {
+        offsets.push(max_offset);
+    }
+    offsets
 }
 
 /// Pearson correlation of a compact edge map. The strips are resized to a
@@ -1112,5 +1306,59 @@ mod tests {
         let started = std::time::Instant::now();
         let _ = group_screenshots_detailed(&sources, &[image_path.clone(), image_path]);
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn transitive_scroll_shortcut_is_not_falsely_rejected_as_ambiguous() {
+        let options = GroupingOptions {
+            minimum_pair_score: 0.5,
+            ambiguity_margin: 0.05,
+            ..GroupingOptions::default()
+        };
+        // Dense 3-screenshot scroll sequence where 0->1 (dy=50), 1->2 (dy=50),
+        // and the transitive shortcut 0->2 (dy=100) all score within the
+        // ambiguity margin. Geometric additivity distinguishes this from a true
+        // ambiguous branch.
+        let mut e01 = graph_evidence(0, 1, 0.92);
+        e01.alignment.as_mut().unwrap().offset_y = 50;
+        let mut e12 = graph_evidence(1, 2, 0.92);
+        e12.alignment.as_mut().unwrap().offset_y = 50;
+        let mut e02 = graph_evidence(0, 2, 0.90);
+        e02.alignment.as_mut().unwrap().offset_y = 100;
+
+        let mut evidence = vec![e01, e12, e02];
+        let result = select_pair_graph(3, &mut evidence, &options);
+
+        assert_eq!(result.groups.len(), 1);
+        assert_eq!(result.groups[0].source_indices, vec![0, 1, 2]);
+        assert!(result.ungrouped.is_empty());
+        assert_eq!(
+            evidence[2].decision,
+            PairDecision::RejectedCompetingAlternative
+        );
+    }
+
+    #[test]
+    fn non_transitive_competing_branches_remain_rejected_ambiguous() {
+        let options = GroupingOptions {
+            minimum_pair_score: 0.5,
+            ambiguity_margin: 0.05,
+            ..GroupingOptions::default()
+        };
+        // Two competing successors from node 0 with no geometrically consistent
+        // bridge between 1 and 2 must remain RejectedAmbiguous.
+        let mut e01 = graph_evidence(0, 1, 0.92);
+        e01.alignment.as_mut().unwrap().offset_y = 50;
+        let mut e02 = graph_evidence(0, 2, 0.90);
+        e02.alignment.as_mut().unwrap().offset_y = 50;
+
+        let mut evidence = vec![e01, e02];
+        let result = select_pair_graph(3, &mut evidence, &options);
+
+        assert!(result.groups.is_empty());
+        assert_eq!(result.ungrouped, vec![0, 1, 2]);
+        assert!(evidence
+            .iter()
+            .all(|item| item.decision == PairDecision::RejectedAmbiguous));
     }
 }

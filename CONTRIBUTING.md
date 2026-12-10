@@ -110,6 +110,7 @@ flutter analyze --fatal-infos --fatal-warnings
 flutter test
 flutter test ../../packages/stitcher_android/test
 flutter test ../../packages/stitcher_desktop/test
+flutter test ../../packages/stitcher_ios/test
 flutter test ../../packages/stitcher_platform_api/test
 flutter test ../../packages/stitcher_widgets/test
 ```
@@ -133,37 +134,55 @@ flutter test --coverage --branch-coverage --concurrency=1 \
   --coverage-package=stitcher_desktop \
   --coverage-path coverage/desktop.lcov.info ../../packages/stitcher_desktop/test
 flutter test --coverage --branch-coverage --concurrency=1 \
+  --coverage-package=stitcher_ios \
+  --coverage-path coverage/ios.lcov.info ../../packages/stitcher_ios/test
+flutter test --coverage --branch-coverage --concurrency=1 \
   --coverage-package=stitcher_platform_api \
   --coverage-path coverage/platform_api.lcov.info ../../packages/stitcher_platform_api/test
+flutter test --coverage --branch-coverage --concurrency=1 \
+  --coverage-package=stitcher_widgets \
+  --coverage-path coverage/widgets.lcov.info ../../packages/stitcher_widgets/test
 
 cd ../..
 rustup component add llvm-tools-preview --toolchain 1.96.0
 cargo install cargo-llvm-cov --version 0.8.7 --locked --jobs 1
 mkdir -p target/coverage
 CARGO_BUILD_JOBS=1 RAYON_NUM_THREADS=1 cargo llvm-cov \
-  -p stitch_core -p stitch_render --all-features \
+  -p stitch_core -p stitch_render -p stitch_formats --all-features \
   --lcov --output-path target/coverage/rust_core_render.lcov \
   -- --test-threads=2
 CARGO_BUILD_JOBS=1 RAYON_NUM_THREADS=1 cargo llvm-cov \
   -p stitch_bridge --all-features \
   --lcov --output-path target/coverage/rust_bridge.lcov \
   -- --test-threads=2
+CARGO_BUILD_JOBS=1 RAYON_NUM_THREADS=1 cargo llvm-cov \
+  -p stitch_cli --all-features \
+  --lcov --output-path target/coverage/rust_cli.lcov \
+  -- --test-threads=2
 python3 packaging/validate_coverage.py
 ```
 
 The checked-in contract is [packaging/coverage_contract.json](packaging/coverage_contract.json).
-It gates project/recovery validation, operation/cancellation paths, bounded
-rendering, release controls, and Android/desktop/platform adapters. Generated
+It gates 9 LCOV reports covering project/recovery validation, operation/cancellation
+paths, bounded rendering, inpainting, mockups, codecs, CLI, release controls,
+widgets, and Android/desktop/iOS/platform adapters. Generated
 FRB, Drift, and localization sources remain visible in raw reports for audit
 but are excluded from thresholds. Stable Rust cannot emit branch coverage with
 `cargo-llvm-cov`; the Rust gate therefore uses line coverage plus explicit
 branch-sensitive tests, while Flutter emits both line and branch LCOV.
 
-Android host gates run from `apps/stitcher/android/`:
+Android host gates run from `apps/stitcher/android/` through the checked-in
+wrapper (which pins Flutter/Dart, Android SDK, JDK, offline Cargokit on Rust
+`1.96.0`, 1 Gradle worker, and a 768 MiB JVM heap; ensure the four Android Rust
+std targets are installed once with `rustup target add --toolchain 1.96.0
+aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+i686-linux-android`):
 
 ```bash
-./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
-./gradlew :app:lintDebug --no-daemon --stacktrace
+./run_host_gate.sh test
+./run_host_gate.sh lint
+# or run both serially:
+./run_host_gate.sh both
 ```
 
 Do not add `Platform.isAndroid` branches to feature code. Add platform behavior
@@ -186,7 +205,10 @@ persistence. Format acceptance is intentionally separate:
 xvfb-run -a flutter test integration_test/export_formats_journey_test.dart -d linux
 ```
 
-That target independently validates PNG, JPEG, PDF, and sliced-PNG artifacts.
+That target independently validates PNG, JPEG, lossless WebP, PDF, sliced-PNG,
+and procedural device-mockup preview/export artifacts. (On a desktop session
+without `xvfb-run`, run `flutter test integration_test/<target> -d linux`
+against the active display.)
 Integration tests must wait for routes to disappear before touching the
 underlying route and must scroll lazy lists before finding off-screen controls.
 
@@ -298,19 +320,21 @@ dispatch. They include:
 
 - pinned Rust format, lint, build, and test gates;
 - generated-source verification;
-- `stitcher_widgets` and all local adapter package tests;
-- Linux build and real-engine integration;
-- Android debug package, host tests, lint, and API 34 permission/full-product
+- `stitcher_widgets` and all local adapter package tests (`stitcher_android`, `stitcher_desktop`, `stitcher_ios`, `stitcher_platform_api`);
+- Linux build and all three real-engine integration journeys (`app_journey_test.dart`, `export_formats_journey_test.dart`, `video_recording_journey_test.dart`);
+- Android debug package, host tests (`./run_host_gate.sh test`), lint (`./run_host_gate.sh lint`), and API 34 permission/full-product
   journeys;
-- Windows build and package/signature smoke; and
-- static package/release validation; and
-- targeted Dart/Rust LCOV gates with generated bindings excluded.
+- Windows build, package/signature smoke, and scheduled desktop real-engine journeys;
+- static package/release, feature-contract, and signing-policy validation; and
+- 9 targeted Dart/Rust LCOV gates with generated bindings excluded.
 
 The static release checks are intentionally not release builds:
 
 ```bash
 python3 packaging/verify_release_version.py --self-consistent
+python3 packaging/validate_feature_contract.py
 python3 packaging/validate_distribution.py
+python3 packaging/validate_signing_policy.py
 python3 -m unittest discover -s packaging/tests -p 'test_*.py'
 bash packaging/tests/verify_signed_tag_test.sh
 ```

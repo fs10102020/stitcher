@@ -25,7 +25,7 @@ sha2 = "0.10"
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "avif"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 png = "0.18"
 rayon = "1"
 rustfft = "6"

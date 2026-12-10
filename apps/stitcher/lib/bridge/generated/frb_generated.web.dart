@@ -121,9 +121,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ConfirmedSeamUpdate dco_decode_confirmed_seam_update(dynamic raw);
 
   @protected
-  ConfirmedSeamUpdateResult dco_decode_confirmed_seam_update_result(dynamic raw);
-
-  @protected
   CreateProjectRequest dco_decode_create_project_request(dynamic raw);
 
   @protected
@@ -365,9 +362,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ConfirmedSeamUpdate sse_decode_confirmed_seam_update(SseDeserializer deserializer);
-
-  @protected
-  ConfirmedSeamUpdateResult sse_decode_confirmed_seam_update_result(SseDeserializer deserializer);
 
   @protected
   CreateProjectRequest sse_decode_create_project_request(SseDeserializer deserializer);
@@ -633,12 +627,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_confirmed_seam_update(ConfirmedSeamUpdate self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_confirmed_seam_update_result(
-    ConfirmedSeamUpdateResult self,
-    SseSerializer serializer,
-  );
 
   @protected
   void sse_encode_create_project_request(CreateProjectRequest self, SseSerializer serializer);

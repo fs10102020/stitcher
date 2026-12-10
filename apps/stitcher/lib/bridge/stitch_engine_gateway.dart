@@ -56,9 +56,10 @@ class FrbStitchEngineGateway implements StitchEngineGateway {
           copySourcesIntoProject: request.copySourcesIntoProject,
         ),
       );
-      final thumbnailPath = await _firstGeneratedThumbnail(
-        descriptor.projectPath,
-      );
+      final thumbnailPath = descriptor.sources
+          .map((source) => source.thumbnailPath)
+          .where((path) => path.isNotEmpty)
+          .firstOrNull;
       final project = ProjectSummary(
         id: descriptor.projectId,
         displayName: request.displayName,
@@ -112,41 +113,42 @@ class FrbStitchEngineGateway implements StitchEngineGateway {
   Stream<OperationStatus> analyzeProject(
     String projectId, {
     AnalyzeOptions? options,
-  }) async* {
-    try {
-      final projectDirectory = await _resolveProjectPath(projectId);
-      final handle = await api.analyzeProject(
-        projectDir: projectDirectory,
-        options: options == null
-            ? null
-            : api.AlignmentOptionsDto(
-                maxHorizontalShift: options.maxHorizontalShift,
-                minOverlapRatio: options.minOverlapRatio,
-                confidenceThreshold: options.confidenceThreshold,
-                pyramidLevels: options.pyramidLevels,
-                enableFloatingDetection: options.enableFloatingDetection,
-              ),
-      );
-      yield* _poll(handle.operationId, queuedMessage: 'Analysis queued…');
-    } on operation.BridgeError catch (error) {
-      yield _failedStatus(error);
-    } on StitchEngineException catch (error) {
-      yield OperationStatus(
-        phase: OperationPhase.failed,
-        message: error.message,
-        failureCode: error.code,
-      );
-    }
+  }) {
+    return _streamBridgeOperation<OperationStatus>(
+      start: () async {
+        final projectDirectory = await _resolveProjectPath(projectId);
+        return api.analyzeProject(
+          projectDir: projectDirectory,
+          options: options == null
+              ? null
+              : api.AlignmentOptionsDto(
+                  maxHorizontalShift: options.maxHorizontalShift,
+                  minOverlapRatio: options.minOverlapRatio,
+                  confidenceThreshold: options.confidenceThreshold,
+                  pyramidLevels: options.pyramidLevels,
+                  enableFloatingDetection: options.enableFloatingDetection,
+                ),
+        );
+      },
+      queuedMessage: 'Analysis queued…',
+      wrapStatus: (status) => status,
+      onSucceeded: (_, status) async => status,
+      wrapFailure: (operationId, code, message, recoverable, details) =>
+          OperationStatus(
+            operationId: operationId,
+            phase: OperationPhase.failed,
+            message: message,
+            failureCode: code,
+            recoverable: recoverable,
+            failureDetails: details,
+          ),
+    );
   }
 
   @override
-  Stream<GroupingOperationUpdate> groupAssets(
-    List<ProjectSourceDraft> assets,
-  ) async* {
-    String? operationId;
-    var observedTerminal = false;
-    try {
-      final handle = await api.groupAssets(
+  Stream<GroupingOperationUpdate> groupAssets(List<ProjectSourceDraft> assets) {
+    return _streamBridgeOperation<GroupingOperationUpdate>(
+      start: () => api.groupAssets(
         assets: [
           for (final asset in assets)
             api.GroupingAssetInput(
@@ -156,96 +158,49 @@ class FrbStitchEngineGateway implements StitchEngineGateway {
               sourcePlatform: asset.sourcePlatform,
             ),
         ],
-      );
-      operationId = handle.operationId;
-      yield GroupingOperationUpdate(
-        status: OperationStatus(
+      ),
+      queuedMessage: 'Screenshot grouping queued…',
+      invalidResultCode: 'grouping_result_invalid',
+      invalidResultPrefix: 'Screenshot grouping returned an invalid result',
+      wrapStatus: (status) => GroupingOperationUpdate(status: status),
+      onSucceeded: (operationId, status) async {
+        final encoded = await operation.takeOperationResult(
           operationId: operationId,
-          phase: OperationPhase.queued,
-          progress: 0,
-          message: 'Screenshot grouping queued…',
-        ),
-      );
-
-      var terminal = false;
-      while (!terminal) {
-        final events = await operation.pollOperation(operationId: operationId);
-        if (events.isEmpty) {
-          await Future<void>.delayed(_pollInterval);
-          continue;
-        }
-        for (final event in events) {
-          final status = _mapProgress(event);
-          if (status.phase == OperationPhase.succeeded) {
-            observedTerminal = true;
-            final encoded = await operation.takeOperationResult(
-              operationId: operationId,
-            );
-            if (encoded == null) {
-              yield GroupingOperationUpdate(
-                status: OperationStatus(
-                  operationId: operationId,
-                  phase: OperationPhase.failed,
-                  progress: 1,
-                  message: 'Screenshot grouping returned no result.',
-                  failureCode: 'grouping_result_missing',
-                ),
-              );
-            } else {
-              final result = ScreenshotGroupingResult.fromJson(
-                jsonDecode(encoded),
-              );
-              _validateGroupingResult(result, assets);
-              yield GroupingOperationUpdate(status: status, result: result);
-            }
-            terminal = true;
-            break;
-          }
-
-          yield GroupingOperationUpdate(status: status);
-          if (_isTerminal(status.phase)) {
-            observedTerminal = true;
-            terminal = true;
-            break;
-          }
-        }
-      }
-    } on operation.BridgeError catch (error) {
-      yield GroupingOperationUpdate(
-        status: OperationStatus(
-          operationId: operationId,
-          phase: OperationPhase.failed,
-          message: error.message,
-          failureCode: error.code,
-        ),
-      );
-    } on FormatException catch (error) {
-      yield GroupingOperationUpdate(
-        status: OperationStatus(
-          operationId: operationId,
-          phase: OperationPhase.failed,
-          message:
-              'Screenshot grouping returned an invalid result: '
-              '${error.message}',
-          failureCode: 'grouping_result_invalid',
-        ),
-      );
-    } finally {
-      if (operationId != null) {
-        await cleanupBridgeOperation(
-          operationId: operationId,
-          observedTerminal: observedTerminal,
-          cancel: (id) => operation.cancelOperation(operationId: id),
-          forget: (id) => operation.forgetOperation(operationId: id),
         );
-      }
-    }
+        if (encoded == null) {
+          return GroupingOperationUpdate(
+            status: OperationStatus(
+              operationId: operationId,
+              phase: OperationPhase.failed,
+              progress: 1,
+              message: 'Screenshot grouping returned no result.',
+              failureCode: 'grouping_result_missing',
+              recoverable: false,
+            ),
+          );
+        }
+        final result = ScreenshotGroupingResult.fromJson(jsonDecode(encoded));
+        _validateGroupingResult(result, assets);
+        return GroupingOperationUpdate(status: status, result: result);
+      },
+      wrapFailure: (operationId, code, message, recoverable, details) =>
+          GroupingOperationUpdate(
+            status: OperationStatus(
+              operationId: operationId,
+              phase: OperationPhase.failed,
+              message: message,
+              failureCode: code,
+              recoverable: recoverable,
+              failureDetails: details,
+            ),
+          ),
+    );
   }
 
   @override
   Stream<VideoSelectionOperationUpdate> selectVideoKeyframes(
     List<VideoFrameDraft> frames,
-  ) async* {
+  ) {
     final ids = <String>{};
     var previousTimestamp = -1;
     final invalid =
@@ -261,20 +216,20 @@ class FrbStitchEngineGateway implements StitchEngineGateway {
           return invalidFrame;
         });
     if (invalid) {
-      yield const VideoSelectionOperationUpdate(
-        status: OperationStatus(
-          phase: OperationPhase.failed,
-          message:
-              'Recording frames must have unique IDs, valid paths, and increasing timestamps.',
-          failureCode: 'invalid_video_frames',
+      return Stream<VideoSelectionOperationUpdate>.value(
+        const VideoSelectionOperationUpdate(
+          status: OperationStatus(
+            phase: OperationPhase.failed,
+            message:
+                'Recording frames must have unique IDs, valid paths, and increasing timestamps.',
+            failureCode: 'invalid_video_frames',
+            recoverable: true,
+          ),
         ),
       );
-      return;
     }
-    String? operationId;
-    var observedTerminal = false;
-    try {
-      final handle = await api.selectVideoKeyframes(
+    return _streamBridgeOperation<VideoSelectionOperationUpdate>(
+      start: () => api.selectVideoKeyframes(
         frames: [
           for (final frame in frames)
             api.VideoFrameInput(
@@ -283,93 +238,45 @@ class FrbStitchEngineGateway implements StitchEngineGateway {
               timestampMs: BigInt.from(frame.timestampMs),
             ),
         ],
-      );
-      operationId = handle.operationId;
-      yield VideoSelectionOperationUpdate(
-        status: OperationStatus(
+      ),
+      queuedMessage: 'Recording analysis queued…',
+      invalidResultCode: 'video_selection_result_invalid',
+      invalidResultPrefix: 'Recording analysis returned an invalid result',
+      wrapStatus: (status) => VideoSelectionOperationUpdate(status: status),
+      onSucceeded: (operationId, status) async {
+        final encoded = await operation.takeOperationResult(
           operationId: operationId,
-          phase: OperationPhase.queued,
-          progress: 0,
-          message: 'Recording analysis queued…',
-        ),
-      );
-
-      var terminal = false;
-      while (!terminal) {
-        final events = await operation.pollOperation(operationId: operationId);
-        if (events.isEmpty) {
-          await Future<void>.delayed(_pollInterval);
-          continue;
-        }
-        for (final event in events) {
-          final status = _mapProgress(event);
-          if (status.phase == OperationPhase.succeeded) {
-            observedTerminal = true;
-            final encoded = await operation.takeOperationResult(
-              operationId: operationId,
-            );
-            if (encoded == null) {
-              yield VideoSelectionOperationUpdate(
-                status: OperationStatus(
-                  operationId: operationId,
-                  phase: OperationPhase.failed,
-                  progress: 1,
-                  message: 'Recording analysis returned no result.',
-                  failureCode: 'video_selection_result_missing',
-                ),
-              );
-            } else {
-              final result = VideoKeyframeSelectionResult.fromJson(
-                jsonDecode(encoded),
-                inputFrameIds: [for (final frame in frames) frame.id],
-              );
-              yield VideoSelectionOperationUpdate(
-                status: status,
-                result: result,
-              );
-            }
-            terminal = true;
-            break;
-          }
-
-          yield VideoSelectionOperationUpdate(status: status);
-          if (_isTerminal(status.phase)) {
-            observedTerminal = true;
-            terminal = true;
-            break;
-          }
-        }
-      }
-    } on operation.BridgeError catch (error) {
-      yield VideoSelectionOperationUpdate(
-        status: OperationStatus(
-          operationId: operationId,
-          phase: OperationPhase.failed,
-          message: error.message,
-          failureCode: error.code,
-        ),
-      );
-    } on FormatException catch (error) {
-      yield VideoSelectionOperationUpdate(
-        status: OperationStatus(
-          operationId: operationId,
-          phase: OperationPhase.failed,
-          message:
-              'Recording analysis returned an invalid result: '
-              '${error.message}',
-          failureCode: 'video_selection_result_invalid',
-        ),
-      );
-    } finally {
-      if (operationId != null) {
-        await cleanupBridgeOperation(
-          operationId: operationId,
-          observedTerminal: observedTerminal,
-          cancel: (id) => operation.cancelOperation(operationId: id),
-          forget: (id) => operation.forgetOperation(operationId: id),
         );
-      }
-    }
+        if (encoded == null) {
+          return VideoSelectionOperationUpdate(
+            status: OperationStatus(
+              operationId: operationId,
+              phase: OperationPhase.failed,
+              progress: 1,
+              message: 'Recording analysis returned no result.',
+              failureCode: 'video_selection_result_missing',
+              recoverable: false,
+            ),
+          );
+        }
+        final result = VideoKeyframeSelectionResult.fromJson(
+          jsonDecode(encoded),
+          inputFrameIds: [for (final frame in frames) frame.id],
+        );
+        return VideoSelectionOperationUpdate(status: status, result: result);
+      },
+      wrapFailure: (operationId, code, message, recoverable, details) =>
+          VideoSelectionOperationUpdate(
+            status: OperationStatus(
+              operationId: operationId,
+              phase: OperationPhase.failed,
+              message: message,
+              failureCode: code,
+              recoverable: recoverable,
+              failureDetails: details,
+            ),
+          ),
+    );
   }
 
   @override
@@ -589,43 +496,37 @@ class FrbStitchEngineGateway implements StitchEngineGateway {
   }
 
   @override
-  Future<SeamUpdateResult> updateSeam(
+  Future<ProjectDescriptor> updateSeam(
     String projectId,
     String seamId,
     SeamAdjustment adjustment,
   ) async {
     try {
       final projectDirectory = await _resolveProjectPath(projectId);
-      final result = await api.updateSeamConfirmed(
-        projectDir: projectDirectory,
-        seamId: seamId,
-        adjustment: api.ConfirmedSeamUpdate(
-          offsetX: adjustment.offsetX,
-          offsetY: adjustment.offsetY,
-          enabled: adjustment.enabled,
-          seamPath: adjustment.seamPath,
-          floatingMasks: adjustment.floatingMasks == null
-              ? null
-              : [
-                  for (final mask in adjustment.floatingMasks!)
-                    api.BridgeMaskRegion(
-                      x: mask.x,
-                      y: mask.y,
-                      width: mask.width,
-                      height: mask.height,
-                      maskType: _maskType(mask.maskType),
-                    ),
-                ],
-          manualOverride: adjustment.manualOverride,
+      return _mapDescriptor(
+        await api.updateSeamConfirmed(
+          projectDir: projectDirectory,
+          seamId: seamId,
+          adjustment: api.ConfirmedSeamUpdate(
+            offsetX: adjustment.offsetX,
+            offsetY: adjustment.offsetY,
+            enabled: adjustment.enabled,
+            seamPath: adjustment.seamPath,
+            floatingMasks: adjustment.floatingMasks == null
+                ? null
+                : [
+                    for (final mask in adjustment.floatingMasks!)
+                      api.BridgeMaskRegion(
+                        x: mask.x,
+                        y: mask.y,
+                        width: mask.width,
+                        height: mask.height,
+                        maskType: _maskType(mask.maskType),
+                      ),
+                  ],
+            manualOverride: adjustment.manualOverride,
+          ),
         ),
-      );
-      return SeamUpdateResult(
-        seamId: result.seamId,
-        enabled: result.enabled,
-        offsetX: result.offsetX,
-        offsetY: result.offsetY,
-        revision: result.revision,
-        manualOverride: result.manualOverride,
       );
     } on operation.BridgeError catch (error) {
       throw _engineFailure(error);
@@ -708,15 +609,17 @@ class FrbStitchEngineGateway implements StitchEngineGateway {
   }
 
   @override
-  Future<void> setCompositionMode(
+  Future<ProjectDescriptor> setCompositionMode(
     String projectId,
     CompositionMode mode,
   ) async {
     try {
       final projectDirectory = await _resolveProjectPath(projectId);
-      await api.setCompositionMode(
-        projectDir: projectDirectory,
-        mode: _compositionMode(mode),
+      return _mapDescriptor(
+        await api.setCompositionMode(
+          projectDir: projectDirectory,
+          mode: _compositionMode(mode),
+        ),
       );
     } on operation.BridgeError catch (error) {
       throw _engineFailure(error);
@@ -724,15 +627,17 @@ class FrbStitchEngineGateway implements StitchEngineGateway {
   }
 
   @override
-  Future<void> setFloatingControlMode(
+  Future<ProjectDescriptor> setFloatingControlMode(
     String projectId,
     FloatingControlMode mode,
   ) async {
     try {
       final projectDirectory = await _resolveProjectPath(projectId);
-      await api.setFloatingControlMode(
-        projectDir: projectDirectory,
-        mode: _floatingControlMode(mode),
+      return _mapDescriptor(
+        await api.setFloatingControlMode(
+          projectDir: projectDirectory,
+          mode: _floatingControlMode(mode),
+        ),
       );
     } on operation.BridgeError catch (error) {
       throw _engineFailure(error);
@@ -797,55 +702,67 @@ class FrbStitchEngineGateway implements StitchEngineGateway {
     required String destination,
     required ExportFormat format,
     ExportOptions? options,
-  }) async* {
-    try {
-      final projectDirectory = await _resolveProjectPath(projectId);
-      final resolvedOptions = options ?? const ExportOptions();
-      final handle = await api.exportProject(
-        projectDir: projectDirectory,
-        destination: destination,
-        options: api.BridgeExportOptions(
-          format: _exportFormat(format),
-          quality: resolvedOptions.quality,
-          maxDimension: resolvedOptions.maxDimension,
-          sliceHeight: resolvedOptions.sliceHeight,
-          includeBorders: resolvedOptions.includeBorders,
-          flattenAnnotations: resolvedOptions.flattenAnnotations,
-          memoryBudgetMb: resolvedOptions.memoryBudgetMiB == null
-              ? null
-              : BigInt.from(resolvedOptions.memoryBudgetMiB!),
-        ),
-      );
-      yield* _poll(handle.operationId, queuedMessage: 'Export queued…');
-    } on operation.BridgeError catch (error) {
-      yield _failedStatus(error);
-    } on StitchEngineException catch (error) {
-      yield OperationStatus(
-        phase: OperationPhase.failed,
-        message: error.message,
-        failureCode: error.code,
-      );
-    }
+  }) {
+    final resolvedOptions = options ?? const ExportOptions();
+    return _streamBridgeOperation<OperationStatus>(
+      start: () async {
+        final projectDirectory = await _resolveProjectPath(projectId);
+        return api.exportProject(
+          projectDir: projectDirectory,
+          destination: destination,
+          options: api.BridgeExportOptions(
+            format: _exportFormat(format),
+            quality: resolvedOptions.quality,
+            maxDimension: resolvedOptions.maxDimension,
+            sliceHeight: resolvedOptions.sliceHeight,
+            includeBorders: resolvedOptions.includeBorders,
+            flattenAnnotations: resolvedOptions.flattenAnnotations,
+            memoryBudgetMb: resolvedOptions.memoryBudgetMiB == null
+                ? null
+                : BigInt.from(resolvedOptions.memoryBudgetMiB!),
+          ),
+        );
+      },
+      queuedMessage: 'Export queued…',
+      wrapStatus: (status) => status,
+      onSucceeded: (_, status) async => status,
+      wrapFailure: (operationId, code, message, recoverable, details) =>
+          OperationStatus(
+            operationId: operationId,
+            phase: OperationPhase.failed,
+            message: message,
+            failureCode: code,
+            recoverable: recoverable,
+            failureDetails: details,
+          ),
+    );
   }
 
   @override
-  Future<MockupExportReceipt> exportProjectMockup(
+  Future<MockupExportReceipt> requestMockupPreview(
     String projectId, {
-    required String mockupId,
-    required String outputPath,
+    required String presetId,
     MockupFitMode fitMode = MockupFitMode.coverTop,
     bool includeAnnotations = true,
+    int maxDimension = mockupPreviewMaxDimension,
     int? memoryBudgetMiB,
   }) async {
+    if (maxDimension <= 0) {
+      throw const StitchEngineException(
+        code: 'invalid_preview_dimension',
+        message: 'Mockup preview dimensions must be greater than zero.',
+        recoverable: true,
+      );
+    }
     try {
       final projectDirectory = await _resolveProjectPath(projectId);
-      final result = await api.exportProjectMockup(
+      final result = await api.requestMockupPreview(
         projectDir: projectDirectory,
-        mockupId: mockupId,
-        outputPath: outputPath,
+        presetId: presetId,
         fitMode: _mockupFitMode(fitMode),
         includeAnnotations: includeAnnotations,
-        memoryBudgetMib: memoryBudgetMiB,
+        maxDimension: maxDimension.clamp(1, mockupPreviewMaxDimension).toInt(),
+        memoryBudgetMb: memoryBudgetMiB,
       );
       return MockupExportReceipt(
         outputPath: result.outputPath,
@@ -856,6 +773,64 @@ class FrbStitchEngineGateway implements StitchEngineGateway {
     } on operation.BridgeError catch (error) {
       throw _engineFailure(error);
     }
+  }
+
+  @override
+  Stream<MockupOperationUpdate> exportProjectMockup(
+    String projectId, {
+    required String mockupId,
+    required String outputPath,
+    MockupFitMode fitMode = MockupFitMode.coverTop,
+    bool includeAnnotations = true,
+    int? memoryBudgetMiB,
+  }) {
+    return _streamBridgeOperation<MockupOperationUpdate>(
+      start: () async {
+        final projectDirectory = await _resolveProjectPath(projectId);
+        return api.exportProjectMockup(
+          projectDir: projectDirectory,
+          mockupId: mockupId,
+          outputPath: outputPath,
+          fitMode: _mockupFitMode(fitMode),
+          includeAnnotations: includeAnnotations,
+          memoryBudgetMb: memoryBudgetMiB,
+        );
+      },
+      queuedMessage: 'Device mockup export queued…',
+      invalidResultCode: 'mockup_export_result_invalid',
+      invalidResultPrefix: 'Device mockup export returned an invalid result',
+      wrapStatus: (status) => MockupOperationUpdate(status: status),
+      onSucceeded: (operationId, status) async {
+        final encoded = await operation.takeOperationResult(
+          operationId: operationId,
+        );
+        if (encoded == null) {
+          return MockupOperationUpdate(
+            status: OperationStatus(
+              operationId: operationId,
+              phase: OperationPhase.failed,
+              progress: 1,
+              message: 'Device mockup export returned no receipt.',
+              failureCode: 'mockup_export_result_missing',
+              recoverable: false,
+            ),
+          );
+        }
+        final receipt = MockupExportReceipt.fromJson(jsonDecode(encoded));
+        return MockupOperationUpdate(status: status, receipt: receipt);
+      },
+      wrapFailure: (operationId, code, message, recoverable, details) =>
+          MockupOperationUpdate(
+            status: OperationStatus(
+              operationId: operationId,
+              phase: OperationPhase.failed,
+              message: message,
+              failureCode: code,
+              recoverable: recoverable,
+              failureDetails: details,
+            ),
+          ),
+    );
   }
 
   @override
@@ -904,22 +879,166 @@ class FrbStitchEngineGateway implements StitchEngineGateway {
     }
   }
 
-  Stream<OperationStatus> _poll(
-    String operationId, {
+  Stream<T> _streamBridgeOperation<T>({
+    required Future<operation.OperationHandle> Function() start,
     required String queuedMessage,
-  }) => pollBridgeOperation(
-    operationId: operationId,
-    queuedMessage: queuedMessage,
-    pollInterval: _pollInterval,
-    poll: () async => [
-      for (final event in await operation.pollOperation(
-        operationId: operationId,
-      ))
-        _mapProgress(event),
-    ],
-    cancel: (id) => operation.cancelOperation(operationId: id),
-    forget: (id) => operation.forgetOperation(operationId: id),
-  );
+    required T Function(OperationStatus status) wrapStatus,
+    required Future<T> Function(String operationId, OperationStatus status)
+    onSucceeded,
+    required T Function(
+      String? operationId,
+      String code,
+      String message,
+      bool recoverable,
+      String? details,
+    )
+    wrapFailure,
+    String invalidResultCode = 'operation_result_invalid',
+    String invalidResultPrefix = 'Operation returned an invalid result',
+  }) {
+    late final StreamController<T> controller;
+    String? operationId;
+    var cancelled = false;
+    var observedTerminal = false;
+    Timer? pollTimer;
+    Completer<void>? sleepCompleter;
+    Future<void>? cleanupFuture;
+
+    void cancelSleep() {
+      pollTimer?.cancel();
+      pollTimer = null;
+      final pending = sleepCompleter;
+      sleepCompleter = null;
+      if (pending != null && !pending.isCompleted) {
+        pending.complete();
+      }
+    }
+
+    Future<void> runCleanup() {
+      final id = operationId;
+      if (id == null) return Future<void>.value();
+      return cleanupFuture ??= cleanupBridgeOperation(
+        operationId: id,
+        observedTerminal: observedTerminal,
+        cancel: (id) => operation.cancelOperation(operationId: id),
+        forget: (id) => operation.forgetOperation(operationId: id),
+      );
+    }
+
+    Future<void> pump() async {
+      try {
+        final handle = await start();
+        final id = handle.operationId;
+        operationId = id;
+        if (cancelled) return;
+        if (!controller.isClosed) {
+          controller.add(
+            wrapStatus(
+              OperationStatus(
+                operationId: id,
+                phase: OperationPhase.queued,
+                progress: 0,
+                message: queuedMessage,
+              ),
+            ),
+          );
+        }
+
+        while (!cancelled && !observedTerminal) {
+          final events = await operation.pollOperation(operationId: id);
+          if (cancelled) return;
+          if (events.isEmpty) {
+            final delay = Completer<void>();
+            sleepCompleter = delay;
+            pollTimer = Timer(_pollInterval, () {
+              if (identical(sleepCompleter, delay)) {
+                sleepCompleter = null;
+              }
+              pollTimer = null;
+              if (!delay.isCompleted) delay.complete();
+            });
+            await delay.future;
+            continue;
+          }
+          for (final event in events) {
+            if (cancelled) return;
+            final status = _mapProgress(event);
+            if (status.phase == OperationPhase.succeeded) {
+              observedTerminal = true;
+              final terminal = await onSucceeded(id, status);
+              if (!cancelled && !controller.isClosed) {
+                controller.add(terminal);
+              }
+              break;
+            }
+            if (_isTerminal(status.phase)) {
+              observedTerminal = true;
+            }
+            if (!controller.isClosed) {
+              controller.add(wrapStatus(status));
+            }
+            if (observedTerminal) {
+              break;
+            }
+          }
+        }
+      } on operation.BridgeError catch (error) {
+        if (!cancelled && !controller.isClosed) {
+          controller.add(
+            wrapFailure(
+              operationId,
+              error.code,
+              error.message,
+              error.recoverable,
+              error.details,
+            ),
+          );
+        }
+      } on StitchEngineException catch (error) {
+        if (!cancelled && !controller.isClosed) {
+          controller.add(
+            wrapFailure(
+              operationId,
+              error.code,
+              error.message,
+              error.recoverable,
+              error.details,
+            ),
+          );
+        }
+      } on FormatException catch (error) {
+        if (!cancelled && !controller.isClosed) {
+          controller.add(
+            wrapFailure(
+              operationId,
+              invalidResultCode,
+              '$invalidResultPrefix: ${error.message}',
+              false,
+              error.message,
+            ),
+          );
+        }
+      } finally {
+        cancelSleep();
+        await runCleanup();
+        if (!controller.isClosed) {
+          await controller.close();
+        }
+      }
+    }
+
+    controller = StreamController<T>(
+      onListen: () {
+        unawaited(pump());
+      },
+      onCancel: () {
+        cancelled = true;
+        cancelSleep();
+        return runCleanup();
+      },
+    );
+    return controller.stream;
+  }
 
   Future<String> _resolveProjectPath(String projectId) async {
     try {
@@ -986,27 +1105,11 @@ class FrbStitchEngineGateway implements StitchEngineGateway {
       ).parent.path,
     );
   }
-
-  Future<String?> _firstGeneratedThumbnail(String projectPath) async {
-    final directory = Directory('$projectPath/thumbnails');
-    try {
-      if (!await directory.exists()) return null;
-      final paths = <String>[];
-      await for (final entity in directory.list(followLinks: false)) {
-        if (entity is File && entity.path.toLowerCase().endsWith('.png')) {
-          paths.add(entity.path);
-        }
-      }
-      paths.sort();
-      return paths.firstOrNull;
-    } on FileSystemException {
-      return null;
-    }
-  }
 }
 
-/// Polls one Rust operation and guarantees registry cleanup even when a Dart
-/// consumer stops at a yielded failed/cancelled status.
+/// Polls one Rust operation via a [StreamController] so subscription
+/// cancellation immediately aborts the poll timer and triggers cleanup even
+/// while sleeping between polls.
 @visibleForTesting
 Stream<OperationStatus> pollBridgeOperation({
   required String operationId,
@@ -1015,41 +1118,97 @@ Stream<OperationStatus> pollBridgeOperation({
   required Future<void> Function(String operationId) cancel,
   required Future<void> Function(String operationId) forget,
   Duration pollInterval = const Duration(milliseconds: 100),
-}) async* {
+}) {
+  late final StreamController<OperationStatus> controller;
+  var cancelled = false;
   var observedTerminal = false;
-  try {
-    yield OperationStatus(
-      operationId: operationId,
-      phase: OperationPhase.queued,
-      progress: 0,
-      message: queuedMessage,
-    );
+  Timer? pollTimer;
+  Completer<void>? sleepCompleter;
+  Future<void>? cleanupFuture;
 
-    var terminal = false;
-    while (!terminal) {
-      final statuses = await poll();
-      if (statuses.isEmpty) {
-        await Future<void>.delayed(pollInterval);
-        continue;
-      }
-      for (final status in statuses) {
-        final isTerminal = _isTerminal(status.phase);
-        if (isTerminal) observedTerminal = true;
-        yield status;
-        if (isTerminal) {
-          terminal = true;
-          break;
-        }
-      }
+  void cancelSleep() {
+    pollTimer?.cancel();
+    pollTimer = null;
+    final pending = sleepCompleter;
+    sleepCompleter = null;
+    if (pending != null && !pending.isCompleted) {
+      pending.complete();
     }
-  } finally {
-    await cleanupBridgeOperation(
+  }
+
+  Future<void> runCleanup() {
+    return cleanupFuture ??= cleanupBridgeOperation(
       operationId: operationId,
       observedTerminal: observedTerminal,
       cancel: cancel,
       forget: forget,
     );
   }
+
+  Future<void> pump() async {
+    try {
+      while (!cancelled && !observedTerminal) {
+        final statuses = await poll();
+        if (cancelled) return;
+        if (statuses.isEmpty) {
+          final delay = Completer<void>();
+          sleepCompleter = delay;
+          pollTimer = Timer(pollInterval, () {
+            if (identical(sleepCompleter, delay)) {
+              sleepCompleter = null;
+            }
+            pollTimer = null;
+            if (!delay.isCompleted) delay.complete();
+          });
+          await delay.future;
+          continue;
+        }
+        for (final status in statuses) {
+          if (cancelled) return;
+          final isTerminal = _isTerminal(status.phase);
+          if (isTerminal) observedTerminal = true;
+          if (!controller.isClosed) {
+            controller.add(status);
+          }
+          if (isTerminal) {
+            break;
+          }
+        }
+      }
+    } catch (error, stackTrace) {
+      if (!cancelled && !controller.isClosed) {
+        controller.addError(error, stackTrace);
+      }
+    } finally {
+      cancelSleep();
+      await runCleanup();
+      if (!controller.isClosed) {
+        await controller.close();
+      }
+    }
+  }
+
+  controller = StreamController<OperationStatus>(
+    onListen: () {
+      if (!controller.isClosed) {
+        controller.add(
+          OperationStatus(
+            operationId: operationId,
+            phase: OperationPhase.queued,
+            progress: 0,
+            message: queuedMessage,
+          ),
+        );
+      }
+      unawaited(pump());
+    },
+    onCancel: () {
+      cancelled = true;
+      cancelSleep();
+      return runCleanup();
+    },
+  );
+  return controller.stream;
 }
 
 /// Cancels unfinished work before requesting registry cleanup. Rust keeps the
@@ -1064,18 +1223,37 @@ Future<void> cleanupBridgeOperation({
   if (!observedTerminal) {
     try {
       await cancel(operationId);
-    } on operation.BridgeError {
-      // The worker may have completed or another lifecycle path may already
-      // have cancelled/forgotten it. Cleanup must remain idempotent.
+    } on Object {
+      // The worker may have completed, the bridge may be shutting down, or
+      // another lifecycle path may already have cancelled/forgotten it.
+      // Cleanup must remain idempotent.
     }
   }
   try {
     await forget(operationId);
-  } on operation.BridgeError {
+  } on Object {
     // Completion is already delivered. A concurrently removed registry entry
-    // is equivalent to successful cleanup.
+    // or teardown failure is equivalent to successful cleanup.
   }
 }
+
+@visibleForTesting
+void validateGroupingResultForTesting(
+  ScreenshotGroupingResult result,
+  List<ProjectSourceDraft> assets,
+) => _validateGroupingResult(result, assets);
+
+@visibleForTesting
+ProjectDescriptor mapDescriptorForTesting(api.ProjectDescriptor descriptor) =>
+    _mapDescriptor(descriptor);
+
+@visibleForTesting
+List<Map<String, dynamic>> decodeAnnotationsForTesting(String json) =>
+    _decodeAnnotations(json);
+
+@visibleForTesting
+OperationStatus mapProgressForTesting(operation.BridgeProgressEvent event) =>
+    _mapProgress(event);
 
 OperationStatus _mapProgress(operation.BridgeProgressEvent event) {
   return OperationStatus(
@@ -1090,14 +1268,8 @@ OperationStatus _mapProgress(operation.BridgeProgressEvent event) {
     progress: event.progress.clamp(0, 1).toDouble(),
     message: event.message,
     failureCode: event.error?.code,
-  );
-}
-
-OperationStatus _failedStatus(operation.BridgeError error) {
-  return OperationStatus(
-    phase: OperationPhase.failed,
-    message: error.message,
-    failureCode: error.code,
+    recoverable: event.error?.recoverable ?? true,
+    failureDetails: event.error?.details,
   );
 }
 
@@ -1106,6 +1278,7 @@ StitchEngineException _engineFailure(operation.BridgeError error) {
     code: error.code,
     message: error.message,
     recoverable: error.recoverable,
+    details: error.details,
   );
 }
 
@@ -1207,6 +1380,7 @@ ProjectDescriptor _mapDescriptor(api.ProjectDescriptor descriptor) {
           belowSourceId: join.belowSourceId,
           status: _mapJoinStatus(join.status),
           enabled: join.enabled,
+          manualOverride: join.manualOverride,
           confidence: join.confidence,
           offsetX: join.offsetX,
           offsetY: join.offsetY,
@@ -1229,7 +1403,8 @@ ProjectDescriptor _mapDescriptor(api.ProjectDescriptor descriptor) {
     savedExportFormat: _mapExportFormatForDescriptor(
       descriptor.exportSettings?.format,
     ),
-    savedExportQuality: descriptor.exportSettings?.quality ?? 95,
+    savedExportQuality:
+        descriptor.exportSettings?.quality ?? defaultJpegQuality,
     savedIncludeBorders: descriptor.exportSettings?.includeBorders ?? false,
     savedMaxDimension: descriptor.exportSettings?.maxDimension,
     savedSliceHeight: descriptor.exportSettings?.sliceHeight,
@@ -1238,16 +1413,48 @@ ProjectDescriptor _mapDescriptor(api.ProjectDescriptor descriptor) {
   );
 }
 
-List<Map<String, dynamic>>? _decodeAnnotations(String json) {
+List<Map<String, dynamic>> _decodeAnnotations(String json) {
+  final Object? decoded;
   try {
-    final decoded = jsonDecode(json);
-    if (decoded is List) {
-      return decoded.cast<Map<String, dynamic>>();
-    }
-    return null;
-  } catch (_) {
-    return null;
+    decoded = jsonDecode(json);
+  } on FormatException catch (error) {
+    throw StitchEngineException(
+      code: 'annotations_decode_failed',
+      message: 'Project annotations could not be decoded.',
+      recoverable: false,
+      details: error.message,
+    );
   }
+  if (decoded is! List) {
+    throw const StitchEngineException(
+      code: 'annotations_decode_failed',
+      message: 'Project annotations payload must be a JSON array.',
+      recoverable: false,
+    );
+  }
+  final result = <Map<String, dynamic>>[];
+  for (final item in decoded) {
+    if (item is! Map) {
+      throw const StitchEngineException(
+        code: 'annotations_decode_failed',
+        message: 'Project annotation entry must be a JSON object.',
+        recoverable: false,
+      );
+    }
+    final mapped = <String, dynamic>{};
+    for (final MapEntry(:key, :value) in item.entries) {
+      if (key is! String) {
+        throw const StitchEngineException(
+          code: 'annotations_decode_failed',
+          message: 'Project annotation keys must be strings.',
+          recoverable: false,
+        );
+      }
+      mapped[key] = value;
+    }
+    result.add(mapped);
+  }
+  return List<Map<String, dynamic>>.unmodifiable(result);
 }
 
 CompositionMode _mapCompositionMode(api.BridgeCompositionMode mode) =>
@@ -1313,6 +1520,7 @@ api.BridgeFloatingControlMode _floatingControlMode(FloatingControlMode mode) =>
 api.BridgeExportFormat _exportFormat(ExportFormat format) => switch (format) {
   ExportFormat.png => api.BridgeExportFormat.png,
   ExportFormat.jpeg => api.BridgeExportFormat.jpeg,
+  ExportFormat.webp => api.BridgeExportFormat.webp,
   ExportFormat.pdf => api.BridgeExportFormat.pdf,
   ExportFormat.slicedPng => api.BridgeExportFormat.slicedPng,
 };
@@ -1325,8 +1533,9 @@ api.BridgeMockupFitMode _mockupFitMode(MockupFitMode mode) => switch (mode) {
 
 ExportFormat _mapExportFormatForDescriptor(api.BridgeExportFormat? format) =>
     switch (format) {
+      null || api.BridgeExportFormat.png => ExportFormat.png,
       api.BridgeExportFormat.jpeg => ExportFormat.jpeg,
+      api.BridgeExportFormat.webp => ExportFormat.webp,
       api.BridgeExportFormat.pdf => ExportFormat.pdf,
       api.BridgeExportFormat.slicedPng => ExportFormat.slicedPng,
-      _ => ExportFormat.png,
     };

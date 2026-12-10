@@ -113,6 +113,14 @@ const supportedImageExtensions = <String>[
   'heif',
 ];
 
+const supportedExportExtensions = <String>[
+  'png',
+  'jpg',
+  'jpeg',
+  'webp',
+  'pdf',
+];
+
 String? mimeTypeFor(String name) {
   final lower = name.toLowerCase();
   if (lower.endsWith('.png')) return 'image/png';
@@ -121,6 +129,15 @@ String? mimeTypeFor(String name) {
   if (lower.endsWith('.avif')) return 'image/avif';
   if (lower.endsWith('.heic')) return 'image/heic';
   if (lower.endsWith('.heif')) return 'image/heif';
+  if (lower.endsWith('.pdf')) return 'application/pdf';
+  return null;
+}
+
+String? exportMimeTypeFor(String name) {
+  final lower = name.toLowerCase();
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.webp')) return 'image/webp';
   if (lower.endsWith('.pdf')) return 'application/pdf';
   return null;
 }

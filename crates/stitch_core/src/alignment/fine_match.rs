@@ -36,6 +36,74 @@ pub struct NccRefinement {
     pub margin: f64,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct RowMask {
+    pub top: u32,
+    pub bottom: u32,
+}
+
+impl RowMask {
+    pub(crate) fn is_empty(self) -> bool {
+        self.top == 0 && self.bottom == 0
+    }
+
+    /// Clips the overlap row range `0..geometry.height` so detected top/bottom
+    /// chrome rows in either frame are excluded from correlation. Falls back to
+    /// the full overlap if masking would leave fewer than `min_rows` rows.
+    pub(crate) fn active_row_range(
+        self,
+        above_height: u32,
+        below_height: u32,
+        geometry: OverlapGeometry,
+        min_rows: u32,
+    ) -> std::ops::Range<u32> {
+        if self.is_empty() {
+            return 0..geometry.height;
+        }
+        let above_min = self.top.saturating_sub(geometry.above_y);
+        let below_min = self.top.saturating_sub(geometry.below_y);
+        let start = above_min.max(below_min).min(geometry.height);
+
+        let above_max = above_height
+            .saturating_sub(self.bottom)
+            .saturating_sub(geometry.above_y)
+            .min(geometry.height);
+        let below_max = below_height
+            .saturating_sub(self.bottom)
+            .saturating_sub(geometry.below_y)
+            .min(geometry.height);
+        let end = above_max.min(below_max);
+
+        if end.saturating_sub(start) >= min_rows {
+            start..end
+        } else {
+            0..geometry.height
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ExcludedTileGrid<'a> {
+    pub tile_size: u32,
+    pub grid_width: usize,
+    pub excluded: &'a [bool],
+}
+
+impl ExcludedTileGrid<'_> {
+    #[inline]
+    fn is_excluded(&self, above_x: u32, above_y: u32) -> bool {
+        if self.tile_size == 0 || self.grid_width == 0 || self.excluded.is_empty() {
+            return false;
+        }
+        let gx = (above_x / self.tile_size) as usize;
+        let gy = (above_y / self.tile_size) as usize;
+        self.excluded
+            .get(gy.saturating_mul(self.grid_width).saturating_add(gx))
+            .copied()
+            .unwrap_or(false)
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct NccSearchOptions {
     pub initial_y: i32,
@@ -136,42 +204,69 @@ pub(crate) fn legal_overlap_geometry(
 /// Exact normalized cross-correlation for the overlapping pixels at a signed
 /// translation. This performs no ROI allocation.
 pub fn ncc_at_offset(above: &GrayImage, below: &GrayImage, offset_y: i32, offset_x: i32) -> f64 {
-    let Some(geometry) = overlap_geometry(above, below, offset_y, offset_x) else {
-        return 0.0;
-    };
-    ncc_for_geometry(above, below, geometry, 1)
+    ncc_at_offset_masked(above, below, offset_y, offset_x, RowMask::default(), None)
 }
 
-fn ncc_at_offset_sampled(
+pub(crate) fn ncc_at_offset_masked(
     above: &GrayImage,
     below: &GrayImage,
     offset_y: i32,
     offset_x: i32,
+    row_mask: RowMask,
+    excluded_tiles: Option<&ExcludedTileGrid<'_>>,
+) -> f64 {
+    let Some(geometry) = overlap_geometry(above, below, offset_y, offset_x) else {
+        return 0.0;
+    };
+    ncc_for_geometry_masked(above, below, geometry, 1, row_mask, excluded_tiles)
+}
+
+fn ncc_at_offset_sampled_masked(
+    above: &GrayImage,
+    below: &GrayImage,
+    offset_y: i32,
+    offset_x: i32,
+    row_mask: RowMask,
 ) -> f64 {
     let Some(geometry) = overlap_geometry(above, below, offset_y, offset_x) else {
         return 0.0;
     };
     let stride = sampling_stride(geometry.width, geometry.height, MAX_SEARCH_SAMPLES);
-    ncc_for_geometry(above, below, geometry, stride)
+    ncc_for_geometry_masked(above, below, geometry, stride, row_mask, None)
 }
 
-fn ncc_for_geometry(
+fn ncc_for_geometry_masked(
     above: &GrayImage,
     below: &GrayImage,
     geometry: OverlapGeometry,
     stride: u32,
+    row_mask: RowMask,
+    excluded_tiles: Option<&ExcludedTileGrid<'_>>,
 ) -> f64 {
+    let row_range = row_mask.active_row_range(
+        above.height(),
+        below.height(),
+        geometry,
+        MINIMUM_NCC_SUPPORT.0,
+    );
     let mut accumulator = CorrelationAccumulator::default();
     let stride = stride.max(1) as usize;
-    for row in (0..geometry.height).step_by(stride) {
+    for row in row_range.step_by(stride) {
+        let above_y = geometry.above_y + row;
+        let below_y = geometry.below_y + row;
         for column in (0..geometry.width).step_by(stride) {
+            let above_x = geometry.above_x + column;
+            let below_x = geometry.below_x + column;
+            // Fixed overlays sit at identical screen coordinates in both frames,
+            // so exclude fixed tiles in both `above` and `below` coordinates.
+            if excluded_tiles.is_some_and(|grid| {
+                grid.is_excluded(above_x, above_y) || grid.is_excluded(below_x, below_y)
+            }) {
+                continue;
+            }
             accumulator.add(
-                above
-                    .get_pixel(geometry.above_x + column, geometry.above_y + row)
-                    .0[0],
-                below
-                    .get_pixel(geometry.below_x + column, geometry.below_y + row)
-                    .0[0],
+                above.get_pixel(above_x, above_y).0[0],
+                below.get_pixel(below_x, below_y).0[0],
             );
         }
     }
@@ -264,6 +359,22 @@ pub(crate) fn ncc_refine_detailed_with_support(
     options: NccSearchOptions,
     overlap_requirements: (u32, u32, u64),
 ) -> Option<NccRefinement> {
+    ncc_refine_detailed_with_support_masked(
+        above,
+        below,
+        options,
+        overlap_requirements,
+        RowMask::default(),
+    )
+}
+
+pub(crate) fn ncc_refine_detailed_with_support_masked(
+    above: &GrayImage,
+    below: &GrayImage,
+    options: NccSearchOptions,
+    overlap_requirements: (u32, u32, u64),
+    row_mask: RowMask,
+) -> Option<NccRefinement> {
     let radius = options.search_radius.clamp(0, 512);
     let step = options.sub_step.clamp(1, 8);
     let (minimum_x, maximum_x) = options.horizontal_bounds.unwrap_or((i32::MIN, i32::MAX));
@@ -285,6 +396,7 @@ pub(crate) fn ncc_refine_detailed_with_support(
                 ),
                 (minimum_x, maximum_x),
                 overlap_requirements,
+                row_mask,
             );
         }
     }
@@ -295,6 +407,7 @@ pub(crate) fn ncc_refine_detailed_with_support(
         (options.initial_y, initial_x),
         (minimum_x, maximum_x),
         overlap_requirements,
+        row_mask,
     );
 
     let mut best = candidates.iter().copied().max_by(|left, right| {
@@ -317,6 +430,7 @@ pub(crate) fn ncc_refine_detailed_with_support(
                     (offset_y, offset_x),
                     (minimum_x, maximum_x),
                     overlap_requirements,
+                    row_mask,
                 );
                 if let Some(&candidate) = candidates.get(before) {
                     if compare_candidates(
@@ -345,7 +459,7 @@ pub(crate) fn ncc_refine_detailed_with_support(
         .map(|(_, _, score, _)| *score)
         .fold(f64::NEG_INFINITY, f64::max)
         .max(0.0);
-    let exact_best_score = ncc_at_offset(above, below, best.0, best.1);
+    let exact_best_score = ncc_at_offset_masked(above, below, best.0, best.1, row_mask, None);
     let margin = (best.2 - second_best_score).max(0.0);
 
     debug!(
@@ -368,6 +482,7 @@ fn push_candidate(
     offset: (i32, i32),
     horizontal_bounds: (i32, i32),
     overlap_requirements: (u32, u32, u64),
+    row_mask: RowMask,
 ) {
     let (offset_y, offset_x) = offset;
     let (minimum_x, maximum_x) = horizontal_bounds;
@@ -387,7 +502,7 @@ fn push_candidate(
     let Some(geometry) = geometry else {
         return;
     };
-    let score = ncc_at_offset_sampled(above, below, offset_y, offset_x);
+    let score = ncc_at_offset_sampled_masked(above, below, offset_y, offset_x, row_mask);
     let support = u64::from(geometry.width) * u64::from(geometry.height);
     candidates.push((offset_y, offset_x, score, support));
 }
@@ -428,7 +543,16 @@ fn compare_candidates(
 }
 
 fn support_aware_score(score: f64, support: u64, maximum_support: u64) -> f64 {
-    score * (support as f64 / maximum_support.max(1) as f64).sqrt()
+    if score <= 0.0 {
+        return score;
+    }
+    // Saturate the support preference once overlap reaches 25% of the smaller
+    // frame so genuine 15-30% scrolls with strong NCC are not outranked by a
+    // weaker fixed-chrome (0, 0) correlation, while tiny overlaps still receive
+    // a soft penalty and equal-NCC ties prefer larger support.
+    let ratio = (support as f64 / maximum_support.max(1) as f64).clamp(0.0, 1.0);
+    let support_weight = (ratio / 0.25).min(1.0).powf(0.25);
+    score * (0.85 + 0.15 * support_weight)
 }
 
 /// Scores a refined offset using both correlation and the amount of shared
@@ -455,6 +579,17 @@ pub fn gradient_similarity(
     offset_y: i32,
     offset_x: i32,
 ) -> f64 {
+    gradient_similarity_masked(above, below, offset_y, offset_x, RowMask::default(), None)
+}
+
+pub(crate) fn gradient_similarity_masked(
+    above: &GrayImage,
+    below: &GrayImage,
+    offset_y: i32,
+    offset_x: i32,
+    row_mask: RowMask,
+    excluded_tiles: Option<&ExcludedTileGrid<'_>>,
+) -> f64 {
     let Some(geometry) = overlap_geometry(above, below, offset_y, offset_x) else {
         return 0.0;
     };
@@ -462,15 +597,36 @@ pub fn gradient_similarity(
         return 0.0;
     }
 
-    let stride = sampling_stride(geometry.width, geometry.height, MAX_SEARCH_SAMPLES) as usize;
+    let range = row_mask.active_row_range(above.height(), below.height(), geometry, 3);
+    let grad_start = if range.start > 0 {
+        range.start.saturating_add(1)
+    } else {
+        1
+    };
+    let grad_end = if range.end < geometry.height {
+        range.end.saturating_sub(1)
+    } else {
+        geometry.height - 1
+    };
+    if grad_end <= grad_start {
+        return 0.0;
+    }
+
+    let stride =
+        sampling_stride(geometry.width, grad_end - grad_start, MAX_SEARCH_SAMPLES) as usize;
     let mut similarity = 0.0;
     let mut detailed_samples = 0u64;
-    for row in (1..geometry.height - 1).step_by(stride.max(1)) {
+    for row in (grad_start..grad_end).step_by(stride.max(1)) {
         for column in (1..geometry.width - 1).step_by(stride.max(1)) {
             let above_x = geometry.above_x + column;
             let above_y = geometry.above_y + row;
             let below_x = geometry.below_x + column;
             let below_y = geometry.below_y + row;
+            if excluded_tiles.is_some_and(|grid| {
+                grid.is_excluded(above_x, above_y) || grid.is_excluded(below_x, below_y)
+            }) {
+                continue;
+            }
             let (above_dx, above_dy) = gradient(above, above_x, above_y);
             let (below_dx, below_dy) = gradient(below, below_x, below_y);
             let magnitude_above = (above_dx * above_dx + above_dy * above_dy).sqrt();
@@ -499,16 +655,43 @@ pub fn gradient_overlap_strip_similarity(
     offset_y: i32,
     offset_x: i32,
 ) -> f64 {
+    gradient_overlap_strip_similarity_masked(above, below, offset_y, offset_x, RowMask::default())
+}
+
+pub(crate) fn gradient_overlap_strip_similarity_masked(
+    above: &GrayImage,
+    below: &GrayImage,
+    offset_y: i32,
+    offset_x: i32,
+    row_mask: RowMask,
+) -> f64 {
     let Some(geometry) = overlap_geometry(above, below, offset_y, offset_x) else {
         return 0.0;
     };
     if geometry.width < 3 || geometry.height < 3 {
         return 0.0;
     }
-    let strip_height = geometry.height.clamp(1, 24);
+    let range = row_mask.active_row_range(above.height(), below.height(), geometry, 3);
+    let grad_start = if range.start > 0 {
+        range.start.saturating_add(1)
+    } else {
+        1
+    };
+    let grad_end_inclusive = if range.end < geometry.height {
+        range.end.saturating_sub(2)
+    } else {
+        geometry.height - 2
+    };
+    if grad_end_inclusive < grad_start {
+        return 0.0;
+    }
+    let active_height = grad_end_inclusive - grad_start + 1;
+    let strip_height = active_height.clamp(1, 24);
     let ranges = [
-        1..=strip_height.min(geometry.height - 2),
-        (geometry.height.saturating_sub(strip_height).max(1))..=(geometry.height - 2),
+        grad_start..=(grad_start + strip_height - 1).min(grad_end_inclusive),
+        (grad_end_inclusive
+            .saturating_sub(strip_height - 1)
+            .max(grad_start))..=grad_end_inclusive,
     ];
     let mut score = 0.0;
     let mut strips = 0usize;

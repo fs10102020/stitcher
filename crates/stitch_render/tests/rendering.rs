@@ -1,6 +1,7 @@
 use std::fs;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use image::{Rgba, RgbaImage};
 use serde_json::Value;
@@ -9,8 +10,8 @@ use stitch_core::types::{
     AnnotationType, CompositionMode, CropRect, ExportFormat, ExportSettings, FloatingControlMode,
     MaskRegion, MaskType, ProjectDocument, SeamOrigin, SourceAsset, Stitch,
 };
-use stitch_render::tiled_canvas::render_to_file;
-use stitch_render::CompositeOptions;
+use stitch_render::tiled_canvas::{render_to_file, render_to_file_cancellable};
+use stitch_render::{CompositeOptions, RenderError};
 use tempfile::TempDir;
 use uuid::Uuid;
 
@@ -1409,6 +1410,7 @@ fn low_memory_render_all_formats_is_success_or_structured_error_without_panics()
         for (format, suffix) in [
             (ExportFormat::Png, "png"),
             (ExportFormat::Jpeg(84), "jpg"),
+            (ExportFormat::Webp, "webp"),
             (ExportFormat::Pdf, "pdf"),
             (ExportFormat::SlicedPng, "slices"),
         ] {
@@ -1815,4 +1817,374 @@ fn successful_render_replaces_an_existing_file_without_leaving_temporary_output(
         RgbaImage::from_pixel(3, 3, Rgba([12, 34, 56, 255]))
     );
     assert_eq!(temporary_output_count(directory.path()), 0);
+}
+
+#[test]
+fn generative_removal_is_invariant_to_forced_render_stripes() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let mut document = striped_effect_document(directory.path(), AnnotationType::GenerativeRemoval);
+    // Add a second removal box positioned directly across the 1 MiB stripe
+    // boundary (~y=149 in cropped output coordinates, i.e., y=154 document space).
+    document
+        .annotations
+        .push(effect_annotation(AnnotationType::GenerativeRemoval, 148.0));
+
+    let whole = render_png(
+        &directory,
+        &document,
+        &CompositeOptions {
+            memory_budget_mb: 64,
+            ..CompositeOptions::default()
+        },
+        "inpaint-whole.png",
+    );
+    let striped = render_png(
+        &directory,
+        &document,
+        &CompositeOptions {
+            memory_budget_mb: 1,
+            ..CompositeOptions::default()
+        },
+        "inpaint-striped.png",
+    );
+
+    assert_eq!(
+        whole, striped,
+        "GenerativeRemoval must be bit-for-bit invariant across forced stripe boundaries"
+    );
+}
+
+#[test]
+fn generative_removal_recovers_edges_edge_touching_boxes_and_preserves_outside_pixels() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let source_img = RgbaImage::from_fn(96, 80, |x, y| {
+        if (34..58).contains(&x) && (24..48).contains(&y) {
+            Rgba([255, 0, 220, 255])
+        } else if x < 46 {
+            Rgba([28, 36, 48, 255])
+        } else {
+            Rgba([230, 225, 215, 255])
+        }
+    });
+    let source = write_source(
+        directory.path(),
+        "edge-inpaint.png",
+        &source_img,
+        "edge-inpaint",
+    );
+    let mut doc = document(vec![source], Vec::new());
+    doc.annotations = vec![
+        // Interior split-edge removal
+        Annotation {
+            id: Uuid::new_v4(),
+            annotation_type: AnnotationType::GenerativeRemoval,
+            geometry: AnnotationGeometry {
+                x: 34.0,
+                y: 24.0,
+                width: 24.0,
+                height: 24.0,
+                points: None,
+                rotation: 0.0,
+            },
+            style: AnnotationStyle {
+                color: "#000000".into(),
+                stroke_width: 1.0,
+                fill_color: None,
+                font_size: None,
+                opacity: 1.0,
+                blur_radius: 0.0,
+                pixelate_block_size: 1.0,
+            },
+            text: None,
+            z_order: 0,
+            visible: true,
+        },
+        // Top-left edge-touching removal box with partial opacity
+        Annotation {
+            id: Uuid::new_v4(),
+            annotation_type: AnnotationType::GenerativeRemoval,
+            geometry: AnnotationGeometry {
+                x: 0.0,
+                y: 0.0,
+                width: 12.0,
+                height: 12.0,
+                points: None,
+                rotation: 0.0,
+            },
+            style: AnnotationStyle {
+                color: "#000000".into(),
+                stroke_width: 1.0,
+                fill_color: None,
+                font_size: None,
+                opacity: 0.5,
+                blur_radius: 0.0,
+                pixelate_block_size: 1.0,
+            },
+            text: None,
+            z_order: 1,
+            visible: true,
+        },
+    ];
+
+    let rendered = render_png(
+        &directory,
+        &doc,
+        &CompositeOptions::default(),
+        "edge-out.png",
+    );
+
+    // Outside both rects must remain bit-for-bit untouched.
+    for y in 0..80u32 {
+        for x in 0..96u32 {
+            let in_first = (34..58).contains(&x) && (24..48).contains(&y);
+            let in_second = x < 12 && y < 12;
+            if !in_first && !in_second {
+                assert_eq!(
+                    rendered.get_pixel(x, y),
+                    source_img.get_pixel(x, y),
+                    "pixel outside GenerativeRemoval rects mutated at ({x},{y})"
+                );
+            }
+        }
+    }
+    // Left half of interior box recovers dark background; right half recovers bright background.
+    assert!(rendered.get_pixel(38, 36).0[0] < 60);
+    assert!(rendered.get_pixel(52, 36).0[0] > 190);
+}
+
+#[test]
+fn webp_export_preserves_alpha_supports_scaling_and_enforces_16383_limit() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let source_img = RgbaImage::from_fn(32, 24, |x, y| {
+        if x < 10 {
+            Rgba([0, 0, 0, 0])
+        } else if x < 20 {
+            Rgba([200, 100, 50, 128])
+        } else {
+            Rgba([12, 34, (56 + y) as u8, 255])
+        }
+    });
+    let source = write_source(directory.path(), "webp-src.png", &source_img, "webp-src");
+    let mut doc = document(vec![source], Vec::new());
+    doc.export_settings.format = ExportFormat::Webp;
+
+    let options = CompositeOptions {
+        background_color: [0, 0, 0, 0],
+        ..CompositeOptions::default()
+    };
+    let unscaled_path = directory.path().join("out.webp");
+    render_to_file(directory.path(), &doc, &unscaled_path, &options)
+        .expect("unscaled lossless WebP export should succeed");
+    let decoded = image::open(&unscaled_path)
+        .expect("WebP output should decode")
+        .into_rgba8();
+    assert_eq!(
+        decoded, source_img,
+        "lossless WebP must preserve exact RGBA pixels including alpha"
+    );
+    assert_eq!(temporary_output_count(directory.path()), 0);
+
+    // Scaled WebP export.
+    doc.export_settings.max_dimension = Some(16);
+    let scaled_path = directory.path().join("out-scaled.webp");
+    render_to_file(directory.path(), &doc, &scaled_path, &options)
+        .expect("scaled WebP export should succeed");
+    let decoded_scaled = image::open(&scaled_path)
+        .expect("scaled WebP output should decode")
+        .into_rgba8();
+    assert_eq!((decoded_scaled.width(), decoded_scaled.height()), (16, 12));
+
+    // Unscaled 16384-px axis limit preflight fails before reading/writing files.
+    let huge_source = SourceAsset {
+        id: Uuid::new_v4(),
+        content_hash: "sha256:huge".into(),
+        local_path: "nonexistent.png".into(),
+        original_reference: None,
+        captured_at_utc: None,
+        width: 16_384,
+        height: 4,
+        orientation: 1,
+        mime_type: "image/png".into(),
+        source_platform: "test".into(),
+    };
+    let mut huge_doc = document(vec![huge_source], Vec::new());
+    huge_doc.export_settings.format = ExportFormat::Webp;
+    let limit_path = directory.path().join("too-wide.webp");
+    let err = render_to_file(directory.path(), &huge_doc, &limit_path, &options)
+        .expect_err("16384px WebP must be rejected by dimension preflight");
+    assert_eq!(
+        err,
+        RenderError::WebpDimensionLimit {
+            width: 16_384,
+            height: 4
+        }
+    );
+    assert!(!limit_path.exists());
+
+    // Scaled WebP exceeding 16383px also fails preflight.
+    huge_doc.sources[0].width = 20_000;
+    huge_doc.sources[0].height = 10;
+    huge_doc.export_settings.max_dimension = Some(16_384);
+    let scaled_limit_err = render_to_file(directory.path(), &huge_doc, &limit_path, &options)
+        .expect_err("scaled 16384px WebP must be rejected");
+    assert!(matches!(
+        scaled_limit_err,
+        RenderError::WebpDimensionLimit { width: 16_384, .. }
+    ));
+    assert!(!limit_path.exists());
+}
+
+#[test]
+fn scaled_jpeg_composites_transparency_over_white_instead_of_black() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let transparent = RgbaImage::from_pixel(64, 64, Rgba([0, 0, 0, 0]));
+    let source = write_source(
+        directory.path(),
+        "transparent.png",
+        &transparent,
+        "transparent",
+    );
+    let mut doc = document(vec![source], Vec::new());
+    doc.export_settings.format = ExportFormat::Jpeg(95);
+    doc.export_settings.max_dimension = Some(32);
+
+    let destination = directory.path().join("scaled-transparent.jpg");
+    render_to_file(
+        directory.path(),
+        &doc,
+        &destination,
+        &CompositeOptions {
+            background_color: [0, 0, 0, 0],
+            ..CompositeOptions::default()
+        },
+    )
+    .expect("scaled JPEG of transparent image should succeed");
+
+    let decoded = image::open(&destination)
+        .expect("scaled JPEG should decode")
+        .into_rgb8();
+    assert_eq!((decoded.width(), decoded.height()), (32, 32));
+    let center = decoded.get_pixel(16, 16).0;
+    assert!(
+        center[0] >= 250 && center[1] >= 250 && center[2] >= 250,
+        "transparent pixels in scaled JPEG must composite over white, got {center:?}"
+    );
+}
+
+#[test]
+fn render_to_file_cancellable_aborts_cleanly_across_formats_without_leftover_files() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let source_img = RgbaImage::from_fn(64, 128, |x, y| {
+        Rgba([(x * 3) as u8, (y * 2) as u8, 120, 255])
+    });
+    let source = write_source(
+        directory.path(),
+        "cancel-src.png",
+        &source_img,
+        "cancel-src",
+    );
+
+    for (format, suffix) in [
+        (ExportFormat::Png, "png"),
+        (ExportFormat::Jpeg(85), "jpg"),
+        (ExportFormat::Webp, "webp"),
+        (ExportFormat::Pdf, "pdf"),
+    ] {
+        let mut doc = document(vec![source.clone()], Vec::new());
+        doc.export_settings.format = format;
+        let destination = directory.path().join(format!("cancelled.{suffix}"));
+        let cancel_flag = AtomicBool::new(false);
+        let err = render_to_file_cancellable(
+            directory.path(),
+            &doc,
+            &destination,
+            &CompositeOptions {
+                memory_budget_mb: 1,
+                ..CompositeOptions::default()
+            },
+            |completed, _| {
+                if completed == 0 {
+                    cancel_flag.store(true, Ordering::Relaxed);
+                }
+                true
+            },
+            || cancel_flag.load(Ordering::Relaxed),
+        )
+        .expect_err("cancelled render must return Cancelled");
+
+        assert_eq!(err, RenderError::Cancelled);
+        assert!(
+            !destination.exists(),
+            "{format:?} must not commit output on cancel"
+        );
+        assert_eq!(temporary_output_count(directory.path()), 0);
+    }
+}
+
+#[test]
+fn seam_preview_crop_downsamples_overlaps_larger_than_4096_without_truncating() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let above_img = RgbaImage::from_fn(16, 5000, |_, y| {
+        if y < 2500 {
+            Rgba([220, 40, 40, 255])
+        } else {
+            Rgba([30, 80, 230, 255])
+        }
+    });
+    let below_img = RgbaImage::from_fn(16, 5000, |_, y| {
+        if y < 2500 {
+            Rgba([220, 40, 40, 255])
+        } else {
+            Rgba([30, 80, 230, 255])
+        }
+    });
+    let above = write_source(
+        directory.path(),
+        "tall-above.png",
+        &above_img,
+        &"a".repeat(64),
+    );
+    let below = write_source(
+        directory.path(),
+        "tall-below.png",
+        &below_img,
+        &"b".repeat(64),
+    );
+    let stitch = accepted_stitch(&above, &below, 0, 0);
+    let seam_id = stitch.id;
+    let doc = document(vec![above, below], vec![stitch]);
+    stitch_core::project::save_project(&doc, directory.path()).expect("save project");
+    fs::create_dir_all(directory.path().join("previews")).expect("previews dir");
+
+    // Out-of-bounds explicit viewport fails before decoding.
+    let oob_err = stitch_render::preview::render_seam_preview_crop(
+        directory.path(),
+        seam_id,
+        Some((100, 0, 16, 16)),
+    )
+    .expect_err("out-of-bounds viewport must be rejected");
+    assert!(matches!(oob_err, RenderError::Invalid(_)));
+
+    // Automatic viewport (None) downsamples the entire 5000px overlap to 4096px
+    // rather than truncating at row 4096.
+    let rendered =
+        stitch_render::preview::render_seam_preview_crop(directory.path(), seam_id, None)
+            .expect("tall overlap seam preview should render");
+    assert_eq!(rendered.viewport, (0, 0, 16, 5000));
+    assert_eq!(rendered.height, 4096);
+    let preview_img = image::open(&rendered.path)
+        .expect("open seam preview")
+        .into_rgba8();
+    assert_eq!(
+        (preview_img.width(), preview_img.height()),
+        (rendered.width, rendered.height)
+    );
+    assert_eq!(
+        *preview_img.get_pixel(rendered.width / 2, 16),
+        Rgba([220, 40, 40, 255])
+    );
+    assert_eq!(
+        *preview_img.get_pixel(rendered.width / 2, rendered.height - 16),
+        Rgba([30, 80, 230, 255])
+    );
 }

@@ -22,23 +22,36 @@ class LinuxScreenshotPathAdapter implements DesktopScreenshotPathAdapter {
   final String configDirectory;
   final Map<String, String> environment;
 
-  LinuxScreenshotPathAdapter({
+  factory LinuxScreenshotPathAdapter({
     String? homeDirectory,
     String? configDirectory,
     Map<String, String>? environment,
-  }) : environment = Map.unmodifiable(environment ?? Platform.environment),
-       homeDirectory = _absoluteOrFallback(
-         homeDirectory ?? environment?['HOME'],
-         Directory.current.path,
-       ),
-       configDirectory = _absoluteOrFallback(
-         configDirectory ??
-             environment?['XDG_CONFIG_HOME'] ??
-             ((homeDirectory ?? environment?['HOME']) == null
-                 ? p.join(Directory.current.path, '.config')
-                 : p.join(homeDirectory ?? environment!['HOME']!, '.config')),
-         p.join(Directory.current.path, '.config'),
-       );
+  }) {
+    final env = Map<String, String>.unmodifiable(
+      environment ?? Platform.environment,
+    );
+    final resolvedHome = _absoluteOrFallback(
+      homeDirectory ?? env['HOME'],
+      Directory.current.path,
+    );
+    final resolvedConfig = _absoluteOrFallback(
+      configDirectory ??
+          env['XDG_CONFIG_HOME'] ??
+          p.join(resolvedHome, '.config'),
+      p.join(resolvedHome, '.config'),
+    );
+    return LinuxScreenshotPathAdapter._(
+      environment: env,
+      homeDirectory: resolvedHome,
+      configDirectory: resolvedConfig,
+    );
+  }
+
+  const LinuxScreenshotPathAdapter._({
+    required this.environment,
+    required this.homeDirectory,
+    required this.configDirectory,
+  });
 
   @override
   StitchPlatform get platform => StitchPlatform.linux;
@@ -160,18 +173,31 @@ class WindowsScreenshotPathAdapter implements DesktopScreenshotPathAdapter {
   final Map<String, String> environment;
   final WindowsKnownFolderResolver knownFolders;
 
-  WindowsScreenshotPathAdapter({
+  factory WindowsScreenshotPathAdapter({
     String? homeDirectory,
     Map<String, String>? environment,
     WindowsKnownFolderResolver? knownFolders,
-  }) : environment = Map.unmodifiable(environment ?? Platform.environment),
-       knownFolders =
-           knownFolders ??
-           WindowsRegistryKnownFolderResolver(environment: environment),
-       homeDirectory = _absoluteOrFallback(
-         homeDirectory ?? environment?['USERPROFILE'] ?? environment?['HOME'],
-         Directory.current.path,
-       );
+  }) {
+    final env = Map<String, String>.unmodifiable(
+      environment ?? Platform.environment,
+    );
+    final resolvedHome = _absoluteOrFallback(
+      homeDirectory ?? env['USERPROFILE'] ?? env['HOME'],
+      Directory.current.path,
+    );
+    return WindowsScreenshotPathAdapter._(
+      environment: env,
+      knownFolders:
+          knownFolders ?? WindowsRegistryKnownFolderResolver(environment: env),
+      homeDirectory: resolvedHome,
+    );
+  }
+
+  const WindowsScreenshotPathAdapter._({
+    required this.environment,
+    required this.knownFolders,
+    required this.homeDirectory,
+  });
 
   @override
   StitchPlatform get platform => StitchPlatform.windows;

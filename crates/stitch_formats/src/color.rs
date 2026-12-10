@@ -43,16 +43,18 @@ pub fn linear_to_srgb(linear: f64) -> u8 {
     (value * 255.0).round() as u8
 }
 
-/// How a file declares its color encoding. `Srgb` and `Gamma` carry no payload
-/// so this can be reported from a cheap header scan.
+/// How a file declares its color encoding. `Srgb`, `Gamma`, and `DisplayP3`
+/// carry no payload so this can be reported from a cheap header scan.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ColorSource {
     /// No declaration (or one that matches sRGB): treat pixels as sRGB.
     Srgb,
     /// PNG `gAMA` value `g` where `sample = linear.powf(1.0 / g)`.
     Gamma(f64),
-    /// Embedded ICC profile bytes (PNG `iCCP` or JPEG `APP2`).
+    /// Embedded ICC profile bytes (PNG `iCCP`, JPEG `APP2`, or WebP `ICCP`).
     Icc(Vec<u8>),
+    /// SDR Display P3 (D65, sRGB transfer), e.g. PNG `cICP` `(12, 13)`.
+    DisplayP3,
     /// PNG `cICP` with a wide-gamut HDR transfer; pixels are 16-bit.
     Hdr(HdrTransfer),
 }
@@ -60,20 +62,25 @@ pub enum ColorSource {
 /// The `cICP` transfer functions and primaries the HDR path understands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HdrTransfer {
-    /// SMPTE ST 2084 (PQ), `cICP` transfer function 16.
+    /// SMPTE ST 2084 (PQ) with BT.2020 primaries, `cICP` `(9, 16)`.
     Pq,
-    /// ARIB STD-B67 (HLG), `cICP` transfer function 18.
+    /// ARIB STD-B67 (HLG) with BT.2020 primaries, `cICP` `(9, 18)`.
     Hlg,
-    /// PQ encoded BT.709 RGB.
+    /// PQ encoded BT.709 RGB, `cICP` `(1, 16)`.
     PqBt709,
-    /// HLG encoded BT.709 RGB.
+    /// HLG encoded BT.709 RGB, `cICP` `(1, 18)`.
     HlgBt709,
+    /// PQ encoded Display P3 RGB, `cICP` `(12, 16)`.
+    PqDisplayP3,
+    /// HLG encoded Display P3 RGB, `cICP` `(12, 18)`.
+    HlgDisplayP3,
 }
 
 /// RGB primaries declared by the supported HDR `cICP` encodings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HdrPrimaries {
     Bt709,
+    DisplayP3,
     Bt2020,
 }
 
@@ -81,12 +88,13 @@ impl HdrTransfer {
     pub const fn primaries(self) -> HdrPrimaries {
         match self {
             Self::Pq | Self::Hlg => HdrPrimaries::Bt2020,
+            Self::PqDisplayP3 | Self::HlgDisplayP3 => HdrPrimaries::DisplayP3,
             Self::PqBt709 | Self::HlgBt709 => HdrPrimaries::Bt709,
         }
     }
 
     const fn is_pq(self) -> bool {
-        matches!(self, Self::Pq | Self::PqBt709)
+        matches!(self, Self::Pq | Self::PqBt709 | Self::PqDisplayP3)
     }
 }
 
@@ -152,6 +160,7 @@ fn srgb_profile_from_icc(profile: &[u8]) -> Option<bool> {
 pub enum ColorNormalizer {
     Identity,
     Gamma(Box<[u8; 256]>),
+    DisplayP3,
     Icc(Box<tintbox::transform::Transform>),
     Hdr(HdrTransfer),
 }
@@ -208,6 +217,7 @@ impl ColorSource {
                 .map(|transform| ColorNormalizer::Icc(Box::new(transform)))
                 .unwrap_or(ColorNormalizer::Identity)
             }
+            ColorSource::DisplayP3 => ColorNormalizer::DisplayP3,
             ColorSource::Hdr(transfer) => ColorNormalizer::Hdr(*transfer),
         }
     }
@@ -230,10 +240,35 @@ impl ColorNormalizer {
                     }
                 }
             }
+            ColorNormalizer::DisplayP3 => {
+                for pixel in pixels.chunks_exact_mut(4) {
+                    let linear = [
+                        srgb_to_linear(pixel[0]),
+                        srgb_to_linear(pixel[1]),
+                        srgb_to_linear(pixel[2]),
+                    ];
+                    let converted = display_p3_to_srgb(linear);
+                    for channel in 0..3 {
+                        pixel[channel] = linear_to_srgb(converted[channel]);
+                    }
+                }
+            }
             ColorNormalizer::Icc(transform) => {
-                let mut output = vec![0u8; pixels.len()];
-                transform.do_transform(pixels, &mut output, pixels.len() / 4);
-                pixels.copy_from_slice(&output);
+                const CHUNK_PIXELS: usize = 4_096;
+                const CHUNK_BYTES: usize = CHUNK_PIXELS * 4;
+                let mut scratch = vec![0u8; pixels.len().min(CHUNK_BYTES)];
+                for chunk in pixels.chunks_exact_mut(CHUNK_BYTES) {
+                    transform.do_transform(chunk, &mut scratch, CHUNK_PIXELS);
+                    chunk.copy_from_slice(&scratch);
+                }
+                let remainder = pixels.len() % CHUNK_BYTES;
+                if remainder >= 4 {
+                    let start = pixels.len() - remainder;
+                    let tail = &mut pixels[start..start + (remainder - remainder % 4)];
+                    let count = tail.len() / 4;
+                    transform.do_transform(tail, &mut scratch[..tail.len()], count);
+                    tail.copy_from_slice(&scratch[..tail.len()]);
+                }
             }
             ColorNormalizer::Hdr(transfer) => {
                 // 16-bit input is required for the HDR transfer functions.
@@ -267,6 +302,7 @@ impl ColorNormalizer {
             };
             let linear = match declared.primaries() {
                 HdrPrimaries::Bt709 => linear,
+                HdrPrimaries::DisplayP3 => display_p3_to_srgb(linear),
                 HdrPrimaries::Bt2020 => bt2020_to_srgb(linear),
             };
             let peak = if declared.is_pq() { HDR_PEAK_NITS } else { 1.0 };
@@ -274,7 +310,7 @@ impl ColorNormalizer {
             for channel in 0..3 {
                 pixel8[channel] = linear_to_srgb(tone_mapped[channel]);
             }
-            pixel8[3] = (u32::from(pixel16[3]) / 257) as u8;
+            pixel8[3] = ((u32::from(pixel16[3]) + 128) / 257) as u8;
         }
     }
 }
@@ -346,9 +382,29 @@ fn bt2020_to_srgb(rgb: [f64; 3]) -> [f64; 3] {
     output
 }
 
+/// Display P3 (D65, SMPTE EG 432-1) RGB -> sRGB RGB primaries matrix.
+const DISPLAY_P3_TO_SRGB: [[f64; 3]; 3] = [
+    [1.224_940_2, -0.224_940_2, 0.0],
+    [-0.042_057_0, 1.042_057_0, 0.0],
+    [-0.019_637_6, -0.078_636_0, 1.098_273_6],
+];
+
+fn display_p3_to_srgb(rgb: [f64; 3]) -> [f64; 3] {
+    let mut output = [0.0f64; 3];
+    for row in 0..3 {
+        output[row] = DISPLAY_P3_TO_SRGB[row][0] * rgb[0]
+            + DISPLAY_P3_TO_SRGB[row][1] * rgb[1]
+            + DISPLAY_P3_TO_SRGB[row][2] * rgb[2];
+    }
+    output
+}
+
 /// ACES fitted tone map. `aces(1.0) == 0.8038`, so the input is pre-exposed by
-/// its reciprocal to keep reference white at white.
+/// its reciprocal to keep reference white at white. Negative out-of-gamut
+/// channels are clamped to zero before evaluating the rational polynomial so
+/// they cannot wrap positive.
 fn aces_fitted(x: f64) -> f64 {
+    let x = x.max(0.0);
     (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)
 }
 
@@ -359,7 +415,7 @@ const HDR_PEAK_NITS: f64 = 1000.0;
 /// display range with an ACES-fitted curve. Inputs at `peak` land at white.
 fn tone_map(linear: [f64; 3], peak: f64) -> [f64; 3] {
     const EXPOSURE: f64 = 1.0 / 0.803_818_5;
-    linear.map(|channel| aces_fitted(channel / peak * EXPOSURE))
+    linear.map(|channel| aces_fitted(channel.max(0.0) / peak * EXPOSURE))
 }
 
 /// Apply a normalizer to a decoded RGBA8 buffer (used by the region decoder
@@ -638,6 +694,73 @@ mod tests {
         let shift = color[0].abs_diff(200) + color[1].abs_diff(50) + color[2].abs_diff(30);
         assert!(shift > 20, "P3 transform shifted {shift} levels: {color:?}");
         assert!(color[0] > 180, "red channel must dominate, got {color:?}");
+    }
+
+    #[test]
+    fn hdr_bt2020_out_of_gamut_green_and_red_do_not_invert_negative_channels() {
+        let normalizer = ColorNormalizer::Hdr(HdrTransfer::Pq);
+
+        // Saturated BT.2020 green produces strongly negative linear R after
+        // BT.2020 -> sRGB matrix conversion; ACES must clamp >= 0.0 instead of
+        // wrapping negative inputs positive.
+        let pure_green = [0u16, 49_152, 0, 65_535];
+        let mut green_out = [0u8; 4];
+        normalizer.apply_rgba16_to_rgba8(&pure_green, &mut green_out, HdrTransfer::Pq);
+        assert_eq!(
+            green_out[0], 0,
+            "negative R from BT.2020 green must stay clamped at 0, got {green_out:?}"
+        );
+        assert!(
+            green_out[1] > 200,
+            "G must remain bright, got {green_out:?}"
+        );
+        assert_eq!(
+            green_out[2], 0,
+            "negative B from BT.2020 green must stay clamped at 0, got {green_out:?}"
+        );
+        assert_eq!(green_out[3], 255);
+
+        let pure_red = [49_152u16, 0, 0, 65_535];
+        let mut red_out = [0u8; 4];
+        normalizer.apply_rgba16_to_rgba8(&pure_red, &mut red_out, HdrTransfer::Pq);
+        assert!(red_out[0] > 200, "R must remain bright, got {red_out:?}");
+        assert_eq!(red_out[1], 0, "negative G must stay 0, got {red_out:?}");
+        assert_eq!(red_out[2], 0, "negative B must stay 0, got {red_out:?}");
+        assert_eq!(red_out[3], 255);
+    }
+
+    #[test]
+    fn hdr_alpha_downconversion_rounds_consistently_with_sdr() {
+        let normalizer = ColorNormalizer::Hdr(HdrTransfer::Pq);
+        // 32768 / 257 truncates to 127, whereas rounded (32768 + 128) / 257 == 128.
+        let rgba16 = [32_767u16, 32_767, 32_767, 32_768];
+        let mut hdr_out = [0u8; 4];
+        normalizer.apply_rgba16_to_rgba8(&rgba16, &mut hdr_out, HdrTransfer::Pq);
+        let mut sdr_out = [0u8; 4];
+        downconvert_rgba16_to_rgba8(&rgba16, &mut sdr_out);
+        assert_eq!(hdr_out[3], sdr_out[3]);
+        assert_eq!(hdr_out[3], 128);
+    }
+
+    #[test]
+    fn display_p3_cicp_normalizes_sdr_and_hdr_primaries() {
+        let sdr_p3 = ColorSource::DisplayP3.build();
+        let mut pixel = [200u8, 60, 40, 255];
+        sdr_p3.apply_rgba8(&mut pixel);
+        assert!(pixel[0] > 200, "P3 red expands in sRGB, got {pixel:?}");
+        assert!(
+            pixel[1] < 60,
+            "P3 red-shifted green contracts, got {pixel:?}"
+        );
+
+        let pq_p3 = ColorNormalizer::Hdr(HdrTransfer::PqDisplayP3);
+        let pq_709 = ColorNormalizer::Hdr(HdrTransfer::PqBt709);
+        let sample = [32_767u16, 26_214, 19_660, 65_535];
+        let mut out_p3 = [0u8; 4];
+        let mut out_709 = [0u8; 4];
+        pq_p3.apply_rgba16_to_rgba8(&sample, &mut out_p3, HdrTransfer::PqDisplayP3);
+        pq_709.apply_rgba16_to_rgba8(&sample, &mut out_709, HdrTransfer::PqBt709);
+        assert_ne!(out_p3, out_709);
     }
 
     fn srgb_icc_bytes() -> Vec<u8> {

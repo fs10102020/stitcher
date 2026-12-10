@@ -12,20 +12,24 @@ use stitch_core::types::{
 use uuid::Uuid;
 
 use crate::annotations::{
-    render_annotations_with_assets_at, validate_annotations_for_render, AnnotationAssetCache,
+    render_annotations_with_assets_at_cancellable, validate_annotations_for_render,
+    AnnotationAssetCache,
 };
 use crate::compositing::CompositeOptions;
 use crate::error::RenderError;
 use crate::tiled_canvas::{
     annotation_intersects_view, apply_border, apply_scaled_reconstruction_regions, atomic_save_png,
-    blend_pixel, build_layout, build_reconstruction_regions_for_view, document_view,
-    effective_border_width, has_png_signature, png_row_pixel, project_sources,
-    rectangles_intersect, rgba_bytes, seam_y_at, shifted_annotations, source_pixel_is_visible,
-    validate_render_request, validate_source_dimensions, CanvasLayout, PlacedSource, ViewRect,
+    blend_pixel, build_layout, build_reconstruction_regions_for_view,
+    configure_streaming_png_decoder, document_view, effective_border_width,
+    estimate_reconstruction_bytes_for_view, has_png_signature, normalize_png_row_rgba,
+    project_sources, rectangles_intersect, rgba_bytes, seam_y_at, shifted_annotations,
+    tone_mapped_row16_into, validate_render_request, validate_source_dimensions,
+    validate_streaming_png_dimensions, CanvasLayout, PlacedSource, PlacementVisibility, ViewRect,
 };
 
 const PREVIEW_MAX_DIMENSION: u32 = 4096;
 const PREVIEW_MEMORY_BUDGET: usize = 256 * 1024 * 1024;
+const PREVIEW_CANCEL_CHECK_ROWS: u32 = 64;
 
 pub fn render_preview(
     project_dir: &Path,
@@ -112,6 +116,40 @@ pub(crate) fn render_preview_image_for_view(
     include_annotations: bool,
     memory_budget_bytes: usize,
 ) -> Result<RgbaImage, RenderError> {
+    let mut never_cancelled = || false;
+    render_preview_image_for_view_cancellable(
+        doc,
+        project_dir,
+        layout,
+        view,
+        full_view,
+        scale,
+        options,
+        include_annotations,
+        memory_budget_bytes,
+        &mut never_cancelled,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "bounded preview renderer keeps layout, crop view, scale, budget, and cancellation explicit"
+)]
+pub(crate) fn render_preview_image_for_view_cancellable(
+    doc: &ProjectDocument,
+    project_dir: &Path,
+    layout: &CanvasLayout,
+    view: ViewRect,
+    full_view: ViewRect,
+    scale: f64,
+    options: &CompositeOptions,
+    include_annotations: bool,
+    memory_budget_bytes: usize,
+    is_cancelled: &mut dyn FnMut() -> bool,
+) -> Result<RgbaImage, RenderError> {
+    if is_cancelled() {
+        return Err(RenderError::Cancelled);
+    }
     if memory_budget_bytes == 0 {
         return Err(RenderError::invalid(
             "preview memory budget must be greater than zero",
@@ -145,6 +183,9 @@ pub(crate) fn render_preview_image_for_view(
         image::Rgba(options.background_color),
     );
     for placement in &layout.placements {
+        if is_cancelled() {
+            return Err(RenderError::Cancelled);
+        }
         let (source, path) = sources.get(placement.source_index).ok_or_else(|| {
             RenderError::invalid(format!(
                 "missing source path for index {}",
@@ -165,6 +206,7 @@ pub(crate) fn render_preview_image_for_view(
             scaled_height,
             preview_bytes,
             memory_budget_bytes,
+            is_cancelled,
         )?;
         composite_scaled_source(
             &mut preview,
@@ -180,14 +222,36 @@ pub(crate) fn render_preview_image_for_view(
         );
     }
 
-    let mut never_cancelled = || false;
+    if is_cancelled() {
+        return Err(RenderError::Cancelled);
+    }
+    let estimated_reconstruction_bytes = estimate_reconstruction_bytes_for_view(
+        &sources,
+        doc,
+        layout,
+        options,
+        is_sub_view.then_some(view),
+    )?;
+    let estimated_peak = estimated_reconstruction_bytes
+        .checked_mul(2)
+        .and_then(|bytes| preview_bytes.checked_add(bytes))
+        .ok_or_else(|| {
+            RenderError::Overflow(
+                "preview reconstruction memory estimate overflows this platform".into(),
+            )
+        })?;
+    if estimated_peak > memory_budget_bytes {
+        return Err(RenderError::MemoryBudgetExceeded(format!(
+            "bounded preview reconstruction requires {estimated_peak} bytes, exceeding its memory budget"
+        )));
+    }
     let reconstruction = build_reconstruction_regions_for_view(
         &sources,
         doc,
         layout,
         options,
         is_sub_view.then_some(view),
-        &mut never_cancelled,
+        is_cancelled,
     )?;
     let reconstruction_bytes = reconstruction.iter().try_fold(0usize, |total, region| {
         rgba_bytes(region.pixels.width(), region.pixels.height()).and_then(|bytes| {
@@ -215,6 +279,9 @@ pub(crate) fn render_preview_image_for_view(
     drop(reconstruction);
 
     if include_annotations && options.enable_annotations && !doc.annotations.is_empty() {
+        if is_cancelled() {
+            return Err(RenderError::Cancelled);
+        }
         let annotation_peak = preview_bytes.checked_mul(3).ok_or_else(|| {
             RenderError::Overflow(
                 "preview annotation memory estimate overflows this platform".into(),
@@ -240,13 +307,15 @@ pub(crate) fn render_preview_image_for_view(
         if !active_annotations.is_empty() {
             let shifted = shifted_annotations(active_annotations, view.x, view.y);
             let annotation_cache_budget = memory_budget_bytes.saturating_sub(annotation_peak);
-            render_annotations_with_assets_at(
+            render_annotations_with_assets_at_cancellable(
                 &mut preview,
                 &shifted,
                 scale,
                 Some(project_dir),
                 &mut AnnotationAssetCache::with_limit(annotation_cache_budget),
                 (view.x as f64, view.y as f64),
+                &mut || false,
+                is_cancelled,
             )?;
         }
     }
@@ -326,6 +395,13 @@ fn composite_scaled_source(
 ) {
     let destination_origin_x = ((placement.x - view.x) as f64 * scale).round() as i64;
     let destination_origin_y = ((placement.y - view.y) as f64 * scale).round() as i64;
+    let visibility = PlacementVisibility::new(
+        source.width,
+        placement,
+        &doc.stitches,
+        options,
+        floating_policy,
+    );
 
     for scaled_y in 0..source_image.height() {
         let destination_y = destination_origin_y + i64::from(scaled_y);
@@ -334,6 +410,7 @@ fn composite_scaled_source(
         }
         let source_y = ((u64::from(scaled_y) * u64::from(source.height))
             / u64::from(source_image.height())) as u32;
+        let document_y = placement.y + i64::from(source_y);
         for scaled_x in 0..source_image.width() {
             let destination_x = destination_origin_x + i64::from(scaled_x);
             if destination_x < 0 || destination_x >= i64::from(destination.width()) {
@@ -341,18 +418,7 @@ fn composite_scaled_source(
             }
             let source_x = ((u64::from(scaled_x) * u64::from(source.width))
                 / u64::from(source_image.width())) as u32;
-            let document_x = placement.x + i64::from(source_x);
-            let document_y = placement.y + i64::from(source_y);
-            if !source_pixel_is_visible(
-                source_x,
-                source_y,
-                document_x,
-                document_y,
-                placement,
-                &doc.stitches,
-                options,
-                floating_policy,
-            ) {
+            if !visibility.allows(source_x, source_y, document_y) {
                 continue;
             }
             blend_pixel(
@@ -370,7 +436,11 @@ fn decode_preview_source(
     scaled_height: u32,
     persistent_preview_bytes: usize,
     memory_budget_bytes: usize,
+    is_cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<RgbaImage, RenderError> {
+    if is_cancelled() {
+        return Err(RenderError::Cancelled);
+    }
     let source_bytes = rgba_bytes(source.width, source.height)?;
     let scaled_bytes = rgba_bytes(scaled_width, scaled_height)?;
     let decoded_peak = source_bytes
@@ -414,7 +484,14 @@ fn decode_preview_source(
             path.display()
         )));
     }
-    decode_png_preview_streaming(source, path, scaled_width, scaled_height)
+    decode_png_preview_streaming(
+        source,
+        path,
+        scaled_width,
+        scaled_height,
+        memory_budget_bytes,
+        is_cancelled,
+    )
 }
 
 fn decode_png_preview_streaming(
@@ -422,22 +499,20 @@ fn decode_png_preview_streaming(
     path: &Path,
     scaled_width: u32,
     scaled_height: u32,
+    memory_budget_bytes: usize,
+    is_cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<RgbaImage, RenderError> {
     let file = File::open(path)
         .map_err(|error| RenderError::io(path, format!("open PNG preview source: {error}")))?;
-    let mut decoder = png::Decoder::new(BufReader::new(file));
     let color_source = stitch_formats::color_source_for_path(path)
         .map_err(|error| RenderError::invalid(format!("read color metadata: {error}")))?
         .unwrap_or(stitch_formats::ColorSource::Srgb);
     let hdr = matches!(color_source, stitch_formats::ColorSource::Hdr(_));
-    let mut transformations = png::Transformations::ALPHA | png::Transformations::EXPAND;
-    if !hdr {
-        transformations |= png::Transformations::STRIP_16;
-    }
-    decoder.set_transformations(transformations);
+    let decoder = configure_streaming_png_decoder(BufReader::new(file), hdr, memory_budget_bytes);
     let mut reader = decoder
         .read_info()
         .map_err(|error| RenderError::io(path, format!("decode PNG preview header: {error}")))?;
+    validate_streaming_png_dimensions(path, reader.info().width, reader.info().height)?;
     validate_source_dimensions(source, path, reader.info().width, reader.info().height)?;
     if reader.info().interlaced {
         return Err(RenderError::Invalid(format!(
@@ -462,26 +537,46 @@ fn decode_png_preview_streaming(
     let normalizer = color_source.build();
 
     let mut output = RgbaImage::new(scaled_width, scaled_height);
+    let mut row_rgba = Vec::<u8>::with_capacity(source.width as usize * 4);
+    let mut row16 = Vec::<u16>::with_capacity(if hdr { source.width as usize * 4 } else { 0 });
     let mut next_destination_y = 0u32;
     for source_y in 0..source.height {
+        if source_y.is_multiple_of(PREVIEW_CANCEL_CHECK_ROWS) && is_cancelled() {
+            return Err(RenderError::Cancelled);
+        }
         let row = reader
             .next_row()
             .map_err(|error| RenderError::io(path, format!("decode PNG preview row: {error}")))?
             .ok_or_else(|| {
                 RenderError::Invalid(format!("PNG preview source {} ended early", path.display()))
             })?;
-        let row_pixels: Vec<u8>;
-        let (row_samples, row_color_type) = if hdr {
-            row_pixels = crate::tiled_canvas::tone_mapped_row16(
+        let needed = next_destination_y < scaled_height
+            && ((u64::from(next_destination_y) * u64::from(source.height))
+                / u64::from(scaled_height)) as u32
+                == source_y;
+        if !needed {
+            continue;
+        }
+        if hdr {
+            tone_mapped_row16_into(
                 row.data(),
                 color_type,
+                0,
                 source.width,
                 &normalizer,
+                &mut row16,
+                &mut row_rgba,
             )?;
-            (row_pixels.as_slice(), png::ColorType::Rgba)
         } else {
-            (row.data(), color_type)
-        };
+            normalize_png_row_rgba(
+                row.data(),
+                color_type,
+                0,
+                source.width,
+                &normalizer,
+                &mut row_rgba,
+            )?;
+        }
         while next_destination_y < scaled_height
             && ((u64::from(next_destination_y) * u64::from(source.height))
                 / u64::from(scaled_height)) as u32
@@ -490,11 +585,17 @@ fn decode_png_preview_streaming(
             for destination_x in 0..scaled_width {
                 let source_x = ((u64::from(destination_x) * u64::from(source.width))
                     / u64::from(scaled_width)) as usize;
-                let mut pixel = png_row_pixel(row_samples, row_color_type, source_x)?;
-                if !hdr {
-                    normalizer.apply_rgba8(&mut pixel.0);
-                }
-                output.put_pixel(destination_x, next_destination_y, pixel);
+                let offset = source_x * 4;
+                output.put_pixel(
+                    destination_x,
+                    next_destination_y,
+                    Rgba([
+                        row_rgba[offset],
+                        row_rgba[offset + 1],
+                        row_rgba[offset + 2],
+                        row_rgba[offset + 3],
+                    ]),
+                );
             }
             next_destination_y += 1;
         }
@@ -593,23 +694,7 @@ pub fn render_seam_preview_crop(
             "selected pair has no pixels to preview",
         ));
     }
-    let view = match viewport {
-        Some(viewport) => viewport,
-        None => {
-            // Clamp the derived crop to the preview dimension so decoding is
-            // bounded even when the overlap is extremely long. The preview
-            // output scale is applied afterward.
-            let scale = (f64::from(PREVIEW_MAX_DIMENSION)
-                / f64::from(preview_bounds.2.max(preview_bounds.3)))
-            .min(1.0);
-            (
-                preview_bounds.0,
-                preview_bounds.1,
-                scaled_dimension(preview_bounds.2, scale),
-                scaled_dimension(preview_bounds.3, scale),
-            )
-        }
-    };
+    let view = viewport.unwrap_or(preview_bounds);
     if view.2 == 0 || view.3 == 0 {
         return Err(RenderError::invalid(
             "seam viewport must have non-zero dimensions",
@@ -625,18 +710,33 @@ pub fn render_seam_preview_crop(
             "seam viewport bounds overflow".into(),
         ));
     }
-
-    // Decode only the viewport region to stay within the memory budget.
-    let full_above =
-        stitch_formats::decode_image_region(&above_path, view.0, view.1, view.2, view.3).map_err(
-            |error| RenderError::invalid(format!("region decode above source: {error}")),
-        )?;
-    if view.0 > above_source.width || view.1 > above_source.height {
+    if view.0 >= above_source.width || view.1 >= above_source.height {
         return Err(RenderError::invalid(
             "above source viewport starts outside the image",
         ));
     }
-    let above = &full_above;
+
+    let preview_scale = (f64::from(PREVIEW_MAX_DIMENSION) / f64::from(view.2.max(view.3))).min(1.0);
+    let preview_width = scaled_dimension(view.2, preview_scale);
+    let preview_height = scaled_dimension(view.3, preview_scale);
+
+    // Decode only the visible region (downsampling on the fly when an automatic
+    // overlap exceeds 4096 px so the entire overlap remains visible instead of
+    // truncating right/bottom regions).
+    let above_region_w = view.2.min(above_source.width.saturating_sub(view.0));
+    let above_region_h = view.3.min(above_source.height.saturating_sub(view.1));
+    let above_target_w = scaled_dimension(above_region_w, preview_scale);
+    let above_target_h = scaled_dimension(above_region_h, preview_scale);
+    let above = decode_region_bounded(
+        above_source,
+        &above_path,
+        view.0,
+        view.1,
+        above_region_w,
+        above_region_h,
+        above_target_w,
+        above_target_h,
+    )?;
 
     let below_left = (i64::from(view.0) - i64::from(offset_x))
         .clamp(0, i64::from(below_source.width.saturating_sub(1)));
@@ -648,26 +748,23 @@ pub fn render_seam_preview_crop(
     let below_bottom = below_limit_y.clamp(0, i64::from(below_source.height));
     let below_w = below_right.saturating_sub(below_left) as u32;
     let below_h = below_bottom.saturating_sub(below_top) as u32;
-    let full_below: RgbaImage;
-    let below: &RgbaImage;
-    if below_w == 0 || below_h == 0 {
-        full_below = RgbaImage::new(view.2, view.3);
-        below = &full_below;
+    let below = if below_w == 0 || below_h == 0 {
+        RgbaImage::new(0, 0)
     } else {
-        full_below = stitch_formats::decode_image_region(
+        let below_target_w = scaled_dimension(below_w, preview_scale);
+        let below_target_h = scaled_dimension(below_h, preview_scale);
+        decode_region_bounded(
+            below_source,
             &below_path,
             below_left as u32,
             below_top as u32,
             below_w,
             below_h,
-        )
-        .map_err(|error| RenderError::invalid(format!("region decode below source: {error}")))?;
-        below = &full_below;
-    }
+            below_target_w,
+            below_target_h,
+        )?
+    };
 
-    let preview_scale = (f64::from(PREVIEW_MAX_DIMENSION) / f64::from(view.2.max(view.3))).min(1.0);
-    let preview_width = scaled_dimension(view.2, preview_scale);
-    let preview_height = scaled_dimension(view.3, preview_scale);
     let mut preview = RgbaImage::from_pixel(preview_width, preview_height, Rgba([0, 0, 0, 0]));
     let seam_midpoint = real_overlap.map_or_else(
         || f64::from(view.1) + f64::from(view.3) / 2.0,
@@ -681,6 +778,50 @@ pub fn render_seam_preview_crop(
                 as u32
         }
     };
+    // Precompute seam y per output column once in O(preview_width + P) for
+    // monotonic seam paths so compositing stays O(W*H).
+    let seam_y_by_col: Vec<f64> = if stitch.seam_path.is_empty() {
+        vec![seam_midpoint; preview_width as usize]
+    } else if stitch.seam_path.len() == 1 {
+        vec![stitch.seam_path[0].1; preview_width as usize]
+    } else if stitch
+        .seam_path
+        .windows(2)
+        .all(|pair| pair[0].0 <= pair[1].0)
+    {
+        let mut segment = 0usize;
+        let last_segment = stitch.seam_path.len() - 2;
+        let first = stitch.seam_path[0];
+        let last = stitch.seam_path[stitch.seam_path.len() - 1];
+        (0..preview_width)
+            .map(|x| {
+                let above_x = f64::from(view.0 + source_coordinate(x, preview_width, view.2));
+                while segment < last_segment && above_x > stitch.seam_path[segment + 1].0 {
+                    segment += 1;
+                }
+                if above_x < first.0 {
+                    first.1
+                } else if above_x > last.0 {
+                    last.1
+                } else {
+                    let (x0, y0) = stitch.seam_path[segment];
+                    let (x1, y1) = stitch.seam_path[segment + 1];
+                    if (x1 - x0).abs() <= f64::EPSILON {
+                        (y0 + y1) * 0.5
+                    } else {
+                        y0 + (y1 - y0) * ((above_x - x0) / (x1 - x0))
+                    }
+                }
+            })
+            .collect()
+    } else {
+        (0..preview_width)
+            .map(|x| {
+                let above_x = view.0 + source_coordinate(x, preview_width, view.2);
+                seam_y_at(&stitch.seam_path, f64::from(above_x)).unwrap_or(seam_midpoint)
+            })
+            .collect()
+    };
     let remove_floating_masks =
         doc.floating_control_mode != FloatingControlMode::PreserveEverything;
     let floating_policy = FloatingMaskPolicy::for_document(&doc);
@@ -689,22 +830,42 @@ pub fn render_seam_preview_crop(
     for y in 0..preview_height {
         let above_y = view.1 + source_coordinate(y, preview_height, view.3);
         let cropped_above_y = above_y - above_offset_y;
+        let mapped_above_y = (above_region_h > 0 && cropped_above_y < above_region_h).then(|| {
+            ((u64::from(cropped_above_y) * u64::from(above.height())) / u64::from(above_region_h))
+                as u32
+        });
+        let below_y = i64::from(above_y) - i64::from(offset_y);
+        let cropped_below_y = below_y - below_top;
+        let mapped_below_y = (below_h > 0
+            && cropped_below_y >= 0
+            && cropped_below_y < i64::from(below_h))
+        .then(|| {
+            ((cropped_below_y as u64 * u64::from(below.height())) / u64::from(below_h)) as u32
+        });
         for x in 0..preview_width {
             let above_x = view.0 + source_coordinate(x, preview_width, view.2);
             let cropped_above_x = above_x - above_offset_x;
-            let above_pixel = (cropped_above_x < above.width() && cropped_above_y < above.height())
-                .then(|| *above.get_pixel(cropped_above_x, cropped_above_y));
+            let above_pixel = mapped_above_y.and_then(|ay| {
+                (above_region_w > 0 && cropped_above_x < above_region_w).then(|| {
+                    let ax = ((u64::from(cropped_above_x) * u64::from(above.width()))
+                        / u64::from(above_region_w)) as u32;
+                    *above.get_pixel(ax, ay)
+                })
+            });
             let below_x = i64::from(above_x) - i64::from(offset_x);
-            let below_y = i64::from(above_y) - i64::from(offset_y);
             let cropped_below_x = below_x - below_left;
-            let cropped_below_y = below_y - below_top;
-            let below_pixel = (cropped_below_x >= 0
-                && cropped_below_y >= 0
-                && cropped_below_x < i64::from(below.width())
-                && cropped_below_y < i64::from(below.height()))
-            .then(|| *below.get_pixel(cropped_below_x as u32, cropped_below_y as u32));
+            let below_pixel = mapped_below_y.and_then(|by| {
+                (below_w > 0 && cropped_below_x >= 0 && cropped_below_x < i64::from(below_w)).then(
+                    || {
+                        let bx = ((cropped_below_x as u64 * u64::from(below.width()))
+                            / u64::from(below_w)) as u32;
+                        *below.get_pixel(bx, by)
+                    },
+                )
+            });
             let above_allowed = above_pixel.is_some_and(|_| {
                 !remove_floating_masks
+                    || stitch.floating_masks.is_empty()
                     || !stitch
                         .floating_masks
                         .iter()
@@ -717,20 +878,20 @@ pub fn render_seam_preview_crop(
                                 && floating_policy.removes_mask(stitch.id, mask_index, mask)
                         })
             });
-            let seam_y = seam_y_at(&stitch.seam_path, f64::from(above_x)).unwrap_or(seam_midpoint);
+            let seam_y = seam_y_by_col[x as usize];
             let choose_below =
                 below_pixel.is_some() && (!above_allowed || f64::from(above_y) >= seam_y);
+            let mut pixel = if above_allowed {
+                above_pixel.unwrap_or(Rgba([0, 0, 0, 0]))
+            } else {
+                Rgba([0, 0, 0, 0])
+            };
             if choose_below {
-                if let Some(pixel) = below_pixel {
-                    preview.put_pixel(x, y, pixel);
-                    continue;
+                if let Some(below_sample) = below_pixel {
+                    blend_pixel(&mut pixel, below_sample);
                 }
             }
-            if let Some(pixel) = above_pixel.filter(|_| above_allowed) {
-                preview.put_pixel(x, y, pixel);
-            } else if let Some(pixel) = below_pixel {
-                preview.put_pixel(x, y, pixel);
-            }
+            preview.put_pixel(x, y, pixel);
         }
     }
 
@@ -754,11 +915,172 @@ pub fn render_seam_preview_crop(
     })
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "bounded region decode keeps source geometry, region bounds, and target preview dimensions explicit"
+)]
+fn decode_region_bounded(
+    source: &SourceAsset,
+    path: &Path,
+    region_x: u32,
+    region_y: u32,
+    region_w: u32,
+    region_h: u32,
+    target_w: u32,
+    target_h: u32,
+) -> Result<RgbaImage, RenderError> {
+    if region_w == 0 || region_h == 0 {
+        return Ok(RgbaImage::new(0, 0));
+    }
+    if region_w <= PREVIEW_MAX_DIMENSION && region_h <= PREVIEW_MAX_DIMENSION {
+        return stitch_formats::decode_image_region(path, region_x, region_y, region_w, region_h)
+            .map_err(|error| RenderError::invalid(format!("region decode source: {error}")));
+    }
+    if has_png_signature(path)? {
+        return decode_png_region_downsampled(
+            source, path, region_x, region_y, region_w, region_h, target_w, target_h,
+        );
+    }
+    let decoded =
+        stitch_formats::decode_image(path).map_err(|error| RenderError::SourceDecodeFailed {
+            path: path.display().to_string(),
+            detail: error.to_string(),
+        })?;
+    validate_source_dimensions(source, path, decoded.width(), decoded.height())?;
+    let rgba = decoded.into_rgba8();
+    let cropped =
+        image::imageops::crop_imm(&rgba, region_x, region_y, region_w, region_h).to_image();
+    Ok(image::imageops::resize(
+        &cropped,
+        target_w,
+        target_h,
+        FilterType::Lanczos3,
+    ))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "streaming downsampled PNG region decode keeps source geometry, crop window, and target size explicit"
+)]
+fn decode_png_region_downsampled(
+    source: &SourceAsset,
+    path: &Path,
+    region_x: u32,
+    region_y: u32,
+    region_w: u32,
+    region_h: u32,
+    target_w: u32,
+    target_h: u32,
+) -> Result<RgbaImage, RenderError> {
+    let file = File::open(path)
+        .map_err(|error| RenderError::io(path, format!("open PNG seam preview source: {error}")))?;
+    let color_source = stitch_formats::color_source_for_path(path)
+        .map_err(|error| RenderError::invalid(format!("read color metadata: {error}")))?
+        .unwrap_or(stitch_formats::ColorSource::Srgb);
+    let hdr = matches!(color_source, stitch_formats::ColorSource::Hdr(_));
+    let decoder = configure_streaming_png_decoder(BufReader::new(file), hdr, PREVIEW_MEMORY_BUDGET);
+    let mut reader = decoder
+        .read_info()
+        .map_err(|error| RenderError::io(path, format!("decode PNG preview header: {error}")))?;
+    validate_streaming_png_dimensions(path, reader.info().width, reader.info().height)?;
+    validate_source_dimensions(source, path, reader.info().width, reader.info().height)?;
+    if reader.info().interlaced {
+        return Err(RenderError::Invalid(format!(
+            "interlaced PNG preview source {} exceeds the bounded decoder budget",
+            path.display()
+        )));
+    }
+    let (color_type, bit_depth) = reader.output_color_type();
+    let sixteen_bit = bit_depth == png::BitDepth::Sixteen;
+    if !sixteen_bit && bit_depth != png::BitDepth::Eight {
+        return Err(RenderError::Invalid(format!(
+            "PNG preview source {} is not 8/16-bit color",
+            path.display()
+        )));
+    }
+    if hdr && !sixteen_bit {
+        return Err(RenderError::Invalid(format!(
+            "PNG preview source {} declares an HDR transfer but is not 16-bit",
+            path.display()
+        )));
+    }
+    let normalizer = color_source.build();
+
+    let region_x_end = region_x.saturating_add(region_w).min(source.width);
+    let region_y_end = region_y.saturating_add(region_h).min(source.height);
+    let span = region_x_end.saturating_sub(region_x) as usize;
+    let mut row_rgba = Vec::<u8>::with_capacity(span.saturating_mul(4));
+    let mut row16 = Vec::<u16>::with_capacity(if hdr { span.saturating_mul(4) } else { 0 });
+    let mut output = RgbaImage::new(target_w, target_h);
+    let mut next_dest_y = 0u32;
+
+    for source_y in 0..region_y_end {
+        let row = reader
+            .next_row()
+            .map_err(|error| RenderError::io(path, format!("decode PNG preview row: {error}")))?
+            .ok_or_else(|| {
+                RenderError::Invalid(format!("PNG preview source {} ended early", path.display()))
+            })?;
+        if source_y < region_y || span == 0 {
+            continue;
+        }
+        let local_y = source_y - region_y;
+        let needed = next_dest_y < target_h
+            && ((u64::from(next_dest_y) * u64::from(region_h)) / u64::from(target_h)) as u32
+                == local_y;
+        if !needed {
+            continue;
+        }
+        if hdr {
+            tone_mapped_row16_into(
+                row.data(),
+                color_type,
+                region_x,
+                region_x_end,
+                &normalizer,
+                &mut row16,
+                &mut row_rgba,
+            )?;
+        } else {
+            normalize_png_row_rgba(
+                row.data(),
+                color_type,
+                region_x,
+                region_x_end,
+                &normalizer,
+                &mut row_rgba,
+            )?;
+        }
+        while next_dest_y < target_h
+            && ((u64::from(next_dest_y) * u64::from(region_h)) / u64::from(target_h)) as u32
+                == local_y
+        {
+            for dest_x in 0..target_w {
+                let local_x =
+                    ((u64::from(dest_x) * u64::from(region_w)) / u64::from(target_w)) as usize;
+                let offset = local_x.min(span - 1) * 4;
+                output.put_pixel(
+                    dest_x,
+                    next_dest_y,
+                    Rgba([
+                        row_rgba[offset],
+                        row_rgba[offset + 1],
+                        row_rgba[offset + 2],
+                        row_rgba[offset + 3],
+                    ]),
+                );
+            }
+            next_dest_y += 1;
+        }
+    }
+    Ok(output)
+}
+
 fn cleanup_seam_previews(project_dir: &Path, seam_id: Uuid, current_name: &str) {
     cleanup_revisioned_previews(project_dir, &format!("seam_{seam_id}_"), current_name, 8);
 }
 
-fn cleanup_revisioned_previews(
+pub(crate) fn cleanup_revisioned_previews(
     project_dir: &Path,
     prefix: &str,
     current_name: &str,

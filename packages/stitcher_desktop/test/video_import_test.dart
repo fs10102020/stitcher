@@ -183,25 +183,105 @@ void main() {
     }
   });
 
-  test('quota matcher sanity', () async {
-    Future<VideoImportBatch?> failing() async {
-      throw const PlatformServiceException(
-        code: 'video_staging_quota_exceeded',
-        message: 'x',
+  test(
+    'desktop video import rejects sub-2ms duration before launching ffmpeg',
+    () async {
+      final root = await Directory.systemTemp.createTemp(
+        'stitcher-video-dur1-',
       );
-    }
+      addTearDown(() async {
+        if (await root.exists()) await root.delete(recursive: true);
+      });
+      final source = File(p.join(root.path, 'tiny.mp4'));
+      await source.writeAsBytes([0, 1, 2]);
+      var started = false;
 
-    await expectLater(
-      failing(),
-      throwsA(
-        isA<PlatformServiceException>().having(
-          (error) => error.code,
-          'code',
-          'video_staging_quota_exceeded',
+      final service = DesktopVideoImportService(
+        platform: StitchPlatform.linux,
+        ffmpegExecutable: 'fake-ffmpeg',
+        ffprobeExecutable: 'fake-ffprobe',
+        picker: () async => source.path,
+        temporaryRoot: () async => Directory(p.join(root.path, 'temporary')),
+        processRunner: (_, __) async =>
+            ProcessResult(1, 0, '{"format":{"duration":"0.001"}}', ''),
+        processStarter: (_, __) async {
+          started = true;
+          throw StateError('must not launch ffmpeg for 1ms video');
+        },
+      );
+
+      await expectLater(
+        service.stageVideoFile(source.path),
+        throwsA(
+          isA<PlatformServiceException>().having(
+            (error) => error.code,
+            'code',
+            'video_duration_invalid',
+          ),
         ),
-      ),
-    );
-  });
+      );
+      expect(started, isFalse);
+    },
+  );
+
+  test(
+    'desktop video import enforces probe timeout and cancellation during probe',
+    () async {
+      final root = await Directory.systemTemp.createTemp(
+        'stitcher-video-probe-',
+      );
+      addTearDown(() async {
+        if (await root.exists()) await root.delete(recursive: true);
+      });
+      final source = File(p.join(root.path, 'slow.mp4'));
+      await source.writeAsBytes([0, 1, 2]);
+
+      final timeoutService = DesktopVideoImportService(
+        platform: StitchPlatform.linux,
+        ffmpegExecutable: 'fake-ffmpeg',
+        ffprobeExecutable: 'fake-ffprobe',
+        probeTimeout: const Duration(milliseconds: 40),
+        temporaryRoot: () async => Directory(p.join(root.path, 'temporary')),
+        processRunner: (_, __) => Completer<ProcessResult>().future,
+      );
+      await expectLater(
+        timeoutService.stageVideoFile(source.path),
+        throwsA(
+          isA<PlatformServiceException>().having(
+            (error) => error.code,
+            'code',
+            'video_probe_timeout',
+          ),
+        ),
+      );
+
+      final token = VideoImportCancellationToken();
+      final cancelService = DesktopVideoImportService(
+        platform: StitchPlatform.linux,
+        ffmpegExecutable: 'fake-ffmpeg',
+        ffprobeExecutable: 'fake-ffprobe',
+        probeTimeout: const Duration(seconds: 5),
+        temporaryRoot: () async => Directory(p.join(root.path, 'temporary')),
+        processRunner: (_, __) => Completer<ProcessResult>().future,
+      );
+      final pending = cancelService.stageVideoFile(
+        source.path,
+        cancellationToken: token,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      token.cancel();
+      await expectLater(
+        pending,
+        throwsA(
+          isA<PlatformServiceException>().having(
+            (error) => error.code,
+            'code',
+            'video_import_cancelled',
+          ),
+        ),
+      );
+    },
+  );
 
   test('desktop video import enforces the staging byte quota', () async {
     final root = await Directory.systemTemp.createTemp('stitcher-video-test-');

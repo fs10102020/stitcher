@@ -89,13 +89,13 @@ BEGIN
     BEGIN
         BLOCK "040904e4"
         BEGIN
-            VALUE "CompanyName", "com.stitcher" "\0"
-            VALUE "FileDescription", "stitcher" "\0"
+            VALUE "CompanyName", "Cross-Platform Stitch contributors" "\0"
+            VALUE "FileDescription", "Cross-Platform Stitch" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "stitcher" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2026 com.stitcher. All rights reserved." "\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 Cross-Platform Stitch contributors. All rights reserved." "\0"
             VALUE "OriginalFilename", "stitcher.exe" "\0"
-            VALUE "ProductName", "stitcher" "\0"
+            VALUE "ProductName", "Cross-Platform Stitch" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

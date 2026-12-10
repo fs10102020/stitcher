@@ -383,9 +383,9 @@ pub fn validate_project(doc: &ProjectDocument) -> Result<(), StitchError> {
         ));
     }
 
-    let mut source_ids = HashSet::with_capacity(doc.sources.len());
+    let mut sources_by_id = HashMap::with_capacity(doc.sources.len());
     for source in &doc.sources {
-        if !source_ids.insert(source.id) {
+        if sources_by_id.insert(source.id, source).is_some() {
             return Err(StitchError::InvalidProject(format!(
                 "duplicate source id: {}",
                 source.id
@@ -454,16 +454,12 @@ pub fn validate_project(doc: &ProjectDocument) -> Result<(), StitchError> {
                 placement.source_id
             )));
         }
-        let source = doc
-            .sources
-            .iter()
-            .find(|source| source.id == placement.source_id)
-            .ok_or_else(|| {
-                StitchError::InvalidProject(format!(
-                    "placement references unknown source: {}",
-                    placement.source_id
-                ))
-            })?;
+        let source = sources_by_id.get(&placement.source_id).ok_or_else(|| {
+            StitchError::InvalidProject(format!(
+                "placement references unknown source: {}",
+                placement.source_id
+            ))
+        })?;
         placement
             .x
             .checked_add(i64::from(source.width))
@@ -486,10 +482,8 @@ pub fn validate_project(doc: &ProjectDocument) -> Result<(), StitchError> {
     let mut max_x = 0_i64;
     let mut max_y = 0_i64;
     for placement in &doc.source_placements {
-        let source = doc
-            .sources
-            .iter()
-            .find(|source| source.id == placement.source_id)
+        let source = sources_by_id
+            .get(&placement.source_id)
             .ok_or_else(|| StitchError::InvalidProject("placement source is missing".into()))?;
         min_x = min_x.min(placement.x);
         min_y = min_y.min(placement.y);
@@ -518,6 +512,11 @@ pub fn validate_project(doc: &ProjectDocument) -> Result<(), StitchError> {
         ));
     }
 
+    let consecutive_pairs: HashSet<(Uuid, Uuid)> = doc
+        .sources
+        .windows(2)
+        .map(|pair| (pair[0].id, pair[1].id))
+        .collect();
     let mut stitch_ids = HashSet::with_capacity(doc.stitches.len());
     let mut enabled_transitions = HashSet::with_capacity(doc.stitches.len());
     let mut enabled_outgoing = HashSet::with_capacity(doc.stitches.len());
@@ -529,18 +528,18 @@ pub fn validate_project(doc: &ProjectDocument) -> Result<(), StitchError> {
                 stitch.id
             )));
         }
-        if !source_ids.contains(&stitch.above_source_id) {
+        let Some(&above_source) = sources_by_id.get(&stitch.above_source_id) else {
             return Err(StitchError::InvalidProject(format!(
                 "stitch references unknown source: {}",
                 stitch.above_source_id
             )));
-        }
-        if !source_ids.contains(&stitch.below_source_id) {
+        };
+        let Some(&below_source) = sources_by_id.get(&stitch.below_source_id) else {
             return Err(StitchError::InvalidProject(format!(
                 "stitch references unknown source: {}",
                 stitch.below_source_id
             )));
-        }
+        };
         if stitch.above_source_id == stitch.below_source_id {
             return Err(StitchError::InvalidProject(format!(
                 "stitch references the same source twice: {}",
@@ -562,10 +561,7 @@ pub fn validate_project(doc: &ProjectDocument) -> Result<(), StitchError> {
             )));
         }
         if stitch.enabled {
-            let connects_consecutive_sources = doc.sources.windows(2).any(|pair| {
-                pair[0].id == stitch.above_source_id && pair[1].id == stitch.below_source_id
-            });
-            if !connects_consecutive_sources {
+            if !consecutive_pairs.contains(&(stitch.above_source_id, stitch.below_source_id)) {
                 return Err(StitchError::InvalidProject(format!(
                     "enabled stitch does not connect consecutive sources: {}",
                     stitch.id
@@ -584,32 +580,13 @@ pub fn validate_project(doc: &ProjectDocument) -> Result<(), StitchError> {
                 )));
             }
         }
-        let maximum_overlap = doc
-            .sources
-            .iter()
-            .find(|source| source.id == stitch.above_source_id)
-            .zip(
-                doc.sources
-                    .iter()
-                    .find(|source| source.id == stitch.below_source_id),
-            )
-            .map_or(0, |(above, below)| above.height.min(below.height));
+        let maximum_overlap = above_source.height.min(below_source.height);
         if stitch.alignment.overlap_height > maximum_overlap {
             return Err(StitchError::InvalidProject(format!(
                 "stitch overlap exceeds its source dimensions: {}",
                 stitch.id
             )));
         }
-        let above_source = doc
-            .sources
-            .iter()
-            .find(|source| source.id == stitch.above_source_id)
-            .expect("source IDs were checked above");
-        let below_source = doc
-            .sources
-            .iter()
-            .find(|source| source.id == stitch.below_source_id)
-            .expect("source IDs were checked above");
         let effective_offset_x = stitch
             .alignment
             .offset_x
@@ -888,17 +865,16 @@ fn validate_annotation(annotation: &Annotation) -> Result<(), StitchError> {
                     "watermark annotation requires non-empty text".into(),
                 ));
             };
-            if style.font_size.is_none() {
-                return Err(StitchError::InvalidProject(
-                    "watermark annotation requires a font size".into(),
-                ));
-            }
             if let Some(asset) = text.strip_prefix("image:") {
                 if !is_safe_annotation_asset_path(asset) {
                     return Err(StitchError::InvalidProject(
                         "watermark image path is invalid".into(),
                     ));
                 }
+            } else if style.font_size.is_none() {
+                return Err(StitchError::InvalidProject(
+                    "watermark annotation requires a font size".into(),
+                ));
             }
         }
         AnnotationType::ImageOverlay => {
@@ -1251,19 +1227,10 @@ pub fn reorder_sources(doc: &mut ProjectDocument, new_order: &[usize]) -> Result
         }
     }
 
+    // Seam paths and masks are above-source-local, so reordering an intact
+    // pair leaves its user geometry unchanged; only the placement snapshot
+    // needs to be rebuilt.
     doc.rebuild_source_placements();
-    for stitch in &mut doc.stitches {
-        let remains_adjacent = id_to_index
-            .get(&stitch.above_source_id)
-            .zip(id_to_index.get(&stitch.below_source_id))
-            .is_some_and(|(above, below)| above.checked_add(1) == Some(*below));
-        if !remains_adjacent {
-            continue;
-        }
-        // Seam paths and masks are above-source-local in schema v3. Reordering
-        // an intact pair therefore leaves its user geometry byte-for-byte
-        // unchanged; only the pair's placement snapshot changes.
-    }
 
     // Crop coordinates describe the old document ordering. Retaining them can
     // silently crop unrelated content (or become invalid when smart alignment
@@ -1986,7 +1953,16 @@ mod tests {
     #[test]
     fn load_rejects_any_non_current_schema_version_without_mutating_project_files() {
         let future_version = future_schema_version();
-        for found in ["4", "1", "0.1.0", "4.1", "5.1", future_version.as_str()] {
+        for found in [
+            "6",
+            "5",
+            "4",
+            "1",
+            "0.1.0",
+            "6.1",
+            "8",
+            future_version.as_str(),
+        ] {
             let directory = tempdir().unwrap();
             let (project_dir, _, recovery_bytes) = write_project_with_one_source(directory.path());
             let primary_path = project_dir.join(PROJECT_FILE);
@@ -2680,5 +2656,50 @@ mod tests {
                 .max(repaired_thumbnail.image.height())
                 <= THUMBNAIL_MAX_DIMENSION
         );
+    }
+
+    #[test]
+    fn schema_v7_supports_webp_export_and_image_watermark_without_font_size() {
+        let directory = tempdir().unwrap();
+        let mut document = ProjectDocument::empty();
+        document.sources.push(source("first", 120, 200));
+        document.export_settings.format = ExportFormat::Webp;
+        document.annotations.push(Annotation {
+            id: Uuid::new_v4(),
+            annotation_type: AnnotationType::Watermark,
+            geometry: AnnotationGeometry {
+                x: 8.0,
+                y: 8.0,
+                width: 48.0,
+                height: 24.0,
+                points: None,
+                rotation: 0.0,
+            },
+            style: AnnotationStyle {
+                color: "#ffffff".into(),
+                stroke_width: 0.0,
+                fill_color: None,
+                font_size: None,
+                opacity: 0.5,
+                blur_radius: 0.0,
+                pixelate_block_size: 0.0,
+            },
+            text: Some("image:assets/logo.png".into()),
+            z_order: 1,
+            visible: true,
+        });
+        document.rebuild_source_placements();
+        save_project(&document, directory.path()).expect("save schema v7 project");
+
+        let json: serde_json::Value =
+            serde_json::from_slice(&fs::read(directory.path().join(PROJECT_FILE)).unwrap())
+                .unwrap();
+        assert_eq!(json["version"], "7");
+        assert_eq!(json["exportSettings"]["format"], "webp");
+
+        let loaded = load_project(directory.path()).expect("reload schema v7 project");
+        assert_eq!(loaded.export_settings.format, ExportFormat::Webp);
+        assert_eq!(loaded.annotations.len(), 1);
+        assert_eq!(loaded.annotations[0].style.font_size, None);
     }
 }

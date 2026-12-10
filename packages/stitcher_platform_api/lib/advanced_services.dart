@@ -2,6 +2,8 @@
 /// workflow. Implementations belong in platform adapter packages; the
 /// Flutter feature layer only sees these bounded, serializable values.
 
+export 'mockup_catalog.dart';
+
 enum LiveCaptureBackend {
   androidMediaProjection,
   windowsGraphicsCapture,
@@ -10,6 +12,10 @@ enum LiveCaptureBackend {
 }
 
 class LiveCaptureOptions {
+  static const Duration maxAllowedDuration = Duration(minutes: 5);
+  static const int maxAllowedFramesPerSecond = 60;
+  static const int maxAllowedDimension = 2560;
+
   final Duration maxDuration;
   final int framesPerSecond;
   final int maxWidth;
@@ -17,13 +23,52 @@ class LiveCaptureOptions {
   final bool includeAudio;
 
   const LiveCaptureOptions({
-    this.maxDuration = const Duration(minutes: 5),
+    this.maxDuration = maxAllowedDuration,
     this.framesPerSecond = 30,
     this.maxWidth = 1920,
     this.maxHeight = 1080,
     this.includeAudio = false,
-  }) : assert(framesPerSecond > 0 && framesPerSecond <= 60),
-       assert(maxWidth > 0 && maxHeight > 0);
+  }) : assert(
+         framesPerSecond > 0 && framesPerSecond <= maxAllowedFramesPerSecond,
+       ),
+       assert(maxWidth > 0 && maxWidth <= maxAllowedDimension),
+       assert(maxHeight > 0 && maxHeight <= maxAllowedDimension);
+
+  bool get isValid =>
+      maxDuration > Duration.zero &&
+      maxDuration <= maxAllowedDuration &&
+      framesPerSecond > 0 &&
+      framesPerSecond <= maxAllowedFramesPerSecond &&
+      maxWidth > 0 &&
+      maxWidth <= maxAllowedDimension &&
+      maxHeight > 0 &&
+      maxHeight <= maxAllowedDimension;
+
+  /// Validates runtime bounds, including [maxDuration] which Dart cannot
+  /// compare inside a `const` constructor initializer.
+  void validate() {
+    if (maxDuration <= Duration.zero || maxDuration > maxAllowedDuration) {
+      throw RangeError.value(
+        maxDuration.inMilliseconds,
+        'maxDuration',
+        'Must be greater than 0 and at most ${maxAllowedDuration.inMinutes} minutes.',
+      );
+    }
+    if (framesPerSecond <= 0 || framesPerSecond > maxAllowedFramesPerSecond) {
+      throw RangeError.range(
+        framesPerSecond,
+        1,
+        maxAllowedFramesPerSecond,
+        'framesPerSecond',
+      );
+    }
+    if (maxWidth <= 0 || maxWidth > maxAllowedDimension) {
+      throw RangeError.range(maxWidth, 1, maxAllowedDimension, 'maxWidth');
+    }
+    if (maxHeight <= 0 || maxHeight > maxAllowedDimension) {
+      throw RangeError.range(maxHeight, 1, maxAllowedDimension, 'maxHeight');
+    }
+  }
 }
 
 class CapturedMedia {
@@ -93,6 +138,7 @@ abstract interface class WebPageCaptureService {
   Future<CapturedMedia> capture(
     Uri uri, {
     WebPageCaptureOptions options = const WebPageCaptureOptions(),
+    ServiceCancellationToken? cancellationToken,
   });
 }
 
@@ -129,7 +175,13 @@ class OcrResult {
 abstract interface class OcrService {
   bool get isAvailable;
 
-  Future<OcrResult> recognize(String localPath, {String language = 'eng'});
+  Future<List<String>> listAvailableLanguages();
+
+  Future<OcrResult> recognize(
+    String localPath, {
+    String language = 'eng',
+    ServiceCancellationToken? cancellationToken,
+  });
 }
 
 /// Cooperative cancellation for streamed cloud and plugin operations.
@@ -252,6 +304,10 @@ abstract interface class PluginCatalogService {
     PluginManifest manifest, {
     ServiceCancellationToken? cancellationToken,
   });
+
+  Future<List<InstalledPlugin>> listInstalled();
+
+  Future<void> uninstall(String pluginId);
 }
 
 /// Non-persisted endpoint and bearer-token configuration for a plugin catalog.
@@ -291,7 +347,9 @@ abstract interface class ConfigurablePluginCatalogService
 class DeviceMockupDefinition {
   final String id;
   final String label;
-  final String assetPath;
+  final String? assetPath;
+  final int frameWidth;
+  final int frameHeight;
   final double screenLeft;
   final double screenTop;
   final double screenWidth;
@@ -301,7 +359,9 @@ class DeviceMockupDefinition {
   const DeviceMockupDefinition({
     required this.id,
     required this.label,
-    required this.assetPath,
+    this.assetPath,
+    this.frameWidth = 0,
+    this.frameHeight = 0,
     required this.screenLeft,
     required this.screenTop,
     required this.screenWidth,

@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from verify_msix_version import validate_sequence
+from verify_release_version import flutter_version, workspace_version
 from verify_srcinfo import validate as validate_srcinfo
 from verify_srcinfo import parse_srcinfo
 
@@ -53,7 +54,16 @@ def validate_store_metadata() -> list[str]:
     require(product.get("androidApplicationId") == "com.stitcher.stitcher", "store Android application ID drifted", errors)
     require(product.get("flatpakApplicationId") == "com.crossplatformstitch.Stitcher", "store Flatpak application ID drifted", errors)
     require(product.get("windowsPackageIdentity") == "CrossPlatformStitch.Stitcher", "store Windows identity drifted", errors)
-    require(release.get("version") == "0.1.0" and release.get("androidVersionCode") == 1, "store release version identity drifted", errors)
+    expected_version = workspace_version((ROOT / "Cargo.toml").read_text(encoding="utf-8")).split("+", maxsplit=1)[0]
+    _, expected_version_code = flutter_version(
+        (ROOT / "apps" / "stitcher" / "pubspec.yaml").read_text(encoding="utf-8")
+    )
+    require(
+        release.get("version") == expected_version
+        and release.get("androidVersionCode") == expected_version_code,
+        "store release version identity drifted",
+        errors,
+    )
     require(privacy.get("policyUrl") == PRIVACY_URL, "store privacy URL must use the stable GitHub policy path", errors)
     policy_path = ROOT / str(privacy.get("policyPath", ""))
     require(policy_path.is_file() and policy_path.read_text(encoding="utf-8").strip(), "store privacy policy file is missing or empty", errors)
@@ -105,14 +115,24 @@ def validate_appstream() -> tuple[list[str], dict[str, object]]:
     require(root.find("description/p") is not None, "AppStream description needs a paragraph", errors)
     require(root.find("launchable") is not None, "AppStream launchable is missing", errors)
     require(root.find("content_rating") is not None, "AppStream content rating is missing", errors)
-    result = subprocess.run(
-        ["appstreamcli", "validate", "--pedantic", str(path)],
-        cwd=ROOT,
-        text=True,
-        capture_output=True,
-        check=False,
-        timeout=30,
-    )
+    try:
+        result = subprocess.run(
+            ["appstreamcli", "validate", "--pedantic", str(path)],
+            cwd=ROOT,
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=30,
+        )
+    except FileNotFoundError:
+        message = "appstreamcli is unavailable; install the appstream package"
+        errors.append(message)
+        return errors, {
+            "status": "failed",
+            "exitCode": None,
+            "reason": "appstreamcli_unavailable",
+            "warnings": [],
+        }
     if result.returncode != 0:
         errors.append(f"appstreamcli --pedantic failed: {result.stderr.strip() or result.stdout.strip()}")
     warnings = [line.strip() for line in (result.stdout + result.stderr).splitlines() if re.search(r"\b[PI]:", line)]
@@ -138,8 +158,7 @@ def validate_aur() -> tuple[list[str], dict[str, object]]:
     errors: list[str] = []
     result_info: dict[str, object] = {"status": "unavailable", "reason": None}
     renderer = ROOT / "packaging" / "linux" / "aur" / "render_pkgbuild.py"
-    template = ROOT / "packaging" / "linux" / "aur" / "PKGBUILD"
-    version = "0.1.0"
+    version = workspace_version((ROOT / "Cargo.toml").read_text(encoding="utf-8")).split("+", maxsplit=1)[0]
     try:
         with tempfile.TemporaryDirectory(prefix="stitcher-store-aur-") as directory:
             temp = Path(directory)

@@ -74,25 +74,37 @@ PlatformServiceBundle createDesktopPlatformServices(
   final gstLaunch = platform == StitchPlatform.linux
       ? findDesktopGstLaunchExecutable(ffmpegExecutable: ffmpeg)
       : null;
+  final gstInspect = platform == StitchPlatform.linux
+      ? findDesktopGstInspectExecutable(
+          gstLaunchExecutable: gstLaunch,
+          ffmpegExecutable: ffmpeg,
+        )
+      : null;
   final videoImportService = DesktopVideoImportService(
     platform: platform,
     ffmpegExecutable: ffmpeg,
     ffprobeExecutable: ffprobe,
+    portalDialogs: portalDialogs,
   );
   final defaultLiveCaptureService = DesktopLiveCaptureService(
     platform: platform,
     ffmpegExecutable: ffmpeg,
     gstLaunchExecutable: gstLaunch,
+    gstInspectExecutable: gstInspect,
+    windowsCaptureInput: platform == StitchPlatform.windows
+        ? WindowsCaptureInput.ddagrab
+        : WindowsCaptureInput.gdigrab,
     temporaryDirectory: defaultDesktopTemporaryAssetRoot,
   );
   final defaultWebPageCaptureService = DesktopWebPageCaptureService(
-    chromiumExecutable: findDesktopMediaExecutable('chromium'),
+    chromiumExecutable: findDesktopChromiumExecutable(),
+    firefoxExecutable: findDesktopFirefoxExecutable(),
     temporaryDirectory: defaultDesktopTemporaryAssetRoot,
   );
   final defaultOcrService = DesktopOcrService(
     tesseractExecutable: findDesktopMediaExecutable('tesseract'),
   );
-  const defaultDeviceMockupCatalogService = DesktopDeviceMockupCatalogService();
+  const defaultDeviceMockupCatalogService = BuiltInDeviceMockupCatalogService();
   final liveCapture = liveCaptureService ?? defaultLiveCaptureService;
   final webCapture = webPageCaptureService ?? defaultWebPageCaptureService;
   final ocr = ocrService ?? defaultOcrService;
@@ -114,6 +126,7 @@ PlatformServiceBundle createDesktopPlatformServices(
     platform: platform,
     platformLabel: platform == StitchPlatform.windows ? 'Windows' : 'Linux',
     capabilities: {
+      PlatformCapability.canImportPhotos,
       PlatformCapability.canDiscoverScreenshots,
       PlatformCapability.canWatchFolders,
       PlatformCapability.canOpenContainingFolder,
@@ -442,7 +455,8 @@ class DesktopSlicedExportDestinationService
               title: 'Choose a folder for PNG slices',
               directory: true,
             );
-            if (paths != null) return paths.isEmpty ? null : paths.first;
+            if (paths == null || paths.isEmpty) return null;
+            return paths.first;
           }
         } catch (_) {
           // Portal failed; fall back to the classic folder picker.
@@ -605,7 +619,8 @@ class DesktopShareService implements ShareService {
   }
 }
 
-class DesktopFolderWatchService implements FolderWatchService {
+class DesktopFolderWatchService
+    implements FolderWatchService, DisposablePlatformService {
   final StreamController<FolderChange> _changes = StreamController.broadcast();
   final PortalFileDialogService? portalDialogs;
   DesktopFolderWatchBackend? _backend;
@@ -613,6 +628,7 @@ class DesktopFolderWatchService implements FolderWatchService {
   String? _watchId;
   final Set<String> _orphanedWatchIds = {};
   bool _polling = false;
+  bool _disposed = false;
 
   DesktopFolderWatchService({this.portalDialogs});
 
@@ -715,13 +731,29 @@ class DesktopFolderWatchService implements FolderWatchService {
   ) async {
     try {
       return await backend.start(paths);
+    } on PlatformServiceException {
+      rethrow;
     } catch (error) {
+      final code = _extractWatchErrorCode(error);
       throw PlatformServiceException(
-        code: 'folder_watch_start_failed',
-        message: 'One or more screenshot folders could not be watched.',
+        code: code ?? 'folder_watch_start_failed',
+        message: code == 'watchInotifyLimit'
+            ? 'The system inotify watch limit was reached while watching folders.'
+            : 'One or more screenshot folders could not be watched.',
         cause: error,
       );
     }
+  }
+
+  static String? _extractWatchErrorCode(Object error) {
+    try {
+      final dynamic dynamicError = error;
+      final Object? rawCode = dynamicError.code;
+      if (rawCode == 'watchInotifyLimit') return 'watchInotifyLimit';
+    } catch (_) {}
+    final text = error.toString();
+    if (text.contains('watchInotifyLimit')) return 'watchInotifyLimit';
+    return null;
   }
 
   @override
@@ -796,17 +828,45 @@ class DesktopFolderWatchService implements FolderWatchService {
         }
       }
     } catch (error, stackTrace) {
-      _changes.addError(
-        PlatformServiceException(
-          code: 'folder_watch_failed',
-          message: 'A watched folder became unavailable.',
-          cause: error,
-        ),
-        stackTrace,
-      );
+      final isNotFound = _isWatchNotFound(error);
+      if (isNotFound && _watchId == watchId) {
+        _pollTimer?.cancel();
+        _pollTimer = null;
+        _watchId = null;
+      }
+      if (!_changes.isClosed) {
+        _changes.addError(
+          PlatformServiceException(
+            code: isNotFound ? 'watchNotFound' : 'folder_watch_failed',
+            message: 'A watched folder became unavailable.',
+            cause: error,
+          ),
+          stackTrace,
+        );
+      }
     } finally {
       _polling = false;
     }
+  }
+
+  static bool _isWatchNotFound(Object error) {
+    try {
+      final dynamic dynamicError = error;
+      if (dynamicError.code == 'watchNotFound') return true;
+    } catch (_) {}
+    return error.toString().contains('watchNotFound');
+  }
+
+  @override
+  Future<void> dispose() async {
+    if (_disposed) return;
+    _disposed = true;
+    _pollTimer?.cancel();
+    _pollTimer = null;
+    try {
+      await stopWatching();
+    } catch (_) {}
+    await _changes.close();
   }
 }
 
@@ -830,18 +890,44 @@ class DesktopFolderWatchEvent {
 
 class DesktopOpenLocationService implements OpenLocationService {
   final StitchPlatform platform;
+  final Future<ProcessResult> Function(String executable, List<String> args)
+  _processRunner;
 
-  const DesktopOpenLocationService(this.platform);
+  const DesktopOpenLocationService(
+    this.platform, {
+    Future<ProcessResult> Function(String executable, List<String> args)?
+    processRunner,
+  }) : _processRunner = processRunner ?? Process.run;
 
   @override
   Future<void> openContainingFolder(String path) async {
+    final normalized = p.normalize(p.absolute(path));
+    final isDirectory =
+        await FileSystemEntity.type(normalized, followLinks: false) ==
+        FileSystemEntityType.directory;
     final ProcessResult result;
-    if (platform == StitchPlatform.windows) {
-      result = await Process.run('explorer.exe', ['/select,$path']);
-    } else {
-      result = await Process.run('xdg-open', [File(path).parent.path]);
+    try {
+      if (platform == StitchPlatform.windows) {
+        final args = isDirectory
+            ? <String>[normalized]
+            : <String>['/select,$normalized'];
+        result = await _processRunner('explorer.exe', args);
+      } else {
+        final target = isDirectory ? normalized : File(normalized).parent.path;
+        result = await _processRunner('xdg-open', [target]);
+      }
+    } on ProcessException catch (error) {
+      throw PlatformServiceException(
+        code: 'open_location_failed',
+        message: 'The file manager could not reveal the exported file.',
+        cause: error,
+      );
     }
-    if (result.exitCode != 0) {
+    // Windows explorer.exe routinely returns exit code 1 even on success.
+    final succeeded = platform == StitchPlatform.windows
+        ? (result.exitCode == 0 || result.exitCode == 1)
+        : result.exitCode == 0;
+    if (!succeeded) {
       throw PlatformServiceException(
         code: 'open_location_failed',
         message: 'The file manager could not reveal the exported file.',

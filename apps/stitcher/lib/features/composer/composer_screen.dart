@@ -11,9 +11,10 @@ import 'package:stitcher_domain/stitcher_domain.dart';
 import 'package:stitcher_platform_api/stitcher_platform_api.dart';
 import 'package:stitcher_widgets/stitcher_widgets.dart';
 
-import '../../application/providers.dart';
-import '../../application/persistence/app_index_repository.dart';
 import '../../application/operation_consumer.dart';
+import '../../application/persistence/app_index_repository.dart';
+import '../../application/providers.dart';
+import '../../design/tokens.dart';
 import '../../design/widgets/app_scaffold.dart';
 import '../annotation_editor/annotation_editor_screen.dart';
 import '../export/export_screen.dart';
@@ -41,6 +42,7 @@ class ComposerScreen extends ConsumerStatefulWidget {
 class _ComposerScreenState extends ConsumerState<ComposerScreen> {
   final TransformationController _transformController =
       TransformationController();
+  final _PreviewViewport _previewViewport = _PreviewViewport();
   CompositionMode _mode = CompositionMode.smartVertical;
   String? _modeError;
   late ProjectSummary? _project;
@@ -51,7 +53,7 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
   bool _sourceOrderBusy = false;
   String? _sourceOrderError;
   int _previewRevision = 0;
-  OperationConsumer? _analysisConsumer;
+  OperationConsumer<OperationStatus>? _analysisConsumer;
   bool _disposed = false;
 
   @override
@@ -67,7 +69,7 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
   void dispose() {
     _disposed = true;
     _transformController.dispose();
-    unawaited(_analysisConsumer?.cancel());
+    unawaited(_analysisConsumer?.cancel().catchError((Object _) {}));
     super.dispose();
   }
 
@@ -158,7 +160,7 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
     final reordered = [...sources];
     final source = reordered.removeAt(oldIndex);
     reordered.insert(newIndex, source);
-    await _applySourceOrder([for (final source in reordered) source.sourceId]);
+    await _applySourceOrder([for (final item in reordered) item.sourceId]);
   }
 
   Future<void> _openSourceOrder() async {
@@ -195,10 +197,9 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
     final operations = ref.read(processingOperationProvider.notifier);
     final projectList = ref.read(projectListProvider.notifier);
     final engine = ref.read(stitchEngineProvider);
-    final memoryBudgetMb = ref.read(memoryBudgetMiBProvider);
     final enableFloatingDetection = ref.read(floatingUiRemovalEnabledProvider);
     final mode = _mode;
-    OperationConsumer? analysisConsumer;
+    OperationConsumer<OperationStatus>? analysisConsumer;
     try {
       var descriptor = await engine.reorderProjectSources(
         project.id,
@@ -224,11 +225,10 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
 
       if (mode == CompositionMode.smartVertical &&
           descriptor.sources.length > 1) {
-        final consumer = analysisConsumer = OperationConsumer(
+        final consumer = analysisConsumer = OperationConsumer<OperationStatus>(
           stream: engine.analyzeProject(
             project.id,
             options: AnalyzeOptions(
-              memoryBudgetMiB: memoryBudgetMb,
               enableFloatingDetection: enableFloatingDetection,
             ),
           ),
@@ -240,7 +240,7 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
           incompleteMessage: 'Source reorder analysis ended without a result.',
         );
         _analysisConsumer = consumer;
-        if (_disposed) unawaited(consumer.cancel());
+        if (_disposed) unawaited(consumer.cancel().catchError((Object _) {}));
         try {
           await consumer.future;
         } finally {
@@ -351,10 +351,9 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
     final project = _project;
     if (project == null) return;
     try {
-      await ref.read(stitchEngineProvider).setCompositionMode(project.id, mode);
       final descriptor = await ref
           .read(stitchEngineProvider)
-          .loadProject(project.id);
+          .setCompositionMode(project.id, mode);
       if (!mounted) return;
       setState(() {
         _descriptor = descriptor;
@@ -402,9 +401,8 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
     final projectList = ref.read(projectListProvider.notifier);
     final engine = ref.read(stitchEngineProvider);
     final copySourcesIntoProject = ref.read(copySourcesIntoProjectProvider);
-    final memoryBudgetMb = ref.read(memoryBudgetMiBProvider);
     final enableFloatingDetection = ref.read(floatingUiRemovalEnabledProvider);
-    OperationConsumer? analysisConsumer;
+    OperationConsumer<OperationStatus>? analysisConsumer;
     setState(() {
       _dropBusy = true;
       _dropError = null;
@@ -457,11 +455,10 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
         ),
         processingState: ProjectProcessingState.analyzing,
       );
-      final consumer = analysisConsumer = OperationConsumer(
+      final consumer = analysisConsumer = OperationConsumer<OperationStatus>(
         stream: engine.analyzeProject(
           project.id,
           options: AnalyzeOptions(
-            memoryBudgetMiB: memoryBudgetMb,
             enableFloatingDetection: enableFloatingDetection,
           ),
         ),
@@ -473,7 +470,7 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
         incompleteMessage: 'Source analysis ended without a result.',
       );
       _analysisConsumer = consumer;
-      if (_disposed) unawaited(consumer.cancel());
+      if (_disposed) unawaited(consumer.cancel().catchError((Object _) {}));
       try {
         await consumer.future;
       } finally {
@@ -532,12 +529,41 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
     }
   }
 
+  void _zoomBy(double factor, {Offset? focalPoint}) {
+    final current = _transformController.value.getMaxScaleOnAxis();
+    if (!current.isFinite || current <= 0) return;
+    final next = (current * factor).clamp(0.125, 4.0).toDouble();
+    if ((next - current).abs() < 0.001) return;
+    final scaleFactor = next / current;
+    final focal =
+        focalPoint ??
+        Offset(
+          _previewViewport.size.width / 2,
+          _previewViewport.size.height / 2,
+        );
+    final nextMatrix = _transformController.value.clone();
+    final zoomAroundFocal = Matrix4.identity()
+      ..translateByDouble(focal.dx, focal.dy, 0, 1)
+      ..scaleByDouble(scaleFactor, scaleFactor, 1, 1)
+      ..translateByDouble(-focal.dx, -focal.dy, 0, 1);
+    _transformController.value = zoomAroundFocal * nextMatrix;
+  }
+
+  void _zoomIn() => _zoomBy(1.25);
+
+  void _zoomOut() => _zoomBy(0.8);
+
+  void _zoomReset() => _transformController.value = Matrix4.identity();
+
   @override
   Widget build(BuildContext context) {
     final strings = AppLocalizations.of(context);
     final engine = ref.watch(stitchEngineProvider);
     final services = ref.watch(platformServicesProvider);
+    final memoryBudgetMiB = ref.watch(memoryBudgetMiBProvider);
     final title = _project?.displayName ?? strings.importReviewSelection;
+    final screenExpanded =
+        MediaQuery.sizeOf(context).width >= StitcherBreakpoints.expanded;
     return DesktopImageDropRegion(
       enabled:
           services.supports(PlatformCapability.canImportDroppedFiles) &&
@@ -545,119 +571,215 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
           !_sourceOrderBusy,
       dropTargetService: services.fileDropTargetService,
       onPaths: _importDroppedPaths,
-      child: Column(
-        children: [
-          if (MediaQuery.sizeOf(context).width >= StitcherBreakpoints.compact)
-            SizedBox(
-              width: double.infinity,
-              child: MenuBar(
-                children: [
-                  SubmenuButton(
-                    menuChildren: [
-                      MenuItemButton(
-                        onPressed: _saveAsFromMenu,
-                        shortcut: const SingleActivator(
-                          LogicalKeyboardKey.keyS,
-                          control: true,
-                          shift: true,
-                        ),
-                        child: Text(strings.composerSaveAsMenu),
-                      ),
-                      MenuItemButton(
-                        onPressed: _openExport,
-                        shortcut: const SingleActivator(
-                          LogicalKeyboardKey.keyE,
-                          control: true,
-                        ),
-                        child: Text(strings.composerExportMenu),
-                      ),
-                      MenuItemButton(
-                        onPressed: _closeProjectFromMenu,
-                        shortcut: const SingleActivator(
-                          LogicalKeyboardKey.keyW,
-                          control: true,
-                        ),
-                        child: Text(strings.composerCloseProjectMenu),
-                      ),
-                    ],
-                    child: Text(strings.composerFileMenu),
-                  ),
-                ],
-              ),
+      child: Shortcuts(
+        shortcuts: const {
+          SingleActivator(LogicalKeyboardKey.keyS, control: true, shift: true):
+              _SaveAsIntent(),
+          SingleActivator(LogicalKeyboardKey.keyE, control: true):
+              _ExportIntent(),
+          SingleActivator(LogicalKeyboardKey.keyW, control: true):
+              _CloseProjectIntent(),
+          SingleActivator(LogicalKeyboardKey.digit1, control: true):
+              _SeamsIntent(),
+          SingleActivator(LogicalKeyboardKey.digit2, control: true):
+              _AnnotationsIntent(),
+          SingleActivator(LogicalKeyboardKey.digit3, control: true):
+              _CropIntent(),
+          SingleActivator(LogicalKeyboardKey.equal, control: true):
+              _ZoomInIntent(),
+          SingleActivator(LogicalKeyboardKey.add, control: true):
+              _ZoomInIntent(),
+          SingleActivator(LogicalKeyboardKey.numpadAdd, control: true):
+              _ZoomInIntent(),
+          SingleActivator(LogicalKeyboardKey.minus, control: true):
+              _ZoomOutIntent(),
+          SingleActivator(LogicalKeyboardKey.numpadSubtract, control: true):
+              _ZoomOutIntent(),
+          SingleActivator(LogicalKeyboardKey.digit0, control: true):
+              _ZoomResetIntent(),
+          SingleActivator(LogicalKeyboardKey.numpad0, control: true):
+              _ZoomResetIntent(),
+        },
+        child: Actions(
+          actions: {
+            _SaveAsIntent: CallbackAction<_SaveAsIntent>(
+              onInvoke: (_) => _saveAsFromMenu(),
             ),
-          Expanded(
-            child: Shortcuts(
-              shortcuts: const {
-                SingleActivator(
-                  LogicalKeyboardKey.keyS,
-                  control: true,
-                  shift: true,
-                ): _SaveAsIntent(),
-                SingleActivator(LogicalKeyboardKey.keyE, control: true):
-                    _ExportIntent(),
-                SingleActivator(LogicalKeyboardKey.keyW, control: true):
-                    _CloseProjectIntent(),
-                SingleActivator(LogicalKeyboardKey.digit1, control: true):
-                    _SeamsIntent(),
-                SingleActivator(LogicalKeyboardKey.digit2, control: true):
-                    _AnnotationsIntent(),
+            _ExportIntent: CallbackAction<_ExportIntent>(
+              onInvoke: (_) => _openExport(),
+            ),
+            _SeamsIntent: CallbackAction<_SeamsIntent>(
+              onInvoke: (_) => _openSeams(),
+            ),
+            _AnnotationsIntent: CallbackAction<_AnnotationsIntent>(
+              onInvoke: (_) => _openAnnotations(),
+            ),
+            _CropIntent: CallbackAction<_CropIntent>(
+              onInvoke: (_) => _openCrop(),
+            ),
+            _ZoomInIntent: CallbackAction<_ZoomInIntent>(
+              onInvoke: (_) {
+                _zoomIn();
+                return null;
               },
-              child: Actions(
-                actions: {
-                  _SaveAsIntent: CallbackAction<_SaveAsIntent>(
-                    onInvoke: (_) => _saveAsFromMenu(),
-                  ),
-                  _ExportIntent: CallbackAction<_ExportIntent>(
-                    onInvoke: (_) {
-                      return _openExport();
-                    },
-                  ),
-                  _SeamsIntent: CallbackAction<_SeamsIntent>(
-                    onInvoke: (_) {
-                      return _openSeams();
-                    },
-                  ),
-                  _AnnotationsIntent: CallbackAction<_AnnotationsIntent>(
-                    onInvoke: (_) {
-                      return _openAnnotations();
-                    },
-                  ),
-                  _CloseProjectIntent: CallbackAction<_CloseProjectIntent>(
-                    onInvoke: (_) {
-                      _closeProjectFromMenu();
-                      return null;
-                    },
-                  ),
-                },
-                child: Focus(
-                  autofocus: true,
-                  child: AppScaffold(
-                    title: title,
-                    actions: [
-                      PopupMenuButton<CompositionMode>(
-                        key: const Key('composer-mode-menu'),
-                        tooltip: strings.composerCompositionLayoutTooltip,
-                        icon: const Icon(Icons.layers_outlined),
-                        initialValue: _mode,
-                        onSelected: _setCompositionMode,
-                        itemBuilder: (context) => [
-                          PopupMenuItem(
-                            key: const Key('composer-mode-smart-vertical'),
-                            value: CompositionMode.smartVertical,
-                            child: Text(strings.composerModeSmartVertical),
+            ),
+            _ZoomOutIntent: CallbackAction<_ZoomOutIntent>(
+              onInvoke: (_) {
+                _zoomOut();
+                return null;
+              },
+            ),
+            _ZoomResetIntent: CallbackAction<_ZoomResetIntent>(
+              onInvoke: (_) {
+                _zoomReset();
+                return null;
+              },
+            ),
+            _CloseProjectIntent: CallbackAction<_CloseProjectIntent>(
+              onInvoke: (_) {
+                _closeProjectFromMenu();
+                return null;
+              },
+            ),
+          },
+          child: Focus(
+            autofocus: true,
+            child: Column(
+              children: [
+                if (screenExpanded)
+                  SafeArea(
+                    bottom: false,
+                    child: SizedBox(
+                      width: double.infinity,
+                      child: MenuBar(
+                        children: [
+                          SubmenuButton(
+                            menuChildren: [
+                              MenuItemButton(
+                                onPressed: _saveAsFromMenu,
+                                shortcut: const SingleActivator(
+                                  LogicalKeyboardKey.keyS,
+                                  control: true,
+                                  shift: true,
+                                ),
+                                child: Text(strings.composerSaveAsMenu),
+                              ),
+                              MenuItemButton(
+                                onPressed: _openExport,
+                                shortcut: const SingleActivator(
+                                  LogicalKeyboardKey.keyE,
+                                  control: true,
+                                ),
+                                child: Text(strings.composerExportMenu),
+                              ),
+                              MenuItemButton(
+                                onPressed: _closeProjectFromMenu,
+                                shortcut: const SingleActivator(
+                                  LogicalKeyboardKey.keyW,
+                                  control: true,
+                                ),
+                                child: Text(strings.composerCloseProjectMenu),
+                              ),
+                            ],
+                            child: Text(strings.composerFileMenu),
                           ),
-                          PopupMenuItem(
-                            key: const Key('composer-mode-vertical'),
-                            value: CompositionMode.vertical,
-                            child: Text(strings.composerModeVertical),
+                          SubmenuButton(
+                            menuChildren: [
+                              MenuItemButton(
+                                onPressed: _openSeams,
+                                shortcut: const SingleActivator(
+                                  LogicalKeyboardKey.digit1,
+                                  control: true,
+                                ),
+                                child: Text(strings.composerSeams),
+                              ),
+                              MenuItemButton(
+                                onPressed: _openAnnotations,
+                                shortcut: const SingleActivator(
+                                  LogicalKeyboardKey.digit2,
+                                  control: true,
+                                ),
+                                child: Text(strings.composerAnnotate),
+                              ),
+                              MenuItemButton(
+                                onPressed: _openCrop,
+                                shortcut: const SingleActivator(
+                                  LogicalKeyboardKey.digit3,
+                                  control: true,
+                                ),
+                                child: Text(strings.composerCrop),
+                              ),
+                              MenuItemButton(
+                                onPressed: _openSourceOrder,
+                                child: Text(
+                                  strings.composerReorderSourcesTitle,
+                                ),
+                              ),
+                            ],
+                            child: Text(strings.composerEditMenu),
                           ),
-                          PopupMenuItem(
-                            key: const Key('composer-mode-horizontal'),
-                            value: CompositionMode.horizontal,
-                            child: Text(strings.composerModeHorizontal),
+                          SubmenuButton(
+                            menuChildren: [
+                              MenuItemButton(
+                                onPressed: _zoomIn,
+                                shortcut: const SingleActivator(
+                                  LogicalKeyboardKey.equal,
+                                  control: true,
+                                ),
+                                child: Text(strings.composerZoomIn),
+                              ),
+                              MenuItemButton(
+                                onPressed: _zoomOut,
+                                shortcut: const SingleActivator(
+                                  LogicalKeyboardKey.minus,
+                                  control: true,
+                                ),
+                                child: Text(strings.composerZoomOut),
+                              ),
+                              MenuItemButton(
+                                onPressed: _zoomReset,
+                                shortcut: const SingleActivator(
+                                  LogicalKeyboardKey.digit0,
+                                  control: true,
+                                ),
+                                child: Text(strings.composerZoomReset),
+                              ),
+                            ],
+                            child: Text(strings.composerViewMenu),
                           ),
                         ],
                       ),
+                    ),
+                  ),
+                Expanded(
+                  child: AppScaffold(
+                    title: title,
+                    actions: [
+                      if (!screenExpanded)
+                        PopupMenuButton<CompositionMode>(
+                          key: const Key('composer-mode-menu'),
+                          tooltip: strings.composerCompositionLayoutTooltip,
+                          icon: const Icon(Icons.layers_outlined),
+                          initialValue: _mode,
+                          onSelected: _setCompositionMode,
+                          itemBuilder: (context) => [
+                            PopupMenuItem(
+                              key: const Key('composer-mode-smart-vertical'),
+                              value: CompositionMode.smartVertical,
+                              child: Text(strings.composerModeSmartVertical),
+                            ),
+                            PopupMenuItem(
+                              key: const Key('composer-mode-vertical'),
+                              value: CompositionMode.vertical,
+                              child: Text(strings.composerModeVertical),
+                            ),
+                            PopupMenuItem(
+                              key: const Key('composer-mode-horizontal'),
+                              value: CompositionMode.horizontal,
+                              child: Text(strings.composerModeHorizontal),
+                            ),
+                          ],
+                        ),
                     ],
                     body: Column(
                       children: [
@@ -673,7 +795,12 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
                           ),
                         if (_sourceOrderError case final String error)
                           Padding(
-                            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                            padding: const EdgeInsetsDirectional.fromSTEB(
+                              16,
+                              12,
+                              16,
+                              0,
+                            ),
                             child: StatusBanner(
                               title: strings.composerSourceOrderProblemTitle,
                               message: error,
@@ -683,7 +810,12 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
                           ),
                         if (_dropError case final String error)
                           Padding(
-                            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                            padding: const EdgeInsetsDirectional.fromSTEB(
+                              16,
+                              12,
+                              16,
+                              0,
+                            ),
                             child: StatusBanner(
                               title: strings.composerDropImportProblemTitle,
                               message: error,
@@ -693,7 +825,12 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
                           ),
                         if (widget.recoveredFromBackup)
                           Padding(
-                            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                            padding: const EdgeInsetsDirectional.fromSTEB(
+                              16,
+                              12,
+                              16,
+                              0,
+                            ),
                             child: StatusBanner(
                               title: strings.composerRecoveredBackupTitle,
                               message: strings.composerRecoveredBackupMessage,
@@ -707,7 +844,10 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
                                   constraints.maxWidth >=
                                   StitcherBreakpoints.expanded;
                               return AnimatedSwitcher(
-                                duration: const Duration(milliseconds: 300),
+                                duration: StitcherMotion.duration(
+                                  context,
+                                  StitcherMotion.standard,
+                                ),
                                 switchInCurve: Curves.easeOutCubic,
                                 switchOutCurve: Curves.easeInCubic,
                                 child: expanded
@@ -716,21 +856,18 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
                                           'expanded-composer',
                                         ),
                                         children: [
-                                          // The expanded layout keeps the
-                                          // same primary actions visible as
-                                          // the compact toolbar; keyboard
-                                          // shortcuts remain as a fast path.
                                           _ComposerToolbar(
                                             onSeams: _openSeams,
                                             onAnnotations: _openAnnotations,
                                             onExport: _openExport,
                                             onCrop: _openCrop,
                                           ),
+                                          const Divider(height: 1),
                                           Expanded(
                                             child: Row(
                                               children: [
                                                 SizedBox(
-                                                  width: 240,
+                                                  width: 248,
                                                   child: _SourceRail(
                                                     project: _project,
                                                     draftSources: _draftSources,
@@ -744,8 +881,14 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
                                                   child: _PreviewCanvas(
                                                     controller:
                                                         _transformController,
+                                                    viewport: _previewViewport,
+                                                    onZoomBy: _zoomBy,
+                                                    onZoomReset: _zoomReset,
                                                     engine: engine,
                                                     project: _project,
+                                                    descriptor: _descriptor,
+                                                    memoryBudgetMiB:
+                                                        memoryBudgetMiB,
                                                     revision: _previewRevision,
                                                   ),
                                                 ),
@@ -756,7 +899,6 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
                                                     mode: _mode,
                                                     onModeChanged:
                                                         _setCompositionMode,
-                                                    onCrop: _openCrop,
                                                     engine: engine,
                                                     descriptor: _descriptor,
                                                     modeError: _modeError,
@@ -787,11 +929,17 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
                                           Expanded(
                                             child: _PreviewCanvas(
                                               controller: _transformController,
+                                              viewport: _previewViewport,
+                                              onZoomBy: _zoomBy,
+                                              onZoomReset: _zoomReset,
                                               engine: engine,
                                               project: _project,
+                                              descriptor: _descriptor,
+                                              memoryBudgetMiB: memoryBudgetMiB,
                                               revision: _previewRevision,
                                             ),
                                           ),
+                                          const Divider(height: 1),
                                           _ComposerToolbar(
                                             onSeams: _openSeams,
                                             onAnnotations: _openAnnotations,
@@ -808,10 +956,10 @@ class _ComposerScreenState extends ConsumerState<ComposerScreen> {
                     ),
                   ),
                 ),
-              ),
+              ],
             ),
           ),
-        ],
+        ),
       ),
     );
   }
@@ -949,6 +1097,9 @@ class _CropDialogState extends State<_CropDialog> {
                 widget.canvasWidth,
                 widget.canvasHeight,
               ),
+              style: StitcherTypography.tabular(
+                Theme.of(context).textTheme.bodyMedium,
+              ),
             ),
             const SizedBox(height: 16),
             Wrap(
@@ -1026,12 +1177,9 @@ class _SourceRail extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-          child: Text(
-            strings.composerSourcesCount(sourceCount),
-            style: Theme.of(context).textTheme.titleSmall,
-          ),
+        SectionHeading(
+          title: strings.composerSourcesCount(sourceCount),
+          padding: const EdgeInsetsDirectional.fromSTEB(16, 16, 16, 8),
         ),
         Expanded(
           child: sourceCount == 0
@@ -1188,48 +1336,65 @@ class _SourceOrderTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final strings = AppLocalizations.of(context);
     return Card(
-      margin: const EdgeInsets.fromLTRB(8, 4, 8, 4),
+      margin: const EdgeInsetsDirectional.fromSTEB(8, 4, 8, 4),
       child: ListTile(
         enabled: enabled,
         leading: ClipRRect(
-          borderRadius: BorderRadius.circular(6),
+          borderRadius: BorderRadius.circular(StitcherTokens.radiusControl),
           child: SizedBox(
             width: 44,
             height: 52,
             child: source.thumbnailPath.isEmpty
-                ? _sourceFallback()
+                ? _sourceFallback(context)
                 : Image.file(
                     File(source.thumbnailPath),
                     fit: BoxFit.cover,
-                    errorBuilder: (_, _, _) => _sourceFallback(),
+                    errorBuilder: (_, _, _) => _sourceFallback(context),
                   ),
           ),
         ),
         title: Text(strings.composerSourceNumber(index + 1)),
         subtitle: Text(
           strings.composerSourceDimensions(source.width, source.height),
+          style: StitcherTypography.tabular(
+            Theme.of(context).textTheme.bodySmall,
+          ),
         ),
-        trailing: const Icon(Icons.drag_handle),
+        trailing: const ExcludeSemantics(child: Icon(Icons.drag_handle)),
       ),
     );
   }
 
-  Widget _sourceFallback() => const ColoredBox(
-    color: Colors.black12,
-    child: Icon(Icons.image_outlined),
+  Widget _sourceFallback(BuildContext context) => ColoredBox(
+    color: Theme.of(context).colorScheme.surfaceContainerHighest,
+    child: const ExcludeSemantics(child: Icon(Icons.image_outlined)),
   );
+}
+
+class _PreviewViewport {
+  Size size = Size.zero;
 }
 
 class _PreviewCanvas extends StatefulWidget {
   final TransformationController controller;
+  final _PreviewViewport viewport;
+  final void Function(double factor, {Offset? focalPoint}) onZoomBy;
+  final VoidCallback onZoomReset;
   final StitchEngineGateway engine;
   final ProjectSummary? project;
+  final ProjectDescriptor? descriptor;
+  final int memoryBudgetMiB;
   final int revision;
 
   const _PreviewCanvas({
     required this.controller,
+    required this.viewport,
+    required this.onZoomBy,
+    required this.onZoomReset,
     required this.engine,
     required this.project,
+    required this.descriptor,
+    required this.memoryBudgetMiB,
     required this.revision,
   });
 
@@ -1240,12 +1405,12 @@ class _PreviewCanvas extends StatefulWidget {
 class _PreviewCanvasState extends State<_PreviewCanvas> {
   Future<String>? _previewPath;
   double _scale = 1;
-  bool _expanded = false;
 
   @override
   void initState() {
     super.initState();
     widget.controller.addListener(_handleTransform);
+    _handleTransform();
     _requestPreview();
   }
 
@@ -1259,6 +1424,7 @@ class _PreviewCanvasState extends State<_PreviewCanvas> {
     }
     if (oldWidget.project?.id != widget.project?.id ||
         oldWidget.project?.sourceCount != widget.project?.sourceCount ||
+        oldWidget.memoryBudgetMiB != widget.memoryBudgetMiB ||
         oldWidget.revision != widget.revision ||
         !identical(oldWidget.engine, widget.engine)) {
       _requestPreview();
@@ -1277,8 +1443,6 @@ class _PreviewCanvasState extends State<_PreviewCanvas> {
     setState(() => _scale = next.clamp(0.125, 4.0).toDouble());
   }
 
-  void _togglePreviewSize() => setState(() => _expanded = !_expanded);
-
   void _requestPreview() {
     final project = widget.project;
     if (project == null ||
@@ -1289,6 +1453,7 @@ class _PreviewCanvasState extends State<_PreviewCanvas> {
     _previewPath = widget.engine.requestPreviewPath(
       project.id,
       maxDimension: 4096,
+      memoryBudgetMiB: widget.memoryBudgetMiB,
     );
   }
 
@@ -1298,95 +1463,127 @@ class _PreviewCanvasState extends State<_PreviewCanvas> {
 
   void _handlePointerSignal(PointerSignalEvent event) {
     if (event is! PointerScrollEvent || !event.scrollDelta.dy.isFinite) return;
-    final direction = event.scrollDelta.dy < 0 ? 1 : -1;
-    final current = widget.controller.value.getMaxScaleOnAxis();
-    if (!current.isFinite || current <= 0) return;
-    final next = (current * (direction > 0 ? 1.1 : 0.9))
-        .clamp(0.125, 4.0)
-        .toDouble();
-    if ((next - current).abs() < 0.001) return;
-    final matrix = widget.controller.value.clone();
-    final scaleFactor = next / current;
-    matrix.scaleByDouble(scaleFactor, scaleFactor, scaleFactor, 1);
-    widget.controller.value = matrix;
+    final factor = event.scrollDelta.dy < 0 ? 1.15 : 1 / 1.15;
+    widget.onZoomBy(factor, focalPoint: event.localPosition);
+  }
+
+  Size _canvasSizeFor(BoxConstraints constraints) {
+    final availableW = math.max(240.0, constraints.maxWidth - 48);
+    final availableH = math.max(240.0, constraints.maxHeight - 48);
+    final descriptor = widget.descriptor;
+    if (descriptor != null &&
+        descriptor.canvasWidth > 0 &&
+        descriptor.canvasHeight > 0) {
+      final ratio = descriptor.canvasWidth / descriptor.canvasHeight;
+      if (availableW / availableH <= ratio) {
+        return Size(availableW, (availableW / ratio).clamp(240.0, availableH));
+      }
+      return Size((availableH * ratio).clamp(240.0, availableW), availableH);
+    }
+    return Size(availableW, availableH);
   }
 
   @override
   Widget build(BuildContext context) {
     final strings = AppLocalizations.of(context);
+    final colors = Theme.of(context).colorScheme;
+    final semantic = StitcherSemanticColors.of(context);
     return ColoredBox(
-      color: Theme.of(context).colorScheme.surfaceContainerLowest,
-      child: Stack(
-        children: [
-          Positioned.fill(
-            child: Semantics(
-              label: _previewPath == null
-                  ? strings.composerPreviewUnavailableSemantics
-                  : strings.composerPreviewSemantics,
-              child: Listener(
-                onPointerSignal: _handlePointerSignal,
-                child: InteractiveViewer(
-                  transformationController: widget.controller,
-                  minScale: 0.125,
-                  maxScale: 4,
-                  constrained: false,
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 300),
-                    curve: Curves.easeOutCubic,
-                    width: _expanded ? 600 : 400,
-                    height: _expanded ? 1000 : 800,
-                    decoration: BoxDecoration(
-                      color: Theme.of(context).colorScheme.surface,
-                      border: Border.all(
-                        color: Theme.of(context).colorScheme.outlineVariant,
-                      ),
-                    ),
-                    child: AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 260),
-                      switchInCurve: Curves.easeOut,
-                      switchOutCurve: Curves.easeIn,
-                      child: KeyedSubtree(
-                        key: ValueKey(_previewPath),
-                        child: _buildPreview(context),
+      color: semantic.canvasMat,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          widget.viewport.size = constraints.biggest;
+          final canvasSize = _canvasSizeFor(constraints);
+          return Stack(
+            children: [
+              Positioned.fill(
+                child: Semantics(
+                  label: _previewPath == null
+                      ? strings.composerPreviewUnavailableSemantics
+                      : strings.composerPreviewSemantics,
+                  child: Listener(
+                    onPointerSignal: _handlePointerSignal,
+                    child: InteractiveViewer(
+                      transformationController: widget.controller,
+                      minScale: 0.125,
+                      maxScale: 4,
+                      boundaryMargin: const EdgeInsets.all(240),
+                      child: Center(
+                        child: Container(
+                          width: canvasSize.width,
+                          height: canvasSize.height,
+                          decoration: BoxDecoration(
+                            color: colors.surface,
+                            borderRadius: BorderRadius.circular(
+                              StitcherTokens.radiusControl,
+                            ),
+                            border: Border.all(color: colors.outline),
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: AnimatedSwitcher(
+                            duration: StitcherMotion.duration(
+                              context,
+                              StitcherMotion.medium,
+                            ),
+                            switchInCurve: Curves.easeOut,
+                            switchOutCurve: Curves.easeIn,
+                            child: KeyedSubtree(
+                              key: ValueKey(_previewPath),
+                              child: _buildPreview(context),
+                            ),
+                          ),
+                        ),
                       ),
                     ),
                   ),
                 ),
               ),
-            ),
-          ),
-          Positioned(
-            top: 12,
-            right: 12,
-            child: Card(
-              child: IconButton(
-                tooltip: _expanded
-                    ? strings.composerCollapsePreviewTooltip
-                    : strings.composerExpandPreviewTooltip,
-                onPressed: _togglePreviewSize,
-                icon: Icon(
-                  _expanded ? Icons.fullscreen_exit : Icons.fullscreen,
+              PositionedDirectional(
+                end: 12,
+                bottom: 12,
+                child: Material(
+                  color: colors.surface,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(
+                      StitcherTokens.radiusPanel,
+                    ),
+                    side: BorderSide(color: colors.outline),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        key: const Key('composer-zoom-out'),
+                        tooltip: strings.composerZoomOut,
+                        onPressed: () => widget.onZoomBy(0.8),
+                        icon: const Icon(Icons.remove),
+                      ),
+                      Tooltip(
+                        message: strings.composerZoomFit,
+                        child: TextButton(
+                          key: const Key('composer-zoom-reset'),
+                          onPressed: widget.onZoomReset,
+                          child: Text(
+                            strings.composerZoom((_scale * 100).round()),
+                            style: StitcherTypography.tabular(
+                              Theme.of(context).textTheme.labelMedium,
+                            ),
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        key: const Key('composer-zoom-in'),
+                        tooltip: strings.composerZoomIn,
+                        onPressed: () => widget.onZoomBy(1.25),
+                        icon: const Icon(Icons.add),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ),
-          ),
-          Positioned(
-            right: 12,
-            bottom: 12,
-            child: Card(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 6,
-                ),
-                child: Text(
-                  strings.composerZoom((_scale * 100).round()),
-                  style: Theme.of(context).textTheme.labelMedium,
-                ),
-              ),
-            ),
-          ),
-        ],
+            ],
+          );
+        },
       ),
     );
   }
@@ -1456,7 +1653,7 @@ class _PreviewCanvasState extends State<_PreviewCanvas> {
           );
         }
         return AnimatedSwitcher(
-          duration: const Duration(milliseconds: 260),
+          duration: StitcherMotion.duration(context, StitcherMotion.medium),
           switchInCurve: Curves.easeOut,
           switchOutCurve: Curves.easeIn,
           child: KeyedSubtree(key: contentKey, child: content),
@@ -1469,7 +1666,6 @@ class _PreviewCanvasState extends State<_PreviewCanvas> {
 class _PropertiesPanel extends StatelessWidget {
   final CompositionMode mode;
   final ValueChanged<CompositionMode> onModeChanged;
-  final VoidCallback onCrop;
   final StitchEngineGateway engine;
   final ProjectDescriptor? descriptor;
   final String? modeError;
@@ -1477,7 +1673,6 @@ class _PropertiesPanel extends StatelessWidget {
   const _PropertiesPanel({
     required this.mode,
     required this.onModeChanged,
-    required this.onCrop,
     required this.engine,
     this.descriptor,
     this.modeError,
@@ -1498,11 +1693,10 @@ class _PropertiesPanel extends StatelessWidget {
           ),
           const SizedBox(height: 12),
         ],
-        Text(
-          strings.composerLayoutTitle,
-          style: Theme.of(context).textTheme.titleMedium,
+        SectionHeading(
+          title: strings.composerLayoutTitle,
+          padding: const EdgeInsets.only(bottom: 8),
         ),
-        const SizedBox(height: 8),
         RadioGroup<CompositionMode>(
           groupValue: mode,
           onChanged: (value) {
@@ -1522,26 +1716,15 @@ class _PropertiesPanel extends StatelessWidget {
         if (descriptor case final ProjectDescriptor descriptor
             when descriptor.joins.isNotEmpty)
           _JoinSummary(descriptor: descriptor),
-        const Divider(height: 32),
-        FilledButton.icon(
-          onPressed: onCrop,
-          icon: const Icon(Icons.crop),
-          label: Text(
-            descriptor?.crop == null
-                ? strings.composerSetCrop
-                : strings.composerEditCrop,
+        if (engine.availability != EngineAvailability.ready) ...[
+          const Divider(height: 32),
+          StatusBanner(
+            title: strings.composerEngineStatusTitle,
+            message: strings.composerEngineUnavailable,
+            icon: Icons.build_circle_outlined,
+            liveRegion: false,
           ),
-        ),
-        const Divider(height: 32),
-        StatusBanner(
-          title: strings.composerEngineStatusTitle,
-          message: EngineStatusLabel.localized(
-            engine.availability,
-            () => strings.composerEngineReady,
-            () => strings.composerEngineUnavailable,
-          ),
-          icon: Icons.build_circle_outlined,
-        ),
+        ],
       ],
     );
   }
@@ -1555,6 +1738,7 @@ class _JoinSummary extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final strings = AppLocalizations.of(context);
+    final semantic = StitcherSemanticColors.of(context);
     final accepted = descriptor.joins
         .where((join) => join.status == JoinStatus.accepted)
         .length;
@@ -1569,9 +1753,12 @@ class _JoinSummary extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              strings.composerJoinAnalysisTitle,
-              style: Theme.of(context).textTheme.titleSmall,
+            Semantics(
+              header: true,
+              child: Text(
+                strings.composerJoinAnalysisTitle,
+                style: Theme.of(context).textTheme.titleSmall,
+              ),
             ),
             const SizedBox(height: 8),
             Wrap(
@@ -1580,15 +1767,15 @@ class _JoinSummary extends StatelessWidget {
               children: [
                 _JoinChip(
                   label: strings.composerAcceptedJoins(accepted),
-                  color: Colors.green,
+                  color: semantic.accepted,
                 ),
                 _JoinChip(
                   label: strings.composerReviewJoins(review),
-                  color: Colors.orange,
+                  color: semantic.review,
                 ),
                 _JoinChip(
                   label: strings.composerRejectedJoins(rejected),
-                  color: Colors.red,
+                  color: semantic.rejected,
                 ),
               ],
             ),
@@ -1603,14 +1790,19 @@ class _JoinSummary extends StatelessWidget {
                   return ListTile(
                     dense: true,
                     contentPadding: EdgeInsets.zero,
-                    leading: Icon(
-                      _joinIcon(join.status),
-                      color: _joinColor(join.status),
+                    leading: ExcludeSemantics(
+                      child: Icon(
+                        _joinIcon(join.status),
+                        color: _joinColor(semantic, join.status),
+                      ),
                     ),
                     title: Text(strings.composerJoinNumber(index + 1)),
                     subtitle: Text(_joinStatusLabel(strings, join.status)),
                     trailing: Text(
                       strings.commonPercent((join.confidence * 100).round()),
+                      style: StitcherTypography.tabular(
+                        Theme.of(context).textTheme.bodySmall,
+                      ),
                     ),
                   );
                 },
@@ -1633,7 +1825,7 @@ class _JoinChip extends StatelessWidget {
   Widget build(BuildContext context) {
     return Chip(
       avatar: AnimatedSwitcher(
-        duration: const Duration(milliseconds: 220),
+        duration: StitcherMotion.duration(context, StitcherMotion.medium),
         transitionBuilder: (child, animation) =>
             ScaleTransition(scale: animation, child: child),
         child: CircleAvatar(
@@ -1653,11 +1845,12 @@ IconData _joinIcon(JoinStatus status) => switch (status) {
   _ => Icons.cancel,
 };
 
-Color _joinColor(JoinStatus status) => switch (status) {
-  JoinStatus.accepted => Colors.green,
-  JoinStatus.reviewRecommended => Colors.orange,
-  _ => Colors.red,
-};
+Color _joinColor(StitcherSemanticColors semantic, JoinStatus status) =>
+    switch (status) {
+      JoinStatus.accepted => semantic.accepted,
+      JoinStatus.reviewRecommended => semantic.review,
+      _ => semantic.rejected,
+    };
 
 String _joinStatusLabel(AppLocalizations strings, JoinStatus status) =>
     switch (status) {
@@ -1716,7 +1909,7 @@ class _ComposerToolbar extends StatelessWidget {
                 key: const Key('composer-toolbar-crop'),
                 icon: Icons.crop,
                 label: strings.composerCrop,
-                shortcut: strings.composerCropBoundsShortcut,
+                shortcut: strings.composerCropShortcut,
                 onPressed: onCrop,
               ),
             ),
@@ -1758,15 +1951,17 @@ class _ToolbarButton extends StatelessWidget {
       child: InkWell(
         onTap: onPressed,
         child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 72),
+          constraints: const BoxConstraints(minHeight: 64),
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(
-                icon,
-                color: onPressed == null
-                    ? Theme.of(context).disabledColor
-                    : null,
+              ExcludeSemantics(
+                child: Icon(
+                  icon,
+                  color: onPressed == null
+                      ? Theme.of(context).disabledColor
+                      : null,
+                ),
               ),
               const SizedBox(height: 4),
               Text(label, style: Theme.of(context).textTheme.labelMedium),
@@ -1803,4 +1998,20 @@ class _SeamsIntent extends Intent {
 
 class _AnnotationsIntent extends Intent {
   const _AnnotationsIntent();
+}
+
+class _CropIntent extends Intent {
+  const _CropIntent();
+}
+
+class _ZoomInIntent extends Intent {
+  const _ZoomInIntent();
+}
+
+class _ZoomOutIntent extends Intent {
+  const _ZoomOutIntent();
+}
+
+class _ZoomResetIntent extends Intent {
+  const _ZoomResetIntent();
 }

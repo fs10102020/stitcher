@@ -5,7 +5,7 @@ use uuid::Uuid;
 /// Portable project-document schema version. This is independent from the
 /// engine/package release version and is persisted in `ProjectDocument.version`.
 /// Loading accepts exactly this version; there are no migrations.
-pub const PROJECT_SCHEMA_VERSION: &str = "6";
+pub const PROJECT_SCHEMA_VERSION: &str = "7";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -306,6 +306,7 @@ pub enum ExportFormat {
     Jpeg(u8),
     Pdf,
     SlicedPng,
+    Webp,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -558,12 +559,7 @@ impl ProjectDocument {
     /// Compute bounds in signed global space, including negative offsets.
     pub fn canvas_bounds(&self) -> CanvasBounds {
         let placements = self.resolved_source_placements();
-        let mut placed_sources = placements.iter().filter_map(|placement| {
-            self.sources
-                .iter()
-                .find(|source| source.id == placement.source_id)
-                .map(|source| (placement, source))
-        });
+        let mut placed_sources = placements.iter().zip(self.sources.iter());
 
         let Some((first_placement, first_source)) = placed_sources.next() else {
             return CanvasBounds::default();

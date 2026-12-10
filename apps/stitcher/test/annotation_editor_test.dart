@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:stitcher/l10n/app_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -50,7 +51,7 @@ void main() {
 
     await tester.tap(find.byTooltip('Rectangle'));
     await _drawAnnotation(tester, const Offset(80, 80), const Offset(180, 120));
-    await tester.tap(find.byTooltip('Save annotations'));
+    await tester.tap(find.byTooltip('Save annotations (Ctrl+S)'));
     await tester.pump();
 
     expect(gateway.savedJson, isNotNull);
@@ -79,8 +80,8 @@ void main() {
     final canvas = find.byKey(const Key('annotation-canvas'));
     final origin = tester.getTopLeft(canvas) + const Offset(80, 80);
     await tester.dragFrom(origin, origin + const Offset(160, 20));
-    await tester.tap(find.byTooltip('Undo'));
-    await tester.tap(find.byTooltip('Save annotations'));
+    await tester.tap(find.byTooltip('Undo (Ctrl+Z)'));
+    await tester.tap(find.byTooltip('Save annotations (Ctrl+S)'));
     await tester.pump();
 
     expect(jsonDecode(gateway.savedJson!), isEmpty);
@@ -213,7 +214,7 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 10));
         await tester.pump();
         if (find
-            .textContaining('Project asset: annotations/assets/')
+            .textContaining('Overlay asset: annotations/assets/')
             .evaluate()
             .isNotEmpty) {
           break;
@@ -222,7 +223,7 @@ void main() {
     });
     expect(importer.pickCount, 1);
     expect(
-      find.textContaining('Project asset: annotations/assets/'),
+      find.textContaining('Overlay asset: annotations/assets/'),
       findsOneWidget,
     );
     await _drawAnnotation(tester, const Offset(80, 80), const Offset(180, 140));
@@ -252,6 +253,15 @@ void main() {
     await _pumpEditor(tester, project: project, gateway: gateway);
 
     await tester.tap(find.byKey(const Key('annotation-tool:solidRedaction')));
+    await tester.pump();
+    final opacitySlider = tester.widget<Slider>(
+      find.byKey(const Key('annotation-opacity')),
+    );
+    expect(
+      opacitySlider.onChanged,
+      isNull,
+      reason: 'SolidRedaction must disable the shared opacity slider',
+    );
     await _drawAnnotation(tester, const Offset(80, 80), const Offset(180, 120));
     await _save(tester);
 
@@ -263,6 +273,79 @@ void main() {
     expect(style['blurRadius'], isA<num>());
     expect(style['pixelateBlockSize'], isA<num>());
   });
+
+  testWidgets(
+    'keyboard shortcuts drive undo, redo, delete, escape, save, and delete tooltip',
+    (tester) async {
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.binding.setSurfaceSize(const Size(1280, 900));
+      final gateway = _AnnotationGateway();
+      await _pumpEditor(tester, project: project, gateway: gateway);
+
+      await tester.tap(find.byTooltip('Rectangle'));
+      await _drawAnnotation(
+        tester,
+        const Offset(80, 80),
+        const Offset(180, 120),
+      );
+      final deleteButton = tester.widget<IconButton>(
+        find.byKey(const Key('annotation-delete')),
+      );
+      expect(deleteButton.tooltip, 'Delete selected annotation');
+
+      // Move focus into AppScaffold so AnnotationEditorScreen Shortcuts receive keys.
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+
+      // Ctrl+S saves the drawn rectangle.
+      await _sendControlKey(tester, LogicalKeyboardKey.keyS);
+      expect(jsonDecode(gateway.savedJson!) as List<dynamic>, hasLength(1));
+
+      // Ctrl+Z undoes creation.
+      await _sendControlKey(tester, LogicalKeyboardKey.keyZ);
+      await _sendControlKey(tester, LogicalKeyboardKey.keyS);
+      expect(jsonDecode(gateway.savedJson!) as List<dynamic>, isEmpty);
+
+      // Ctrl+Shift+Z redoes creation.
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+      await _sendControlKey(tester, LogicalKeyboardKey.keyS);
+      expect(jsonDecode(gateway.savedJson!) as List<dynamic>, hasLength(1));
+
+      // Ctrl+Z then Ctrl+Y also redoes creation.
+      await _sendControlKey(tester, LogicalKeyboardKey.keyZ);
+      await _sendControlKey(tester, LogicalKeyboardKey.keyY);
+      await _sendControlKey(tester, LogicalKeyboardKey.keyS);
+      expect(jsonDecode(gateway.savedJson!) as List<dynamic>, hasLength(1));
+
+      // Escape resets active tool to Select and clears selection.
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(AnnotationEditorScreen)),
+      );
+      expect(container.read(annotationToolProvider), AnnotationTool.none);
+      expect(find.byKey(const Key('annotation-delete')), findsNothing);
+
+      // Draw a second rectangle (auto-selected), then Delete removes only it.
+      await tester.tap(find.byTooltip('Rectangle'));
+      await _drawAnnotation(
+        tester,
+        const Offset(120, 220),
+        const Offset(140, 90),
+      );
+      expect(find.byKey(const Key('annotation-delete')), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+      await tester.pump();
+      expect(find.byKey(const Key('annotation-delete')), findsNothing);
+      await _sendControlKey(tester, LogicalKeyboardKey.keyS);
+      expect(jsonDecode(gateway.savedJson!) as List<dynamic>, hasLength(1));
+    },
+  );
 
   testWidgets('blur and pixelate expose style-driven radius and block size', (
     tester,
@@ -332,138 +415,180 @@ void main() {
     await tester.pump();
   });
 
-  testWidgets('annotation canvas golden uses the shared document fixture', (
-    tester,
-  ) async {
-    if (Platform.operatingSystem != 'linux') return;
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-    await tester.binding.setSurfaceSize(const Size(240, 368));
-    final fixtureRoot = Directory.current.path == '/'
-        ? Directory.current.path
-        : p.normalize(p.join(Directory.current.path, '..', '..', 'fixtures'));
-    final manifest =
-        jsonDecode(
-              File(
-                p.join(fixtureRoot, 'annotations', 'manifest.json'),
-              ).readAsStringSync(),
-            )
-            as Map<String, dynamic>;
-    final annotations = (manifest['annotations'] as List<dynamic>)
-        .cast<Map<String, dynamic>>();
-    final previewPath = p.join(
-      fixtureRoot,
-      'annotations',
-      manifest['source'] as String,
-    );
-    late final Directory goldenProjectDirectory;
-    await tester.runAsync(() async {
-      goldenProjectDirectory = await Directory.systemTemp.createTemp(
-        'stitch-annotation-golden-',
+  testWidgets(
+    'annotation canvas golden uses the shared document fixture',
+    (tester) async {
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.binding.setSurfaceSize(const Size(240, 368));
+      final fixtureRoot = Directory.current.path == '/'
+          ? Directory.current.path
+          : p.normalize(p.join(Directory.current.path, '..', '..', 'fixtures'));
+      final manifest =
+          jsonDecode(
+                File(
+                  p.join(fixtureRoot, 'annotations', 'manifest.json'),
+                ).readAsStringSync(),
+              )
+              as Map<String, dynamic>;
+      final annotations = (manifest['annotations'] as List<dynamic>)
+          .cast<Map<String, dynamic>>();
+      final previewPath = p.join(
+        fixtureRoot,
+        'annotations',
+        manifest['source'] as String,
       );
-      final overlay = File(
-        p.join(fixtureRoot, 'annotations', manifest['overlay'] as String),
+      late final Directory goldenProjectDirectory;
+      await tester.runAsync(() async {
+        goldenProjectDirectory = await Directory.systemTemp.createTemp(
+          'stitch-annotation-golden-',
+        );
+        final overlay = File(
+          p.join(fixtureRoot, 'annotations', manifest['overlay'] as String),
+        );
+        final managedOverlay = File(
+          p.join(
+            goldenProjectDirectory.path,
+            'annotations',
+            'assets',
+            'overlay.png',
+          ),
+        );
+        await managedOverlay.parent.create(recursive: true);
+        await overlay.copy(managedOverlay.path);
+      });
+      addTearDown(() => goldenProjectDirectory.delete(recursive: true));
+      final goldenProject = ProjectSummary(
+        id: project.id,
+        displayName: project.displayName,
+        projectPath: goldenProjectDirectory.path,
+        lastOpenedAtUtc: project.lastOpenedAtUtc,
+        sourceCount: project.sourceCount,
       );
-      final managedOverlay = File(
-        p.join(
-          goldenProjectDirectory.path,
-          'annotations',
-          'assets',
-          'overlay.png',
-        ),
+      final descriptor = ProjectDescriptor(
+        projectId: project.id,
+        projectPath: goldenProjectDirectory.path,
+        sourceCount: 1,
+        stitchCount: 0,
+        annotationCount: annotations.length,
+        documentWidth: 96,
+        documentHeight: 160,
+        canvasWidth: 96,
+        canvasHeight: 160,
+        schemaVersion: '1',
+        engineVersion: 'annotation-golden',
+        compositionMode: CompositionMode.vertical,
+        floatingControlMode: FloatingControlMode.removeRepeated,
+        joins: const [],
+        annotations: annotations,
       );
-      await managedOverlay.parent.create(recursive: true);
-      await overlay.copy(managedOverlay.path);
-    });
-    addTearDown(() => goldenProjectDirectory.delete(recursive: true));
-    final goldenProject = ProjectSummary(
-      id: project.id,
-      displayName: project.displayName,
-      projectPath: goldenProjectDirectory.path,
-      lastOpenedAtUtc: project.lastOpenedAtUtc,
-      sourceCount: project.sourceCount,
-    );
-    final descriptor = ProjectDescriptor(
-      projectId: project.id,
-      projectPath: goldenProjectDirectory.path,
-      sourceCount: 1,
-      stitchCount: 0,
-      annotationCount: annotations.length,
-      documentWidth: 96,
-      documentHeight: 160,
-      canvasWidth: 96,
-      canvasHeight: 160,
-      schemaVersion: '1',
-      engineVersion: 'annotation-golden',
-      compositionMode: CompositionMode.vertical,
-      floatingControlMode: FloatingControlMode.removeRepeated,
-      joins: const [],
-      annotations: annotations,
-    );
-    final gateway = _AnnotationGateway(
-      descriptor: descriptor,
-      previewPath: previewPath,
-    );
-    await _pumpEditor(
-      tester,
-      project: goldenProject,
-      gateway: gateway,
-      previewImageProvider: MemoryImage(File(previewPath).readAsBytesSync()),
-    );
-    await tester.runAsync(() async {
-      await Future<void>.delayed(const Duration(milliseconds: 250));
-    });
-    await tester.pumpAndSettle(const Duration(milliseconds: 250));
-    expect(File(previewPath).existsSync(), isTrue);
-    expect(find.byType(Image), findsAtLeastNWidgets(1));
-
-    await expectLater(
-      find.byKey(const Key('annotation-canvas-render')),
-      matchesGoldenFile('goldens/annotation_editor_fixture.png'),
-    );
-    await tester.binding.setSurfaceSize(const Size(1280, 900));
-    await tester.pumpAndSettle(const Duration(milliseconds: 250));
-    await expectLater(
-      find.byKey(const Key('annotation-canvas-render')),
-      matchesGoldenFile('goldens/annotation_editor_fixture_expanded.png'),
-    );
-
-    final croppedDescriptor = ProjectDescriptor(
-      projectId: project.id,
-      projectPath: goldenProjectDirectory.path,
-      sourceCount: 1,
-      stitchCount: 0,
-      annotationCount: annotations.length,
-      documentWidth: 96,
-      documentHeight: 160,
-      canvasWidth: 72,
-      canvasHeight: 120,
-      schemaVersion: '1',
-      engineVersion: 'annotation-golden-crop',
-      compositionMode: CompositionMode.vertical,
-      floatingControlMode: FloatingControlMode.removeRepeated,
-      crop: const CropRect(x: 12, y: 20, width: 72, height: 120),
-      joins: const [],
-      annotations: annotations,
-    );
-    await tester.binding.setSurfaceSize(const Size(240, 368));
-    await _pumpEditor(
-      tester,
-      project: goldenProject,
-      gateway: _AnnotationGateway(
-        descriptor: croppedDescriptor,
+      final gateway = _AnnotationGateway(
+        descriptor: descriptor,
         previewPath: previewPath,
-      ),
-      previewImageProvider: MemoryImage(File(previewPath).readAsBytesSync()),
+      );
+      await _pumpEditor(
+        tester,
+        project: goldenProject,
+        gateway: gateway,
+        previewImageProvider: MemoryImage(File(previewPath).readAsBytesSync()),
+      );
+      await _waitForRenderedCanvasImages(tester);
+      expect(File(previewPath).existsSync(), isTrue);
+      expect(find.byType(Image), findsAtLeastNWidgets(1));
+
+      await expectLater(
+        find.byKey(const Key('annotation-canvas-render')),
+        matchesGoldenFile('goldens/annotation_editor_fixture.png'),
+      );
+      await tester.binding.setSurfaceSize(const Size(1280, 900));
+      await tester.pumpAndSettle();
+      await _waitForRenderedCanvasImages(tester);
+      await expectLater(
+        find.byKey(const Key('annotation-canvas-render')),
+        matchesGoldenFile('goldens/annotation_editor_fixture_expanded.png'),
+      );
+
+      final croppedDescriptor = ProjectDescriptor(
+        projectId: project.id,
+        projectPath: goldenProjectDirectory.path,
+        sourceCount: 1,
+        stitchCount: 0,
+        annotationCount: annotations.length,
+        documentWidth: 96,
+        documentHeight: 160,
+        canvasWidth: 72,
+        canvasHeight: 120,
+        schemaVersion: '1',
+        engineVersion: 'annotation-golden-crop',
+        compositionMode: CompositionMode.vertical,
+        floatingControlMode: FloatingControlMode.removeRepeated,
+        crop: const CropRect(x: 12, y: 20, width: 72, height: 120),
+        joins: const [],
+        annotations: annotations,
+      );
+      await tester.binding.setSurfaceSize(const Size(240, 368));
+      await _pumpEditor(
+        tester,
+        project: goldenProject,
+        gateway: _AnnotationGateway(
+          descriptor: croppedDescriptor,
+          previewPath: previewPath,
+        ),
+        previewImageProvider: MemoryImage(File(previewPath).readAsBytesSync()),
+      );
+      await _waitForRenderedCanvasImages(tester);
+      await expectLater(
+        find.byKey(const Key('annotation-canvas-render')),
+        matchesGoldenFile('goldens/annotation_editor_fixture_crop.png'),
+      );
+    },
+    skip: !Platform.isLinux,
+  );
+}
+
+Future<void> _sendControlKey(
+  WidgetTester tester,
+  LogicalKeyboardKey key,
+) async {
+  await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+  await tester.sendKeyEvent(key);
+  await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+  await tester.pump();
+}
+
+Future<void> _waitForRenderedCanvasImages(WidgetTester tester) async {
+  final renderFinder = find.byKey(const Key('annotation-canvas-render'));
+  final imageWidgetFinder = find.descendant(
+    of: renderFinder,
+    matching: find.byType(Image),
+  );
+  final rawImageFinder = find.descendant(
+    of: renderFinder,
+    matching: find.byType(RawImage),
+  );
+  var allDecoded = false;
+  for (var attempt = 0; attempt < 300; attempt++) {
+    await tester.pump();
+    final imageCount = tester.widgetList<Image>(imageWidgetFinder).length;
+    final rawImages = tester
+        .widgetList<RawImage>(rawImageFinder)
+        .toList(growable: false);
+    if (imageCount > 0 &&
+        rawImages.length >= imageCount &&
+        rawImages.every((widget) => widget.image != null)) {
+      allDecoded = true;
+      break;
+    }
+    await tester.runAsync<void>(
+      () => Future<void>.delayed(const Duration(milliseconds: 10)),
     );
-    await tester.runAsync(() async {
-      await Future<void>.delayed(const Duration(milliseconds: 250));
-    });
-    await tester.pumpAndSettle(const Duration(milliseconds: 250));
-    await expectLater(
-      find.byKey(const Key('annotation-canvas-render')),
-      matchesGoldenFile('goldens/annotation_editor_fixture_crop.png'),
-    );
-  });
+  }
+  await tester.pumpAndSettle();
+  expect(
+    allDecoded,
+    isTrue,
+    reason:
+        'all annotation canvas images must finish decoding before golden capture',
+  );
 }
 
 Future<void> _pumpEditor(
@@ -508,7 +633,7 @@ Future<void> _drawAnnotation(
 }
 
 Future<void> _save(WidgetTester tester) async {
-  await tester.tap(find.byTooltip('Save annotations'));
+  await tester.tap(find.byTooltip('Save annotations (Ctrl+S)'));
   await tester.pump();
 }
 
@@ -532,7 +657,6 @@ class _AnnotationGateway extends UnavailableStitchEngineGateway {
   @override
   String get availabilityMessage => 'Annotation test engine ready.';
 
-  @override
   @override
   Future<ProjectSummary> createProject(ProjectCreationRequest request) =>
       throw UnimplementedError();
@@ -567,6 +691,7 @@ class _AnnotationGateway extends UnavailableStitchEngineGateway {
     String projectId, {
     int maxDimension = 4096,
     bool includeAnnotations = true,
+    int? memoryBudgetMiB,
   }) =>
       preview?.future ??
       Future.value(previewPath ?? '/tmp/annotation-preview-does-not-exist.png');
@@ -637,11 +762,13 @@ class _AnnotationGateway extends UnavailableStitchEngineGateway {
   Future<void> cancelOperation(String operationId) async {}
 
   @override
-  Future<void> setCompositionMode(String projectId, CompositionMode mode) =>
-      throw UnimplementedError();
+  Future<ProjectDescriptor> setCompositionMode(
+    String projectId,
+    CompositionMode mode,
+  ) => throw UnimplementedError();
 
   @override
-  Future<void> setFloatingControlMode(
+  Future<ProjectDescriptor> setFloatingControlMode(
     String projectId,
     FloatingControlMode mode,
   ) => throw UnimplementedError();

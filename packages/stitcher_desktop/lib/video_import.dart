@@ -8,6 +8,7 @@ import 'package:stitcher_platform_api/stitcher_platform_api.dart';
 import 'package:uuid/uuid.dart';
 
 import 'clipboard_import.dart';
+import 'portal_file_dialogs.dart';
 
 typedef DesktopVideoProcessRunner =
     Future<ProcessResult> Function(String executable, List<String> arguments);
@@ -43,7 +44,9 @@ Future<DesktopRunningProcess> startDesktopVideoProcess(
 
 class DesktopNativeRunningProcess implements DesktopRunningProcess {
   DesktopNativeRunningProcess(this._process)
-    : _stderrText = _captureStderr(_process.stderr);
+    : _stderrText = _captureStderr(_process.stderr) {
+    unawaited(_process.stdout.drain<void>());
+  }
 
   final Process _process;
   final Future<String> _stderrText;
@@ -90,7 +93,36 @@ Future<String> _captureStderr(Stream<List<int>> stderr) async {
   return lines.join('\n');
 }
 
-Future<String?> pickDesktopVideoFile() async {
+Future<String?> pickDesktopVideoFile({
+  PortalFileDialogService? portalDialogs,
+}) async {
+  if (portalDialogs != null) {
+    try {
+      if (await portalDialogs.isAvailable) {
+        final paths = await portalDialogs.open(
+          title: 'Choose a screen recording',
+          multiple: false,
+          filters: const [
+            (
+              'Videos',
+              [
+                (0, '*.mp4'),
+                (0, '*.mkv'),
+                (0, '*.webm'),
+                (0, '*.mov'),
+                (0, '*.m4v'),
+                (1, 'video/*'),
+              ],
+            ),
+          ],
+        );
+        if (paths == null || paths.isEmpty) return null;
+        return paths.first;
+      }
+    } catch (_) {
+      // Portal failed; fall back to the classic file picker.
+    }
+  }
   final result = await FilePicker.platform.pickFiles(
     allowMultiple: false,
     type: FileType.video,
@@ -159,20 +191,30 @@ class DesktopVideoImportService implements LocalVideoStagingService {
   final StitchPlatform platform;
   final String? ffmpegExecutable;
   final String? ffprobeExecutable;
-  final DesktopVideoPicker picker;
+  final PortalFileDialogService? portalDialogs;
+  final DesktopVideoPicker? _pickerOverride;
   final DesktopVideoProcessRunner processRunner;
   final DesktopVideoProcessStarter processStarter;
   final DesktopTemporaryDirectoryProvider temporaryRoot;
+  final Duration probeTimeout;
 
   const DesktopVideoImportService({
     required this.platform,
     required this.ffmpegExecutable,
     required this.ffprobeExecutable,
-    this.picker = pickDesktopVideoFile,
+    this.portalDialogs,
+    DesktopVideoPicker? picker,
     this.processRunner = runDesktopVideoProcess,
     this.processStarter = startDesktopVideoProcess,
     this.temporaryRoot = defaultDesktopTemporaryAssetRoot,
-  });
+    this.probeTimeout = const Duration(seconds: 30),
+  }) : _pickerOverride = picker;
+
+  Future<String?> _pickVideo() {
+    final override = _pickerOverride;
+    if (override != null) return override();
+    return pickDesktopVideoFile(portalDialogs: portalDialogs);
+  }
 
   bool get isAvailable =>
       ffmpegExecutable?.trim().isNotEmpty == true &&
@@ -211,7 +253,7 @@ class DesktopVideoImportService implements LocalVideoStagingService {
     void Function(VideoImportProgress progress)? onProgress,
   }) async {
     _validateStagingRequest(maximumFrames: maximumFrames, byteQuota: byteQuota);
-    final selectedPath = await picker();
+    final selectedPath = await _pickVideo();
     if (selectedPath == null) return null;
     return stageVideoFile(
       selectedPath,
@@ -257,8 +299,11 @@ class DesktopVideoImportService implements LocalVideoStagingService {
     Directory? outputDirectory;
     DesktopRunningProcess? extraction;
     try {
-      final probe = await _probe(source.path);
-      if (probe.durationMs <= 0) {
+      final probe = await _probe(
+        source.path,
+        cancellationToken: cancellationToken,
+      );
+      if (probe.durationMs < 2) {
         throw const PlatformServiceException(
           code: 'video_duration_invalid',
           message: 'The selected recording has no readable duration.',
@@ -270,8 +315,11 @@ class DesktopVideoImportService implements LocalVideoStagingService {
           message: 'Video frame extraction was cancelled.',
         );
       }
+      final maxDistinctFrames = probe.durationMs < effectiveMaximum
+          ? probe.durationMs
+          : effectiveMaximum;
       final targetFrameCount = ((probe.durationMs / 250).ceil() + 1)
-          .clamp(2, effectiveMaximum)
+          .clamp(2, maxDistinctFrames)
           .toInt();
       final framesPerSecond = (targetFrameCount - 1) * 1000 / probe.durationMs;
       final progress = VideoImportProgressReporter(
@@ -385,13 +433,18 @@ class DesktopVideoImportService implements LocalVideoStagingService {
         Duration(milliseconds: probe.durationMs),
       );
       final frames = <VideoFrameAsset>[];
+      var previousTimestamp = -1;
       for (var index = 0; index < files.length; index++) {
         final file = files[index];
         final stat = await file.stat();
-        final timestampMs = (index * 1000 / framesPerSecond)
-            .round()
-            .clamp(0, probe.durationMs - 1)
-            .toInt();
+        final remainingAfter = files.length - 1 - index;
+        final maxAllowed = probe.durationMs - 1 - remainingAfter;
+        final computed = (index * 1000 / framesPerSecond).round();
+        final minAllowed = previousTimestamp + 1;
+        final timestampMs = maxAllowed <= minAllowed
+            ? minAllowed.clamp(0, probe.durationMs - 1).toInt()
+            : computed.clamp(minAllowed, maxAllowed).toInt();
+        previousTimestamp = timestampMs;
         frames.add(
           VideoFrameAsset(
             timestampMs: timestampMs,
@@ -527,10 +580,19 @@ class DesktopVideoImportService implements LocalVideoStagingService {
     );
   }
 
-  Future<DesktopVideoProbe> _probe(String path) async {
+  Future<DesktopVideoProbe> _probe(
+    String path, {
+    VideoImportCancellationToken? cancellationToken,
+  }) async {
+    if (cancellationToken?.isCancelled ?? false) {
+      throw const PlatformServiceException(
+        code: 'video_import_cancelled',
+        message: 'Video frame extraction was cancelled.',
+      );
+    }
     final ProcessResult result;
     try {
-      result = await processRunner(ffprobeExecutable!, [
+      final probeFuture = processRunner(ffprobeExecutable!, [
         '-v',
         'error',
         '-show_entries',
@@ -539,6 +601,55 @@ class DesktopVideoImportService implements LocalVideoStagingService {
         'json',
         path,
       ]);
+      if (cancellationToken == null) {
+        result = await probeFuture.timeout(
+          probeTimeout,
+          onTimeout: () => throw const PlatformServiceException(
+            code: 'video_probe_timeout',
+            message: 'FFprobe timed out while inspecting the recording.',
+          ),
+        );
+      } else {
+        final deadline = Stopwatch()..start();
+        var done = false;
+        ProcessResult? completed;
+        Object? probeError;
+        StackTrace? probeStack;
+        unawaited(
+          probeFuture.then(
+            (value) {
+              completed = value;
+              done = true;
+            },
+            onError: (Object error, StackTrace stackTrace) {
+              probeError = error;
+              probeStack = stackTrace;
+              done = true;
+            },
+          ),
+        );
+        while (!done) {
+          if (cancellationToken.isCancelled) {
+            throw const PlatformServiceException(
+              code: 'video_import_cancelled',
+              message: 'Video frame extraction was cancelled.',
+            );
+          }
+          if (deadline.elapsed >= probeTimeout) {
+            throw const PlatformServiceException(
+              code: 'video_probe_timeout',
+              message: 'FFprobe timed out while inspecting the recording.',
+            );
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+        if (probeError != null) {
+          Error.throwWithStackTrace(probeError!, probeStack!);
+        }
+        result = completed!;
+      }
+    } on PlatformServiceException {
+      rethrow;
     } on ProcessException catch (error) {
       throw PlatformServiceException(
         code: 'desktop_video_backend_unavailable',
@@ -554,7 +665,16 @@ class DesktopVideoImportService implements LocalVideoStagingService {
         cause: result.stderr,
       );
     }
-    final decoded = jsonDecode(result.stdout as String);
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(result.stdout as String);
+    } on FormatException catch (error) {
+      throw PlatformServiceException(
+        code: 'video_probe_failed',
+        message: 'FFprobe returned unreadable recording metadata.',
+        cause: error,
+      );
+    }
     final format = decoded is Map ? decoded['format'] : null;
     final durationText = format is Map ? format['duration'] as String? : null;
     final durationSeconds = double.tryParse(durationText ?? '');

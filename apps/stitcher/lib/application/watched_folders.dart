@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:stitcher_platform_api/stitcher_platform_api.dart';
 
 import 'persistence/app_index_repository.dart';
+import 'project_index_bootstrap.dart';
 
 class WatchedFoldersState {
   final List<String> watchedFolders;
@@ -54,6 +55,7 @@ class WatchedFoldersController extends StateNotifier<WatchedFoldersState> {
   StreamSubscription<FolderChange>? _changesSubscription;
   Future<void> _mutationTail = Future<void>.value();
   int _pendingMutations = 0;
+  int _bootstrapGeneration = 1;
 
   late final Future<void> ready;
 
@@ -67,14 +69,33 @@ class WatchedFoldersController extends StateNotifier<WatchedFoldersState> {
       _onFolderChange,
       onError: _onFolderWatchError,
     );
-    ready = _restore();
+    ready = _restore(waitForBootstrap: true);
     _mutationTail = ready;
   }
 
-  Future<void> _restore() async {
+  void applyBootstrap(ProjectIndexBootstrapState bootstrap) {
+    if (bootstrap.phase == ProjectIndexBootstrapPhase.failed) {
+      if (!state.loaded && mounted) {
+        state = state.copyWith(loaded: true);
+      }
+      return;
+    }
+    if (bootstrap.phase != ProjectIndexBootstrapPhase.ready ||
+        bootstrap.generation <= _bootstrapGeneration) {
+      return;
+    }
+    _bootstrapGeneration = bootstrap.generation;
+    _mutationTail = _mutationTail.then(
+      (_) => _restore(waitForBootstrap: false),
+    );
+  }
+
+  Future<void> _restore({required bool waitForBootstrap}) async {
     late final List<String> folders;
     try {
-      await _bootstrapReady;
+      if (waitForBootstrap) {
+        await _bootstrapReady;
+      }
       folders = _normalized(await _repository.listWatchedFolders());
     } catch (_) {
       if (!mounted) return;
@@ -179,6 +200,7 @@ class WatchedFoldersController extends StateNotifier<WatchedFoldersState> {
     if (!mounted) return;
     state = state.copyWith(
       watchedFolders: next,
+      loaded: true,
       revision: state.revision + 1,
       clearError: true,
     );

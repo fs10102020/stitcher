@@ -17,7 +17,10 @@ from verify_release_assets import (
     verify_build_metadata,
     verify_sidecar,
 )
-from verify_release_version import consistency_mismatches
+from verify_release_version import (
+    consistency_mismatches,
+    store_version_code_mismatches,
+)
 
 
 class ReleaseHardeningTests(unittest.TestCase):
@@ -29,11 +32,12 @@ class ReleaseHardeningTests(unittest.TestCase):
         for script in scripts:
             source = script.read_text(encoding="utf-8")
             self.assertIn(
-                '[string]$TimestampUrl = "https://timestamp.digicert.com"',
+                '[string]$TimestampUrl = "https://timestamp.sectigo.com"',
                 source,
             )
             self.assertIn("if ($TimestampUrl -notmatch '^https://')", source)
             self.assertNotIn("TimestampUrl must use HTTP(S)", source)
+            self.assertNotIn("timestamp.digicert.com", source)
 
         workflows = (
             Path(__file__).resolve().parents[2] / ".github" / "workflows" / "release.yml",
@@ -42,8 +46,11 @@ class ReleaseHardeningTests(unittest.TestCase):
         for workflow in workflows:
             source = workflow.read_text(encoding="utf-8")
             self.assertNotIn("http://timestamp.digicert.com", source)
+            self.assertNotIn("https://timestamp.digicert.com", source)
+        release = workflows[0].read_text(encoding="utf-8")
         checks = workflows[1].read_text(encoding="utf-8")
-        self.assertEqual(checks.count('-TimestampUrl "https://timestamp.digicert.com"'), 2)
+        self.assertEqual(release.count('$timestampUrl = "https://timestamp.sectigo.com"'), 2)
+        self.assertEqual(checks.count('-TimestampUrl "https://timestamp.sectigo.com"'), 2)
 
     def test_linux_bundle_gate_requires_release_compatible_cli_and_packages_it(self) -> None:
         script = PACKAGING / "linux" / "package_bundle.sh"
@@ -133,6 +140,31 @@ class ReleaseHardeningTests(unittest.TestCase):
             {"packaging/fdroid/current": "1.2.4"},
         )
         self.assertEqual(mismatches, ["packaging/fdroid/current=1.2.4"])
+
+        with tempfile.TemporaryDirectory() as temporary:
+            fake_root = Path(temporary)
+            store = fake_root / "packaging" / "store" / "STORE_METADATA.json"
+            store.parent.mkdir(parents=True)
+            store.write_text('{"release":{"version":"1.2.3","androidVersionCode":2}}\n', encoding="utf-8")
+            changelog = (
+                fake_root
+                / "apps"
+                / "stitcher"
+                / "android"
+                / "fastlane"
+                / "metadata"
+                / "android"
+                / "en-US"
+                / "changelogs"
+                / "2.txt"
+            )
+            changelog.parent.mkdir(parents=True)
+            changelog.write_text("Release notes.\n", encoding="utf-8")
+            self.assertEqual(store_version_code_mismatches(fake_root, 2), [])
+            drifted = store_version_code_mismatches(fake_root, 3)
+            self.assertEqual(len(drifted), 2)
+            self.assertTrue(any("androidVersionCode" in item for item in drifted))
+            self.assertTrue(any("3.txt" in item for item in drifted))
 
     def test_build_metadata_rejects_internal_version_drift(self) -> None:
         errors: list[str] = []

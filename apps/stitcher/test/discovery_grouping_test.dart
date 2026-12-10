@@ -199,7 +199,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(
-        find.text('The image engine reported: Visual grouping failed safely.'),
+        find.text('Image processing reported: Visual grouping failed safely.'),
         findsOneWidget,
       );
       expect(
@@ -208,6 +208,78 @@ void main() {
       );
     },
   );
+
+  testWidgets('discovery skipped banner renders singular and plural counts', (
+    tester,
+  ) async {
+    for (final (skipped, expectedTitle) in [
+      (
+        const [
+          DiscoverySkippedItem(
+            reference: '/shots/bad.avif',
+            displayName: 'bad.avif',
+            code: 'unsupported_media_type',
+            message: 'Unsupported image format.',
+          ),
+        ],
+        '1 screenshot could not be read',
+      ),
+      (
+        const [
+          DiscoverySkippedItem(
+            reference: '/shots/bad1.avif',
+            displayName: 'bad1.avif',
+            code: 'unsupported_media_type',
+            message: 'Unsupported image format.',
+          ),
+          DiscoverySkippedItem(
+            reference: '/shots/bad2.png',
+            displayName: 'bad2.png',
+            code: 'media_too_large',
+            message: 'Image exceeds size cap.',
+          ),
+          DiscoverySkippedItem(
+            reference: '/shots/bad3.png',
+            displayName: 'bad3.png',
+            code: 'unreadable',
+            message: 'Image could not be decoded.',
+          ),
+        ],
+        '3 screenshots could not be read',
+      ),
+    ]) {
+      final services = PlatformServiceBundle(
+        platform: StitchPlatform.linux,
+        platformLabel: 'Test Linux',
+        capabilities: const {PlatformCapability.canDiscoverScreenshots},
+        mediaDiscoveryService: _SkippedDiscoveryService(skipped),
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          key: ValueKey(expectedTitle),
+          overrides: [
+            platformServicesProvider.overrideWithValue(services),
+            stitchEngineProvider.overrideWithValue(
+              _CompletedGroupingGateway(_groupingResult),
+            ),
+          ],
+          child: const MaterialApp(
+            localizationsDelegates: [
+              AppLocalizations.delegate,
+              GlobalMaterialLocalizations.delegate,
+              GlobalWidgetsLocalizations.delegate,
+              GlobalCupertinoLocalizations.delegate,
+            ],
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(body: DiscoveryScreen(embedded: true)),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text(expectedTitle), findsOneWidget);
+    }
+  });
 
   test(
     'disposing active discovery cancels its Rust grouping operation',
@@ -395,6 +467,18 @@ class _DiscoveryService implements MediaDiscoveryService {
     int limit = 20,
     List<String> additionalFolders = const [],
   }) async => const ScreenshotDiscoveryResult(assets: _assets);
+}
+
+class _SkippedDiscoveryService implements MediaDiscoveryService {
+  final List<DiscoverySkippedItem> skipped;
+
+  const _SkippedDiscoveryService(this.skipped);
+
+  @override
+  Future<ScreenshotDiscoveryResult> discoverRecentScreenshots({
+    int limit = 20,
+    List<String> additionalFolders = const [],
+  }) async => ScreenshotDiscoveryResult(assets: const [], skipped: skipped);
 }
 
 class _CompletedGroupingGateway extends UnavailableStitchEngineGateway {

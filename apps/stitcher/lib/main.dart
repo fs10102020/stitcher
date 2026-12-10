@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -41,7 +43,10 @@ Future<void> runStitcherApp({
   runApp(
     ProviderScope(
       overrides: [
-        platformServicesProvider.overrideWithValue(services),
+        platformServicesProvider.overrideWith((ref) {
+          ref.onDispose(() => unawaited(services.dispose()));
+          return services;
+        }),
         startupImportAssetsProvider.overrideWithValue(
           startupAssets ?? const [],
         ),

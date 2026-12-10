@@ -38,7 +38,11 @@ abstract interface class DesktopClipboardImageSource {
 }
 
 class SystemDesktopClipboardImageSource implements DesktopClipboardImageSource {
-  const SystemDesktopClipboardImageSource();
+  final Duration transferTimeout;
+
+  const SystemDesktopClipboardImageSource({
+    this.transferTimeout = const Duration(seconds: 15),
+  });
 
   @override
   Future<DesktopClipboardStagedFile?> stageImage(
@@ -70,6 +74,16 @@ class SystemDesktopClipboardImageSource implements DesktopClipboardImageSource {
         destination,
         extension: 'jpg',
         mimeType: 'image/jpeg',
+        maximumBytes: maximumBytes,
+      );
+    }
+    if (reader.canProvide(Formats.webp)) {
+      return _stageFormat(
+        reader,
+        Formats.webp,
+        destination,
+        extension: 'webp',
+        mimeType: 'image/webp',
         maximumBytes: maximumBytes,
       );
     }
@@ -141,7 +155,15 @@ class SystemDesktopClipboardImageSource implements DesktopClipboardImageSource {
       synthesizeFilesFromURIs: true,
     );
     if (progress == null && !result.isCompleted) result.complete(null);
-    return result.future;
+    return result.future.timeout(
+      transferTimeout,
+      onTimeout: () {
+        throw const PlatformServiceException(
+          code: 'clipboard_image_timeout',
+          message: 'Timed out while reading the image from the clipboard.',
+        );
+      },
+    );
   }
 }
 
@@ -202,11 +224,15 @@ class DesktopTemporaryAssetService implements TemporaryAssetService {
     for (final candidate in localPaths.toSet()) {
       final path = p.normalize(p.absolute(candidate));
       if (!p.isWithin(root, path)) continue;
-      final file = File(path);
-      if (!await file.exists()) continue;
-      await file.delete();
-      released += 1;
-      await _pruneEmptyParents(root, p.dirname(path));
+      try {
+        final type = await FileSystemEntity.type(path, followLinks: false);
+        if (type != FileSystemEntityType.file) continue;
+        await File(path).delete();
+        released += 1;
+        await _pruneEmptyParents(root, p.dirname(path));
+      } on FileSystemException {
+        // Isolate per-file cleanup failures so remaining temporary files are still released.
+      }
     }
     return released;
   }

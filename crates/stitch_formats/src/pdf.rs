@@ -4,7 +4,10 @@ use std::path::Path;
 
 use flate2::write::ZlibEncoder;
 
+use crate::color::{linear_to_srgb, srgb_to_linear};
 use crate::{FormatError, FormatResult};
+
+const PDF_RGB_BUFFER_CAPACITY: usize = 16 * 1024;
 
 pub const MAX_PDF_PAGE_POINTS: f64 = 14_400.0;
 type RgbaWriter = Box<dyn FnMut(&mut dyn Write) -> FormatResult<()>>;
@@ -290,13 +293,32 @@ fn flatten_page_to_spool(page: &mut PdfPageSource, file: &mut File) -> FormatRes
 }
 
 /// Writes an RGBA stream to the zlib encoder as RGB, compositing alpha over a
-/// white background so the rendered page matches a straight-RGBA composite.
+/// white background in linear light and batching output writes to reduce
+/// syscall / zlib framing overhead.
 struct RgbaToRgb<'a, W: Write> {
     inner: &'a mut W,
     pending: [u8; 4],
     pending_len: usize,
+    rgb_buffer: Vec<u8>,
     rgba_bytes: u64,
     expected_rgba: u64,
+}
+
+#[inline]
+fn composite_rgba_over_white_linear(red: u8, green: u8, blue: u8, alpha: u8) -> [u8; 3] {
+    if alpha == 255 {
+        return [red, green, blue];
+    }
+    if alpha == 0 {
+        return [255, 255, 255];
+    }
+    let a = f64::from(alpha) / 255.0;
+    let inv = 1.0 - a;
+    [
+        linear_to_srgb(srgb_to_linear(red) * a + inv),
+        linear_to_srgb(srgb_to_linear(green) * a + inv),
+        linear_to_srgb(srgb_to_linear(blue) * a + inv),
+    ]
 }
 
 impl<W: Write> RgbaToRgb<'_, W> {
@@ -305,46 +327,71 @@ impl<W: Write> RgbaToRgb<'_, W> {
             inner,
             pending: [0; 4],
             pending_len: 0,
+            rgb_buffer: Vec::with_capacity(PDF_RGB_BUFFER_CAPACITY),
             rgba_bytes: 0,
             expected_rgba,
         }
     }
 
-    fn finish(self) -> std::io::Result<()> {
+    fn flush_rgb_buffer(&mut self) -> std::io::Result<()> {
+        if !self.rgb_buffer.is_empty() {
+            self.inner.write_all(&self.rgb_buffer)?;
+            self.rgb_buffer.clear();
+        }
+        Ok(())
+    }
+
+    fn push_rgba_pixel(&mut self, pixel: [u8; 4]) -> std::io::Result<()> {
+        let rgb = composite_rgba_over_white_linear(pixel[0], pixel[1], pixel[2], pixel[3]);
+        self.rgb_buffer.extend_from_slice(&rgb);
+        if self.rgb_buffer.len() >= PDF_RGB_BUFFER_CAPACITY {
+            self.flush_rgb_buffer()?;
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> std::io::Result<()> {
         if self.pending_len != 0 || self.rgba_bytes != self.expected_rgba {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "PDF page pixel stream ended mid-pixel",
             ));
         }
-        Ok(())
+        self.flush_rgb_buffer()
     }
 }
 
 impl<W: Write> Write for RgbaToRgb<'_, W> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        let mut written = 0usize;
-        for byte in bytes {
-            self.pending[self.pending_len] = *byte;
-            self.pending_len += 1;
-            self.rgba_bytes = self.rgba_bytes.saturating_add(1);
+        let mut cursor = bytes;
+        if self.pending_len > 0 {
+            let needed = 4 - self.pending_len;
+            let take = needed.min(cursor.len());
+            self.pending[self.pending_len..self.pending_len + take]
+                .copy_from_slice(&cursor[..take]);
+            self.pending_len += take;
+            cursor = &cursor[take..];
             if self.pending_len == 4 {
-                let [red, green, blue, alpha] = self.pending;
-                let alpha = u16::from(alpha);
-                let rgb = [
-                    ((u16::from(red) * alpha + 255 * (255 - alpha) + 127) / 255) as u8,
-                    ((u16::from(green) * alpha + 255 * (255 - alpha) + 127) / 255) as u8,
-                    ((u16::from(blue) * alpha + 255 * (255 - alpha) + 127) / 255) as u8,
-                ];
-                self.inner.write_all(&rgb)?;
+                let pixel = self.pending;
                 self.pending_len = 0;
+                self.push_rgba_pixel(pixel)?;
             }
-            written += 1;
         }
-        Ok(written)
+        let chunks = cursor.chunks_exact(4);
+        let remainder = chunks.remainder();
+        for chunk in chunks {
+            self.push_rgba_pixel([chunk[0], chunk[1], chunk[2], chunk[3]])?;
+        }
+        if !remainder.is_empty() {
+            self.pending[..remainder.len()].copy_from_slice(remainder);
+            self.pending_len = remainder.len();
+        }
+        self.rgba_bytes = self.rgba_bytes.saturating_add(bytes.len() as u64);
+        Ok(bytes.len())
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
+        self.flush_rgb_buffer()?;
         self.inner.flush()
     }
 }
@@ -444,5 +491,32 @@ mod tests {
         .expect_err("empty PDF should be rejected");
 
         assert!(error.to_string().contains("without pages"));
+    }
+
+    #[test]
+    fn rgba_to_rgb_composites_alpha_over_white_in_linear_light() {
+        let mut out = Vec::new();
+        let mut adapter = RgbaToRgb::new(&mut out, 12);
+        // Feed across unaligned write boundaries to exercise pending buffer handling.
+        let rgba: [u8; 12] = [
+            0, 0, 0, 128, // 50% black over white -> linear 0.498 -> sRGB ~188 (not gamma 127)
+            10, 20, 30, 255, // opaque pass-through
+            40, 50, 60, 0, // fully transparent -> white
+        ];
+        adapter.write_all(&rgba[..2]).expect("first partial write");
+        adapter
+            .write_all(&rgba[2..7])
+            .expect("second partial write");
+        adapter.write_all(&rgba[7..]).expect("final write");
+        adapter.finish().expect("finish RGB stream");
+
+        assert_eq!(out.len(), 9);
+        assert!(
+            (186..=190).contains(&out[0]) && out[0] == out[1] && out[1] == out[2],
+            "50% alpha black over white must composite in linear light (~188), got {:?}",
+            &out[..3]
+        );
+        assert_eq!(&out[3..6], &[10, 20, 30]);
+        assert_eq!(&out[6..9], &[255, 255, 255]);
     }
 }

@@ -172,6 +172,7 @@ Future<Map<String, Object?>> _measureExport(
   final extension = switch (format) {
     ExportFormat.png => 'png',
     ExportFormat.jpeg => 'jpg',
+    ExportFormat.webp => 'webp',
     ExportFormat.pdf => 'pdf',
     ExportFormat.slicedPng => 'slices',
   };
@@ -274,6 +275,13 @@ void _validateExport(ExportFormat format, String destination) {
       _require(
         _readPrefix(file, 2) == 'ffd8' && _readSuffix(file, 2) == 'ffd9',
         'JPEG export markers were invalid.',
+      );
+    case ExportFormat.webp:
+      final file = File(destination);
+      _require(file.lengthSync() > 12, 'WebP export was empty.');
+      _require(
+        _readAt(file, 0, 4) == '52494646' && _readAt(file, 8, 4) == '57454250',
+        'WebP export container header was invalid.',
       );
     case ExportFormat.pdf:
       final file = File(destination);

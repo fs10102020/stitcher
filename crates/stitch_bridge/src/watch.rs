@@ -35,6 +35,10 @@ struct WatchRegistration {
 /// does not spam the polled queue.
 const EVENT_DEBOUNCE: Duration = Duration::from_millis(300);
 
+/// Hard upper bound on concurrently active OS watchers so forgotten handles
+/// cannot exhaust inotify or file-descriptor limits.
+const MAX_ACTIVE_WATCHES: usize = 32;
+
 /// Push an event onto the bounded queue, coalescing burst events for the same
 /// path within [`EVENT_DEBOUNCE`]: identical kinds are deduplicated and later
 /// kinds replace earlier ones so the consumer sees one change per burst.
@@ -141,6 +145,13 @@ fn watches() -> &'static Mutex<HashMap<Uuid, WatchRegistration>> {
 }
 
 pub fn start_folder_watch(paths: Vec<String>) -> Result<FolderWatchHandle, BridgeError> {
+    start_folder_watch_with_limit(paths, MAX_ACTIVE_WATCHES)
+}
+
+fn start_folder_watch_with_limit(
+    paths: Vec<String>,
+    max_active_watches: usize,
+) -> Result<FolderWatchHandle, BridgeError> {
     if paths.is_empty() {
         return Err(BridgeError::recoverable(
             "watchFoldersEmpty",
@@ -155,23 +166,39 @@ pub fn start_folder_watch(paths: Vec<String>) -> Result<FolderWatchHandle, Bridg
             ));
         }
     }
+    {
+        let registry = watches()
+            .lock()
+            .map_err(|_| BridgeError::new("watchRegistryPoisoned", "watch registry failed"))?;
+        if registry.len() >= max_active_watches {
+            return Err(BridgeError::recoverable(
+                "watch_limit",
+                format!("at most {max_active_watches} active folder watches are supported"),
+            ));
+        }
+    }
 
     let id = Uuid::new_v4();
     let events = Arc::new(Mutex::new(VecDeque::new()));
     let callback_events = Arc::clone(&events);
     let mut watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
         let event = match result {
-            Ok(event) => FolderChangeEvent {
-                paths: event
-                    .paths
-                    .into_iter()
-                    .filter(|path| is_supported_image(path))
-                    .map(|path| path.to_string_lossy().into_owned())
-                    .collect(),
-                kind: wire_event_kind(&event.kind).into(),
-                error: None,
-                created_at_utc: Utc::now(),
-            },
+            Ok(event) => {
+                if should_ignore_event_kind(&event.kind) {
+                    return;
+                }
+                FolderChangeEvent {
+                    paths: event
+                        .paths
+                        .into_iter()
+                        .filter(|path| is_supported_image(path))
+                        .map(|path| path.to_string_lossy().into_owned())
+                        .collect(),
+                    kind: wire_event_kind(&event.kind).into(),
+                    error: None,
+                    created_at_utc: Utc::now(),
+                }
+            }
             Err(error) => FolderChangeEvent {
                 paths: Vec::new(),
                 kind: "error".into(),
@@ -197,16 +224,22 @@ pub fn start_folder_watch(paths: Vec<String>) -> Result<FolderWatchHandle, Bridg
             })?;
     }
 
-    watches()
+    let mut registry = watches()
         .lock()
-        .map_err(|_| BridgeError::new("watchRegistryPoisoned", "watch registry failed"))?
-        .insert(
-            id,
-            WatchRegistration {
-                _watcher: watcher,
-                events,
-            },
-        );
+        .map_err(|_| BridgeError::new("watchRegistryPoisoned", "watch registry failed"))?;
+    if registry.len() >= max_active_watches {
+        return Err(BridgeError::recoverable(
+            "watch_limit",
+            format!("at most {max_active_watches} active folder watches are supported"),
+        ));
+    }
+    registry.insert(
+        id,
+        WatchRegistration {
+            _watcher: watcher,
+            events,
+        },
+    );
     Ok(FolderWatchHandle {
         watch_id: id.to_string(),
     })
@@ -247,6 +280,10 @@ fn parse_watch_id(value: &str) -> Result<Uuid, BridgeError> {
         .map_err(|_| BridgeError::recoverable("invalidWatchId", "watch ID is not a valid UUID"))
 }
 
+fn should_ignore_event_kind(kind: &EventKind) -> bool {
+    matches!(kind, EventKind::Access(_))
+}
+
 /// Maps notify's nested, backend-specific event kinds to the small stable
 /// vocabulary exposed over the Flutter bridge.
 fn wire_event_kind(kind: &EventKind) -> &'static str {
@@ -265,20 +302,26 @@ fn is_supported_image(path: &Path) -> bool {
         .is_some_and(|extension| {
             matches!(
                 extension.to_ascii_lowercase().as_str(),
-                "png" | "jpg" | "jpeg"
+                "png" | "jpg" | "jpeg" | "webp"
             )
         })
 }
 
 #[cfg(test)]
 mod tests {
-    use notify::event::{CreateKind, ModifyKind, RemoveKind};
+    use std::fs;
+    use std::time::Instant;
+
+    use notify::event::{AccessKind, CreateKind, ModifyKind, RemoveKind};
     use tempfile::tempdir;
 
     use super::*;
 
+    static TEST_WATCH_SERIAL: Mutex<()> = Mutex::new(());
+
     #[test]
     fn folder_watch_lifecycle_is_explicit() {
+        let _serial = TEST_WATCH_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let directory = tempdir().expect("temporary directory");
         let handle = start_folder_watch(vec![directory.path().to_string_lossy().into_owned()])
             .expect("watch should start");
@@ -326,8 +369,105 @@ mod tests {
     fn folder_watch_filters_to_compiled_image_codecs() {
         assert!(is_supported_image(Path::new("capture.png")));
         assert!(is_supported_image(Path::new("capture.JPEG")));
-        assert!(!is_supported_image(Path::new("capture.webp")));
+        assert!(is_supported_image(Path::new("capture.webp")));
+        assert!(is_supported_image(Path::new("capture.WEBP")));
         assert!(!is_supported_image(Path::new("capture.gif")));
+    }
+
+    #[test]
+    fn folder_watch_ignores_access_noise_events() {
+        assert!(should_ignore_event_kind(&EventKind::Access(
+            AccessKind::Any
+        )));
+        assert!(!should_ignore_event_kind(&EventKind::Create(
+            CreateKind::File
+        )));
+        assert!(!should_ignore_event_kind(&EventKind::Modify(
+            ModifyKind::Any
+        )));
+        assert!(!should_ignore_event_kind(&EventKind::Remove(
+            RemoveKind::File
+        )));
+    }
+
+    #[test]
+    fn folder_watch_enforces_active_watch_limit() {
+        let _serial = TEST_WATCH_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let directory = tempdir().expect("temporary directory");
+        let path = directory.path().to_string_lossy().into_owned();
+        let baseline = watches().lock().expect("watches lock").len();
+        let limit = baseline + 2;
+
+        let first = start_folder_watch_with_limit(vec![path.clone()], limit)
+            .expect("first watch within limit");
+        let second = start_folder_watch_with_limit(vec![path.clone()], limit)
+            .expect("second watch within limit");
+        let overflow = start_folder_watch_with_limit(vec![path], limit)
+            .expect_err("watch above limit must fail");
+
+        stop_folder_watch(first.watch_id).expect("stop first watch");
+        stop_folder_watch(second.watch_id).expect("stop second watch");
+
+        assert_eq!(overflow.code, "watch_limit");
+        assert!(overflow.recoverable);
+    }
+
+    #[test]
+    fn folder_watch_delivers_real_filesystem_events_and_filters_non_images() {
+        let _serial = TEST_WATCH_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let directory = tempdir().expect("temporary directory");
+        let root = directory
+            .path()
+            .canonicalize()
+            .unwrap_or_else(|_| directory.path().to_path_buf());
+        let handle = start_folder_watch(vec![root.to_string_lossy().into_owned()])
+            .expect("watch should start");
+
+        let png_path = root.join("shot.png");
+        let webp_path = root.join("shot.webp");
+        let txt_path = root.join("ignore.txt");
+        fs::write(&txt_path, b"not an image").expect("write text file");
+        fs::write(&png_path, b"png-bytes").expect("write png file");
+        fs::write(&webp_path, b"webp-bytes").expect("write webp file");
+
+        let expected_png = normalize_path(&png_path.to_string_lossy());
+        let expected_webp = normalize_path(&webp_path.to_string_lossy());
+        let ignored_txt = normalize_path(&txt_path.to_string_lossy());
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut saw_png = false;
+        let mut saw_webp = false;
+        let mut saw_txt = false;
+        let mut saw_access = false;
+        while Instant::now() < deadline && !(saw_png && saw_webp) {
+            let events =
+                poll_folder_watch(handle.watch_id.clone()).expect("poll active folder watch");
+            for event in events {
+                if event.kind == "access" {
+                    saw_access = true;
+                }
+                for path in event.paths {
+                    let normalized = normalize_path(&path);
+                    if normalized == expected_png {
+                        saw_png = true;
+                    } else if normalized == expected_webp {
+                        saw_webp = true;
+                    } else if normalized == ignored_txt {
+                        saw_txt = true;
+                    }
+                }
+            }
+            if !(saw_png && saw_webp) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        stop_folder_watch(handle.watch_id).expect("stop watch");
+
+        assert!(saw_png, "expected real notify event for shot.png");
+        assert!(saw_webp, "expected real notify event for shot.webp");
+        assert!(!saw_txt, "non-image file should be filtered out");
+        assert!(!saw_access, "access events should be filtered out");
     }
 
     fn change(paths: Vec<&str>, kind: &str, created_at_utc: DateTime<Utc>) -> FolderChangeEvent {

@@ -65,32 +65,35 @@ fn phase_correlate_impl(
     img2: &GrayImage,
     collect_map: bool,
 ) -> PhaseCorrelationResult {
-    let width = img1.width().min(img2.width()) as usize;
-    let height = img1.height().min(img2.height()) as usize;
-    if width == 0 || height == 0 {
+    let w1 = img1.width() as usize;
+    let h1 = img1.height() as usize;
+    let w2 = img2.width() as usize;
+    let h2 = img2.height() as usize;
+    if w1 == 0 || h1 == 0 || w2 == 0 || h2 == 0 {
         return PhaseCorrelationResult::empty();
     }
 
+    let width = w1.max(w2);
     let Some(fft_width) = width.checked_next_power_of_two() else {
         return PhaseCorrelationResult::empty();
     };
-    // Pad vertically to at least twice the sampled height. This makes the
-    // vertical result a linear displacement over the full plausible overlap
-    // range instead of wrapping scrolls larger than half an image.
-    let Some(double_height) = height.checked_mul(2) else {
+    // Pad vertically to at least `h1 + h2` without truncating either frame so
+    // mixed-height screenshots preserve the taller frame's full content and
+    // linear vertical displacements never wrap around.
+    let Some(sum_height) = h1.checked_add(h2) else {
         return PhaseCorrelationResult::empty();
     };
-    let Some(fft_height) = double_height.checked_next_power_of_two() else {
+    let Some(fft_height) = sum_height.checked_next_power_of_two() else {
         return PhaseCorrelationResult::empty();
     };
     let Some(sample_count) = fft_width.checked_mul(fft_height) else {
         return PhaseCorrelationResult::empty();
     };
 
-    let mean1 = image_mean(img1, width, height);
-    let mean2 = image_mean(img2, width, height);
-    let mut spectrum1 = windowed_input(img1, width, height, fft_width, fft_height, mean1);
-    let mut spectrum2 = windowed_input(img2, width, height, fft_width, fft_height, mean2);
+    let mean1 = image_mean(img1, w1, h1);
+    let mean2 = image_mean(img2, w2, h2);
+    let mut spectrum1 = windowed_input(img1, w1, h1, fft_width, fft_height, mean1);
+    let mut spectrum2 = windowed_input(img2, w2, h2, fft_width, fft_height, mean2);
 
     fft_2d(&mut spectrum1, fft_width, fft_height, false);
     fft_2d(&mut spectrum2, fft_width, fft_height, false);
@@ -150,15 +153,61 @@ fn local_peaks(
     normalization: f64,
     limit: usize,
 ) -> Vec<PhasePeak> {
-    let mut candidates: Vec<(usize, f64)> = spectrum
-        .iter()
-        .enumerate()
-        .map(|(index, value)| (index, (value.re * normalization).max(0.0)))
-        .collect();
-    candidates.sort_by(|left, right| right.1.total_cmp(&left.1));
+    if width == 0 || height == 0 || limit == 0 {
+        return Vec::new();
+    }
+    // Extract positive 3x3 wrapped local maxima before sorting instead of
+    // sorting the entire FFT plane. This avoids O(N log N) sorting overhead
+    // and suppresses shoulder artifacts next to sharp peaks.
+    let mut maxima: Vec<(usize, f64)> = Vec::new();
+    for row in 0..height {
+        let prev_row = if row == 0 { height - 1 } else { row - 1 };
+        let next_row = if row + 1 == height { 0 } else { row + 1 };
+        let row_offset = row * width;
+        let prev_offset = prev_row * width;
+        let next_offset = next_row * width;
+        for column in 0..width {
+            let value = spectrum[row_offset + column].re * normalization;
+            if value <= 0.0 {
+                continue;
+            }
+            let prev_col = if column == 0 { width - 1 } else { column - 1 };
+            let next_col = if column + 1 == width { 0 } else { column + 1 };
+
+            let n0 = spectrum[prev_offset + prev_col].re * normalization;
+            let n1 = spectrum[prev_offset + column].re * normalization;
+            let n2 = spectrum[prev_offset + next_col].re * normalization;
+            let n3 = spectrum[row_offset + prev_col].re * normalization;
+            let n4 = spectrum[row_offset + next_col].re * normalization;
+            let n5 = spectrum[next_offset + prev_col].re * normalization;
+            let n6 = spectrum[next_offset + column].re * normalization;
+            let n7 = spectrum[next_offset + next_col].re * normalization;
+
+            // Break flat-plateau ties deterministically by keeping only the
+            // first cell in scan order (strictly greater than earlier
+            // neighbors, greater-or-equal than later neighbors).
+            if value > n0
+                && value > n1
+                && value > n2
+                && value > n3
+                && value >= n4
+                && value >= n5
+                && value >= n6
+                && value >= n7
+            {
+                maxima.push((row_offset + column, value));
+            }
+        }
+    }
+    maxima.sort_by(|left, right| {
+        right
+            .1
+            .total_cmp(&left.1)
+            .then_with(|| left.0.cmp(&right.0))
+    });
 
     let mut selected = Vec::with_capacity(limit);
-    for (index, value) in candidates {
+    for (index, value) in maxima {
         let row = index / width;
         let column = index % width;
         if selected.iter().any(|peak: &PhasePeak| {
@@ -205,22 +254,35 @@ fn windowed_input(
     mean: f64,
 ) -> Vec<Complex<f64>> {
     let mut output = vec![Complex::new(0.0, 0.0); fft_width * fft_height];
+    let window_x: Vec<f64> = (0..width).map(|x| tukey_window(x, width)).collect();
     for y in 0..height {
-        let window_y = hamming(y, height);
-        for x in 0..width {
-            let window_x = hamming(x, width);
+        let window_y = tukey_window(y, height);
+        let row_offset = y * fft_width;
+        for (x, &wx) in window_x.iter().enumerate() {
             let value = f64::from(image.get_pixel(x as u32, y as u32).0[0]) - mean;
-            output[y * fft_width + x] = Complex::new(value * window_x * window_y, 0.0);
+            output[row_offset + x] = Complex::new(value * wx * window_y, 0.0);
         }
     }
     output
 }
 
-fn hamming(index: usize, length: usize) -> f64 {
+/// Tapered cosine window (Tukey-Hamming blend) that suppresses FFT boundary
+/// discontinuities while retaining unit gain across the inner 84% of the frame
+/// so small 10-20% overlaps near the top/bottom edges preserve strong signal.
+fn tukey_window(index: usize, length: usize) -> f64 {
     if length <= 1 {
         return 1.0;
     }
-    0.54 - 0.46 * (2.0 * std::f64::consts::PI * index as f64 / (length - 1) as f64).cos()
+    const TAPER_FRACTION: f64 = 0.16;
+    let position = index as f64 / (length - 1) as f64;
+    let half_taper = TAPER_FRACTION * 0.5;
+    if position < half_taper {
+        0.54 - 0.46 * (std::f64::consts::PI * position / half_taper).cos()
+    } else if position > 1.0 - half_taper {
+        0.54 - 0.46 * (std::f64::consts::PI * (1.0 - position) / half_taper).cos()
+    } else {
+        1.0
+    }
 }
 
 fn fft_plan(length: usize, inverse: bool) -> Arc<dyn Fft<f64>> {
@@ -243,14 +305,35 @@ fn fft_2d(values: &mut [Complex<f64>], width: usize, height: usize, inverse: boo
         .for_each(|row| row_fft.process(row));
 
     let column_fft = fft_plan(height, inverse);
-    let mut column = vec![Complex::new(0.0, 0.0); height];
-    for x in 0..width {
-        for y in 0..height {
-            column[y] = values[y * width + x];
+    let mut transposed = vec![Complex::new(0.0, 0.0); width * height];
+    const TILE: usize = 32;
+    for tile_y in (0..height).step_by(TILE) {
+        let max_y = (tile_y + TILE).min(height);
+        for tile_x in (0..width).step_by(TILE) {
+            let max_x = (tile_x + TILE).min(width);
+            for y in tile_y..max_y {
+                let src_row = y * width;
+                for x in tile_x..max_x {
+                    transposed[x * height + y] = values[src_row + x];
+                }
+            }
         }
-        column_fft.process(&mut column);
-        for y in 0..height {
-            values[y * width + x] = column[y];
+    }
+
+    transposed
+        .par_chunks_mut(height)
+        .for_each(|column| column_fft.process(column));
+
+    for tile_x in (0..width).step_by(TILE) {
+        let max_x = (tile_x + TILE).min(width);
+        for tile_y in (0..height).step_by(TILE) {
+            let max_y = (tile_y + TILE).min(height);
+            for x in tile_x..max_x {
+                let src_col = x * height;
+                for y in tile_y..max_y {
+                    values[y * width + x] = transposed[src_col + y];
+                }
+            }
         }
     }
 }
@@ -335,5 +418,20 @@ mod tests {
         assert!(result.peaks.windows(2).all(|peaks| {
             peaks[0].peak_y != peaks[1].peak_y || peaks[0].peak_x != peaks[1].peak_x
         }));
+    }
+
+    #[test]
+    fn phase_correlation_handles_mixed_height_without_truncating_bottom_overlap() {
+        let document = patterned_image(96, 260);
+        // `above` is 200px tall; `below` is only 100px tall and overlaps the
+        // bottom 60 rows of `above` (y = 140..200). Truncating `above` to
+        // `min(200, 100) = 100` would completely erase the overlap.
+        let above = crop(&document, 0, 0, 96, 200);
+        let below = crop(&document, 0, 140, 96, 100);
+
+        let result = phase_correlate_peak(&above, &below);
+
+        assert!((result.peak_y - 140).abs() <= 1, "result={result:?}");
+        assert_eq!(result.peak_x, 0);
     }
 }

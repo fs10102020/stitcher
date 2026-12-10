@@ -4,6 +4,8 @@
 //! decoded frames and feeds one pair at a time through the screenshot alignment
 //! pipeline, so its image-memory use does not grow with the recording length.
 
+use std::collections::HashMap;
+
 use image::{DynamicImage, GenericImageView, Pixel};
 use serde::{Deserialize, Serialize};
 
@@ -216,6 +218,7 @@ pub fn select_video_keyframes_cancellable(
             raw_segment,
             frames,
             options,
+            &motion.cached_alignments,
             &is_cancelled,
             &mut selected_flags,
             &mut segments,
@@ -253,6 +256,7 @@ struct MotionAnalysis {
     segments: Vec<RawSegment>,
     boundaries: Vec<VideoBoundary>,
     pair_decisions: Vec<VideoPairDecision>,
+    cached_alignments: HashMap<(usize, usize), AlignmentResult>,
     removed_duplicate_count: usize,
 }
 
@@ -292,6 +296,7 @@ fn analyze_motion(
     let mut segments = Vec::new();
     let mut boundaries = Vec::new();
     let mut pair_decisions = Vec::with_capacity(frames.len().saturating_sub(1));
+    let mut cached_alignments = HashMap::with_capacity(frames.len().saturating_sub(1));
     let mut removed_duplicate_count = 0;
     let mut current_segment = RawSegment {
         direction: VideoScrollDirection::Unknown,
@@ -368,6 +373,7 @@ fn analyze_motion(
             frames[current].image,
             &options.alignment_options,
         )?;
+        cached_alignments.insert((from, current), alignment.clone());
         check_cancelled(is_cancelled)?;
         let overlap_ratio =
             frame_overlap_ratio(&alignment, frames[from].image, frames[current].image);
@@ -487,6 +493,7 @@ fn analyze_motion(
         segments,
         boundaries,
         pair_decisions,
+        cached_alignments,
         removed_duplicate_count,
     })
 }
@@ -499,6 +506,7 @@ fn select_segment_keyframes(
     raw_segment: &RawSegment,
     frames: &[DecodedVideoFrame<'_>],
     options: &VideoKeyframeOptions,
+    cached_alignments: &HashMap<(usize, usize), AlignmentResult>,
     is_cancelled: &impl Fn() -> bool,
     selected_flags: &mut [bool],
     segments: &mut Vec<VideoSegment>,
@@ -518,7 +526,8 @@ fn select_segment_keyframes(
         check_cancelled(is_cancelled)?;
         let from = raw_segment.frame_indices[anchor_position];
         let to = raw_segment.frame_indices[position];
-        let assessment = assess_keyframe_candidate(from, to, frames, options, is_cancelled)?;
+        let assessment =
+            assess_keyframe_candidate(from, to, frames, options, cached_alignments, is_cancelled)?;
         let terminal = position + 1 == raw_segment.frame_indices.len();
 
         if let Some(ref assessment) = assessment {
@@ -662,17 +671,22 @@ fn assess_keyframe_candidate(
     to: usize,
     frames: &[DecodedVideoFrame<'_>],
     options: &VideoKeyframeOptions,
+    cached_alignments: &HashMap<(usize, usize), AlignmentResult>,
     is_cancelled: &impl Fn() -> bool,
 ) -> Result<Option<CandidateAssessment>, StitchError> {
     if !matching_geometry(frames[from].image, frames[to].image) {
         return Ok(None);
     }
     check_cancelled(is_cancelled)?;
-    let alignment = align_pair(
-        frames[from].image,
-        frames[to].image,
-        &options.alignment_options,
-    )?;
+    let alignment = if let Some(cached) = cached_alignments.get(&(from, to)) {
+        cached.clone()
+    } else {
+        align_pair(
+            frames[from].image,
+            frames[to].image,
+            &options.alignment_options,
+        )?
+    };
     check_cancelled(is_cancelled)?;
     let overlap_ratio = frame_overlap_ratio(&alignment, frames[from].image, frames[to].image);
     let direction = direction_for_offset(alignment.offset_y, options.minimum_motion_pixels);
@@ -1120,5 +1134,335 @@ mod tests {
         let error = select_video_keyframes(&frames, &test_options()).expect_err("invalid input");
 
         assert!(matches!(error, StitchError::AlignmentFailed(_)));
+    }
+
+    #[test]
+    fn analyze_motion_caches_consecutive_alignments_for_keyframe_selection() {
+        let source = document(96, 200);
+        let images = [crop(&source, 0), crop(&source, 32), crop(&source, 64)];
+        let frames: Vec<_> = images
+            .iter()
+            .enumerate()
+            .map(|(index, image)| DecodedVideoFrame {
+                timestamp_ms: index as u64 * 100,
+                image,
+            })
+            .collect();
+        let options = test_options();
+        let motion = analyze_motion(&frames, &options, &|| false).expect("motion analysis");
+
+        assert!(motion.cached_alignments.contains_key(&(0, 1)));
+        assert!(motion.cached_alignments.contains_key(&(1, 2)));
+        let cached = motion.cached_alignments[&(0, 1)].clone();
+        let assessed =
+            assess_keyframe_candidate(0, 1, &frames, &options, &motion.cached_alignments, &|| {
+                false
+            })
+            .expect("assess cached pair")
+            .expect("matching geometry");
+        assert_eq!(assessed.alignment.offset_y, cached.offset_y);
+        assert_eq!(assessed.alignment.status, cached.status);
+
+        // Exercise cache miss and geometry mismatch paths in assess_keyframe_candidate.
+        let empty_cache = HashMap::new();
+        let uncached = assess_keyframe_candidate(0, 1, &frames, &options, &empty_cache, &|| false)
+            .expect("assess uncached pair")
+            .expect("matching geometry");
+        assert_eq!(uncached.alignment.offset_y, cached.offset_y);
+
+        let smaller = DynamicImage::ImageLuma8(document(64, 128));
+        let mismatched = [
+            DecodedVideoFrame {
+                timestamp_ms: 0,
+                image: &images[0],
+            },
+            DecodedVideoFrame {
+                timestamp_ms: 100,
+                image: &smaller,
+            },
+        ];
+        assert!(
+            assess_keyframe_candidate(0, 1, &mismatched, &options, &empty_cache, &|| false)
+                .expect("mismatched geometry should return Ok(None)")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn select_video_keyframes_handles_empty_input_default_options_and_validation_errors() {
+        let defaults = VideoKeyframeOptions::default();
+        assert_eq!(defaults.minimum_motion_pixels, 3);
+        assert_eq!(defaults.pause_duration_ms, 500);
+        assert!(!defaults.accept_review_recommended);
+
+        let empty = select_video_keyframes(&[], &defaults).expect("empty frame list");
+        assert_eq!(empty.input_frame_count, 0);
+        assert!(empty.selected_frame_indices.is_empty());
+        assert!(empty.segments.is_empty());
+
+        let image = DynamicImage::ImageLuma8(document(96, 128));
+        let single = [DecodedVideoFrame {
+            timestamp_ms: 0,
+            image: &image,
+        }];
+        let single_result = select_video_keyframes(&single, &test_options()).expect("single frame");
+        assert_eq!(single_result.selected_frame_indices, vec![0]);
+        assert_eq!(single_result.segments.len(), 1);
+
+        let zero_dim = DynamicImage::ImageLuma8(GrayImage::new(0, 0));
+        let zero_frames = [DecodedVideoFrame {
+            timestamp_ms: 0,
+            image: &zero_dim,
+        }];
+        assert!(matches!(
+            select_video_keyframes(&zero_frames, &test_options()),
+            Err(StitchError::AlignmentFailed(_))
+        ));
+
+        let mut bad_dup = test_options();
+        bad_dup.duplicate_difference_threshold = 1.5;
+        assert!(matches!(
+            select_video_keyframes(&single, &bad_dup),
+            Err(StitchError::AlignmentFailed(_))
+        ));
+
+        let mut bad_overlap = test_options();
+        bad_overlap.minimum_overlap_ratio = 0.9;
+        bad_overlap.maximum_overlap_ratio = 0.4;
+        assert!(matches!(
+            select_video_keyframes(&single, &bad_overlap),
+            Err(StitchError::AlignmentFailed(_))
+        ));
+
+        let mut bad_motion = test_options();
+        bad_motion.minimum_motion_pixels = 0;
+        assert!(matches!(
+            select_video_keyframes(&single, &bad_motion),
+            Err(StitchError::AlignmentFailed(_))
+        ));
+
+        let mut bad_budget = test_options();
+        bad_budget.duplicate_sample_budget = 0;
+        assert!(matches!(
+            select_video_keyframes(&single, &bad_budget),
+            Err(StitchError::AlignmentFailed(_))
+        ));
+
+        let review_alignment = AlignmentResult {
+            offset_y: 24,
+            offset_x: 0,
+            confidence: 0.65,
+            ambiguity: 0.2,
+            overlap_height: 104,
+            content_coverage: 0.8,
+            fixed_overlay_coverage: 0.0,
+            status: AlignmentStatus::ReviewRecommended,
+        };
+        assert!(!alignment_is_usable(&review_alignment, &test_options()));
+        let mut accept_review = test_options();
+        accept_review.accept_review_recommended = true;
+        assert!(alignment_is_usable(&review_alignment, &accept_review));
+        assert_eq!(
+            frame_overlap_ratio(&review_alignment, &zero_dim, &image).to_bits(),
+            0.0_f64.to_bits()
+        );
+        assert_eq!(
+            sampled_luma_difference(&zero_dim, &zero_dim, 64).to_bits(),
+            0.0_f64.to_bits()
+        );
+    }
+
+    #[test]
+    fn select_video_keyframes_splits_on_geometry_mismatch_and_unusable_discontinuity() {
+        let source = document(96, 200);
+        let f0 = crop(&source, 0);
+        let f1 = crop(&source, 32);
+        let different_size = DynamicImage::ImageLuma8(document(80, 128));
+        let constant_frame = DynamicImage::ImageLuma8(GrayImage::from_pixel(96, 128, Luma([128])));
+        let f4 = crop(&source, 64);
+
+        let frames = [
+            DecodedVideoFrame {
+                timestamp_ms: 0,
+                image: &f0,
+            },
+            DecodedVideoFrame {
+                timestamp_ms: 100,
+                image: &f1,
+            },
+            // Geometry mismatch discontinuity.
+            DecodedVideoFrame {
+                timestamp_ms: 200,
+                image: &different_size,
+            },
+            // Back to 96x128 -> another geometry discontinuity, followed by constant unusable frame.
+            DecodedVideoFrame {
+                timestamp_ms: 300,
+                image: &f0,
+            },
+            DecodedVideoFrame {
+                timestamp_ms: 400,
+                image: &constant_frame,
+            },
+            DecodedVideoFrame {
+                timestamp_ms: 500,
+                image: &f4,
+            },
+        ];
+
+        let result = select_video_keyframes(&frames, &test_options()).expect("selection");
+
+        assert!(result.segments.len() >= 3);
+        assert!(
+            result
+                .boundaries
+                .iter()
+                .filter(|b| b.kind == VideoBoundaryKind::Discontinuity)
+                .count()
+                >= 3
+        );
+        assert!(result
+            .pair_decisions
+            .iter()
+            .any(|d| d.decision == VideoPairDecisionKind::SplitDiscontinuity));
+    }
+
+    #[test]
+    fn select_video_keyframes_handles_stationary_jitter_terminal_fallback_and_overlap_split() {
+        let source = document(96, 260);
+        // 1) Stationary sub-threshold jitter (offset 1px & 2px < minimum_motion_pixels=3)
+        //    extending a pause across two frames before scrolling forward and reversing.
+        let jitter_frames_imgs = [
+            crop(&source, 0),
+            crop(&source, 1),
+            crop(&source, 2),
+            crop(&source, 32),
+            crop(&source, 64),
+            crop(&source, 32),
+        ];
+        let jitter_timestamps = [0u64, 300, 700, 800, 900, 1_000];
+        let jitter_frames: Vec<_> = jitter_frames_imgs
+            .iter()
+            .zip(jitter_timestamps)
+            .map(|(image, timestamp_ms)| DecodedVideoFrame {
+                timestamp_ms,
+                image,
+            })
+            .collect();
+        let jitter_result =
+            select_video_keyframes(&jitter_frames, &test_options()).expect("jitter selection");
+        assert!(jitter_result
+            .pair_decisions
+            .iter()
+            .any(|d| d.decision == VideoPairDecisionKind::DeferredStationary));
+        assert!(jitter_result
+            .boundaries
+            .iter()
+            .any(|b| b.kind == VideoBoundaryKind::Pause));
+        assert!(jitter_result
+            .boundaries
+            .iter()
+            .any(|b| b.kind == VideoBoundaryKind::DirectionChange));
+
+        // 2) Terminal frame with excessive overlap (> maximum_overlap_ratio) -> SelectedTerminal.
+        let terminal_imgs = [crop(&source, 0), crop(&source, 8)];
+        let terminal_frames = [
+            DecodedVideoFrame {
+                timestamp_ms: 0,
+                image: &terminal_imgs[0],
+            },
+            DecodedVideoFrame {
+                timestamp_ms: 100,
+                image: &terminal_imgs[1],
+            },
+        ];
+        let terminal_result =
+            select_video_keyframes(&terminal_frames, &test_options()).expect("terminal selection");
+        assert_eq!(terminal_result.selected_frame_indices, vec![0, 1]);
+        assert!(terminal_result
+            .pair_decisions
+            .iter()
+            .any(|d| d.decision == VideoPairDecisionKind::SelectedTerminal));
+
+        // 3) Deferred frame promoted via SelectedFallback when the following jump
+        //    falls below minimum_overlap_ratio from the current anchor.
+        let mut fallback_opts = test_options();
+        fallback_opts.minimum_overlap_ratio = 0.45;
+        fallback_opts.maximum_overlap_ratio = 0.85;
+        let fallback_imgs = [crop(&source, 0), crop(&source, 12), crop(&source, 80)];
+        let fallback_frames: Vec<_> = fallback_imgs
+            .iter()
+            .enumerate()
+            .map(|(i, image)| DecodedVideoFrame {
+                timestamp_ms: i as u64 * 100,
+                image,
+            })
+            .collect();
+        let fallback_result =
+            select_video_keyframes(&fallback_frames, &fallback_opts).expect("fallback selection");
+        assert_eq!(fallback_result.selected_frame_indices, vec![0, 1, 2]);
+        assert!(fallback_result
+            .pair_decisions
+            .iter()
+            .any(|d| d.decision == VideoPairDecisionKind::SelectedFallback));
+
+        // 4) Large valid scroll step below keyframe minimum_overlap_ratio with no deferred
+        //    candidate triggers SplitDiscontinuity inside select_segment_keyframes.
+        let split_imgs = [crop(&source, 0), crop(&source, 80)];
+        let split_frames = [
+            DecodedVideoFrame {
+                timestamp_ms: 0,
+                image: &split_imgs[0],
+            },
+            DecodedVideoFrame {
+                timestamp_ms: 100,
+                image: &split_imgs[1],
+            },
+        ];
+        let split_result =
+            select_video_keyframes(&split_frames, &fallback_opts).expect("overlap split");
+        assert_eq!(split_result.segments.len(), 2);
+        assert!(split_result.pair_decisions.iter().any(|d| {
+            d.comparison == VideoPairComparison::KeyframeCandidate
+                && d.decision == VideoPairDecisionKind::SplitDiscontinuity
+        }));
+
+        // Exercise empty-segment early returns and boundary ordering helper.
+        let mut selected_flags = [false; 2];
+        let mut segs = Vec::new();
+        let mut bounds = Vec::new();
+        let mut decisions = Vec::new();
+        let empty_raw = RawSegment {
+            direction: VideoScrollDirection::Unknown,
+            frame_indices: Vec::new(),
+        };
+        select_segment_keyframes(
+            &empty_raw,
+            &split_frames,
+            &fallback_opts,
+            &HashMap::new(),
+            &|| false,
+            &mut selected_flags,
+            &mut segs,
+            &mut bounds,
+            &mut decisions,
+        )
+        .expect("empty raw segment");
+        let mut empty_kf = Vec::new();
+        finish_keyframe_segment(
+            VideoScrollDirection::Unknown,
+            &mut empty_kf,
+            &split_frames,
+            &mut segs,
+        );
+        assert!(segs.is_empty());
+        assert!(
+            boundary_kind_order(VideoBoundaryKind::Pause)
+                < boundary_kind_order(VideoBoundaryKind::DirectionChange)
+        );
+        assert!(
+            boundary_kind_order(VideoBoundaryKind::DirectionChange)
+                < boundary_kind_order(VideoBoundaryKind::Discontinuity)
+        );
     }
 }

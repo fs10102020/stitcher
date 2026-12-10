@@ -43,7 +43,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -69,10 +69,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: packaging/verify_signed_tag.sh
 
+      - name: Install AppStream metadata validator
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends appstream
+
       - name: Verify tag and all checked-in product versions agree
         env:
           CHECK_VERSION: ${{ inputs.dry_run == true && inputs.version || github.ref_name }}
         run: python3 packaging/verify_release_version.py "${CHECK_VERSION#v}"
+
+      - name: Verify monotonic MSIX release version mapping
+        env:
+          CHECK_VERSION: ${{ inputs.dry_run == true && inputs.version || github.ref_name }}
+        run: python3 packaging/verify_msix_version.py --version "${CHECK_VERSION#v}"
 
       - name: Validate every distribution recipe and workflow contract
         env:
@@ -87,7 +97,7 @@ jobs:
       name: android-signing
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -100,11 +110,7 @@ jobs:
           echo "release_version=${RELEASE_VERSION}" >> "${GITHUB_OUTPUT}"
           echo "SOURCE_DATE_EPOCH=$(git show --no-patch --format=%ct "${GITHUB_SHA}")" >> "${GITHUB_ENV}"
 
-      - name: Verify monotonic MSIX release version mapping
-        shell: bash
-        run: python3 packaging/verify_msix_version.py --version "${RELEASE_VERSION}"
-
-      - uses: actions/setup-java@d7793b545071e98d581d3bf084a51c3213318a07 # v4.7.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '17'
@@ -112,12 +118,12 @@ jobs:
       - name: Install pinned Android SDK components
         run: ${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
 
-      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.19.0
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
 
-      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # v1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_VERSION }}
           targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,i686-linux-android
@@ -140,18 +146,24 @@ jobs:
 
       - name: Analyze Flutter and platform adapters
         working-directory: apps/stitcher
-        run: flutter analyze
+        run: flutter analyze --fatal-infos --fatal-warnings
 
-      - name: Run Flutter tests
+      - name: Run Flutter and package tests
         working-directory: apps/stitcher
-        run: flutter test
+        run: |
+          flutter test
+          flutter test ../../packages/stitcher_android/test
+          flutter test ../../packages/stitcher_desktop/test
+          flutter test ../../packages/stitcher_ios/test
+          flutter test ../../packages/stitcher_platform_api/test
+          flutter test ../../packages/stitcher_widgets/test
 
-      - name: Compile and test Android host
+      - name: Compile, test, and lint Android host
         working-directory: apps/stitcher/android
         env:
           CARGO_BUILD_JOBS: '2'
           RAYON_NUM_THREADS: '2'
-        run: ./gradlew :app:testDebugUnitTest
+        run: ./gradlew :app:testDebugUnitTest :app:lintDebug --no-daemon --stacktrace
 
       - name: Prepare release keystore
         if: ${{ !inputs.dry_run }}
@@ -248,6 +260,8 @@ jobs:
           done
           permissions="$(${aapt2} dump permissions "${apk}")"
           expected_permissions="$(printf '%s\n' \
+            android.permission.FOREGROUND_SERVICE \
+            android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION \
             android.permission.READ_EXTERNAL_STORAGE \
             android.permission.READ_MEDIA_IMAGES \
             android.permission.READ_MEDIA_VISUAL_USER_SELECTED \
@@ -292,7 +306,7 @@ jobs:
             "dist/android/stitcher-${RELEASE_VERSION}-android.aab"
 
       - name: Upload immutable Android release artifact
-        uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1 # v4.6.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: stitcher-${{ steps.release_metadata.outputs.release_version }}-android
           if-no-files-found: error
@@ -304,7 +318,7 @@ jobs:
             dist/android/stitcher-${{ steps.release_metadata.outputs.release_version }}-android.aab.sha256
 
       - name: Upload Android store submission metadata
-        uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1 # v4.6.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: stitcher-${{ steps.release_metadata.outputs.release_version }}-android-store-metadata
           if-no-files-found: error
@@ -319,7 +333,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -332,19 +346,19 @@ jobs:
           echo "release_version=${RELEASE_VERSION}" >> "${GITHUB_OUTPUT}"
           echo "SOURCE_DATE_EPOCH=$(git show --no-patch --format=%ct "${GITHUB_SHA}")" >> "${GITHUB_ENV}"
 
-      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.19.0
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
 
-      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # v1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_VERSION }}
           components: rustfmt, clippy
 
       - name: Cache Cargo
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.4.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -413,6 +427,11 @@ jobs:
         run: |
           flutter analyze --fatal-infos --fatal-warnings
           flutter test
+          flutter test ../../packages/stitcher_android/test
+          flutter test ../../packages/stitcher_desktop/test
+          flutter test ../../packages/stitcher_ios/test
+          flutter test ../../packages/stitcher_platform_api/test
+          flutter test ../../packages/stitcher_widgets/test
 
       - name: Build Flutter Linux release with Rust native asset
         working-directory: apps/stitcher
@@ -510,7 +529,7 @@ jobs:
           grep --fixed-strings --quiet "Commit: ${GITHUB_SHA}" "${metadata}"
           grep --fixed-strings --quiet "Source-Date-Epoch: ${SOURCE_DATE_EPOCH}" "${metadata}"
           grep --fixed-strings --quiet "Flutter: ${FLUTTER_VERSION}" "${metadata}"
-          python3 packaging/verify_extracted_tree.py \
+          python3 "${GITHUB_WORKSPACE}/packaging/verify_extracted_tree.py" \
             "${appimage_root}/squashfs-root" \
             --description "AppImage payload" \
             --allow-executable AppRun \
@@ -544,8 +563,8 @@ jobs:
           ostree --repo="${verification_repo}" rev-parse "${ref}" >/dev/null
           ostree --repo="${verification_repo}" ls "${ref}" /files/bin/stitcher >/dev/null
           ostree --repo="${verification_repo}" ls "${ref}" /files/bin/stitch-cli >/dev/null
-          ostree --repo="${verification_repo}" ls "${ref}" /files/app/lib/cross-platform-stitch/BUILD-METADATA.txt >/dev/null
-          flatpak_build_metadata="$(ostree --repo="${verification_repo}" cat "${ref}" /files/app/lib/cross-platform-stitch/BUILD-METADATA.txt)"
+          ostree --repo="${verification_repo}" ls "${ref}" /files/lib/cross-platform-stitch/BUILD-METADATA.txt >/dev/null
+          flatpak_build_metadata="$(ostree --repo="${verification_repo}" cat "${ref}" /files/lib/cross-platform-stitch/BUILD-METADATA.txt)"
           grep --fixed-strings --quiet "Version: ${RELEASE_VERSION}" <<< "${flatpak_build_metadata}"
           grep --fixed-strings --quiet "Platform: linux-x86_64-flatpak" <<< "${flatpak_build_metadata}"
           grep --fixed-strings --quiet "Commit: ${GITHUB_SHA}" <<< "${flatpak_build_metadata}"
@@ -561,16 +580,16 @@ jobs:
           fi
           flatpak_root="${RUNNER_TEMP}/stitcher-flatpak-content-check"
           ostree --repo="${verification_repo}" checkout "${ref}" "${flatpak_root}"
-          python3 packaging/verify_extracted_tree.py \
+          python3 "${GITHUB_WORKSPACE}/packaging/verify_extracted_tree.py" \
             "${flatpak_root}" \
             --description "Flatpak payload" \
             --allow-executable files/bin/stitcher \
             --allow-executable files/bin/stitch-cli \
-            --allow-executable files/app/lib/cross-platform-stitch/stitcher \
-            --shared-library-prefix files/app/lib
+            --allow-executable files/lib/cross-platform-stitch/stitcher \
+            --shared-library-prefix files/lib
 
       - name: Upload immutable Linux release artifact
-        uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1 # v4.6.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: stitcher-${{ steps.release_metadata.outputs.release_version }}-linux-x86_64
           if-no-files-found: error
@@ -593,7 +612,7 @@ jobs:
       name: windows-signing
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -683,6 +702,15 @@ jobs:
           Export-Certificate -Cert $cert -FilePath (Join-Path $env:RUNNER_TEMP "stitcher-ci-signing.cer") | Out-Null
           Import-Certificate -FilePath (Join-Path $env:RUNNER_TEMP "stitcher-ci-signing.cer") `
             -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+          $pemDir = Join-Path $env:GITHUB_WORKSPACE "dist\windows-dry-run-ca"
+          New-Item -ItemType Directory -Force -Path $pemDir | Out-Null
+          $pem = @(
+            "-----BEGIN CERTIFICATE-----"
+            [Convert]::ToBase64String($cert.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Cert), [Base64FormattingOptions]::InsertLineBreaks)
+            "-----END CERTIFICATE-----"
+            ""
+          ) -join "`n"
+          [System.IO.File]::WriteAllText((Join-Path $pemDir "ephemeral-signing-ca.pem"), $pem, [System.Text.UTF8Encoding]::new($false))
           "WINDOWS_SIGNING_PFX_PATH=$pfxPath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "WINDOWS_SIGNING_PFX_PASSWORD=$password" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "WINDOWS_PACKAGE_IDENTITY_NAME=CrossPlatformStitch.CI" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
@@ -697,23 +725,27 @@ jobs:
             throw "Windows signing mode does not match the release mode."
           }
 
+      - name: Verify monotonic MSIX release version mapping
+        shell: bash
+        run: python3 packaging/verify_msix_version.py --version "${RELEASE_VERSION}"
+
       - name: Install Inno Setup
         shell: pwsh
         run: choco install innosetup --version=6.7.1 --exact --yes --no-progress
 
-      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.19.0
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
 
-      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # v1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_VERSION }}
           components: rustfmt, clippy
 
       - name: Cache Cargo
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.4.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -749,6 +781,11 @@ jobs:
         run: |
           flutter analyze --fatal-infos --fatal-warnings
           flutter test
+          flutter test ../../packages/stitcher_android/test
+          flutter test ../../packages/stitcher_desktop/test
+          flutter test ../../packages/stitcher_ios/test
+          flutter test ../../packages/stitcher_platform_api/test
+          flutter test ../../packages/stitcher_widgets/test
 
       - name: Build Flutter Windows release with Rust native asset
         working-directory: apps/stitcher
@@ -774,7 +811,7 @@ jobs:
         run: |
           $timestampUrl = $env:WINDOWS_SIGNING_TIMESTAMP_URL
           if ([string]::IsNullOrWhiteSpace($timestampUrl)) {
-            $timestampUrl = "https://timestamp.digicert.com"
+            $timestampUrl = "https://timestamp.sectigo.com"
           }
           packaging/windows/build_installer.ps1 `
             -BundleDir apps/stitcher/build/windows/x64/runner/Release `
@@ -796,7 +833,7 @@ jobs:
         run: |
           $timestampUrl = $env:WINDOWS_SIGNING_TIMESTAMP_URL
           if ([string]::IsNullOrWhiteSpace($timestampUrl)) {
-            $timestampUrl = "https://timestamp.digicert.com"
+            $timestampUrl = "https://timestamp.sectigo.com"
           }
           packaging/windows/build_msix.ps1 `
             -BundleDir apps/stitcher/build/windows/x64/runner/Release `
@@ -823,7 +860,7 @@ jobs:
           $cli = Join-Path $env:RUNNER_TEMP "stitcher-windows-smoke"
           New-Item -ItemType Directory -Force -Path $cli | Out-Null
           Expand-Archive -LiteralPath "dist/windows/$archive" -DestinationPath $cli
-          & (Join-Path $cli "stitcher\stitch-cli.exe") --help | Out-Null
+          & (Join-Path $cli "CrossPlatformStitch\stitch-cli.exe") --help | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "packaged stitch-cli.exe failed" }
 
       - name: Verify signed installer and MSIX artifacts
@@ -849,7 +886,7 @@ jobs:
           }
 
       - name: Upload immutable Windows release artifact
-        uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1 # v4.6.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: stitcher-${{ steps.release_metadata.outputs.release_version }}-windows-x86_64
           if-no-files-found: error
@@ -861,6 +898,15 @@ jobs:
             dist/windows/stitcher-${{ steps.release_metadata.outputs.release_version }}-windows-x86_64-setup.exe.sha256
             dist/windows/stitcher-${{ steps.release_metadata.outputs.release_version }}-windows-x86_64.msix
             dist/windows/stitcher-${{ steps.release_metadata.outputs.release_version }}-windows-x86_64.msix.sha256
+
+      - name: Upload dry-run Windows signing CA certificate
+        if: ${{ inputs.dry_run }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stitcher-${{ steps.release_metadata.outputs.release_version }}-windows-dry-run-ca
+          if-no-files-found: error
+          retention-days: 30
+          path: dist/windows-dry-run-ca/ephemeral-signing-ca.pem
 
   attest:
     name: Generate release evidence and attest exact subjects
@@ -896,7 +942,7 @@ jobs:
           echo "RELEASE_VERSION=${RELEASE_VERSION}" >> "${GITHUB_ENV}"
           echo "release_version=${RELEASE_VERSION}" >> "${GITHUB_OUTPUT}"
 
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.dry_run == true && github.ref || format('refs/tags/{0}', github.ref_name) }}
           fetch-depth: 0
@@ -906,12 +952,12 @@ jobs:
         shell: bash
         run: echo "SOURCE_DATE_EPOCH=$(git show --no-patch --format=%ct "${GITHUB_SHA}")" >> "${GITHUB_ENV}"
 
-      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # v1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_VERSION }}
 
       - name: Cache Cargo metadata inputs
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.4.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -925,19 +971,19 @@ jobs:
         run: cargo fetch --locked
 
       - name: Download exact immutable Android release artifacts
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: stitcher-${{ steps.release_metadata.outputs.release_version }}-android
           path: release-assets
 
       - name: Download exact immutable Linux release artifacts
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: stitcher-${{ steps.release_metadata.outputs.release_version }}-linux-x86_64
           path: release-assets
 
       - name: Download exact immutable Windows release artifacts
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: stitcher-${{ steps.release_metadata.outputs.release_version }}-windows-x86_64
           path: release-assets
@@ -983,12 +1029,12 @@ jobs:
 
       - name: Attest exact release subjects with GitHub's provenance service
         if: ${{ !inputs.dry_run }}
-        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-checksums: release-assets/stitcher-${{ steps.release_metadata.outputs.release_version }}-SHA256SUMS.txt
 
       - name: Upload release evidence artifact
-        uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1 # v4.6.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: stitcher-${{ steps.release_metadata.outputs.release_version }}-release-evidence
           if-no-files-found: error
@@ -1035,7 +1081,7 @@ jobs:
           echo "RELEASE_VERSION=${RELEASE_VERSION}" >> "${GITHUB_ENV}"
           echo "release_version=${RELEASE_VERSION}" >> "${GITHUB_OUTPUT}"
 
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.dry_run == true && github.ref || format('refs/tags/{0}', github.ref_name) }}
           fetch-depth: 0
@@ -1044,6 +1090,13 @@ jobs:
       - name: Derive release source date epoch
         shell: bash
         run: echo "SOURCE_DATE_EPOCH=$(git show --no-patch --format=%ct "${GITHUB_SHA}")" >> "${GITHUB_ENV}"
+
+      - name: Install native desktop package verifiers
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends appstream flatpak osslsigncode ostree
 
       - name: Reverify the annotated signed tag and release metadata
         if: ${{ !inputs.dry_run }}
@@ -1084,7 +1137,7 @@ jobs:
           test "${quality_run_sha}" = "${RELEASE_SHA}"
           echo "Quality gate ${quality_run_id} passed for ${RELEASE_SHA}."
 
-      - uses: actions/setup-java@d7793b545071e98d581d3bf084a51c3213318a07 # v4.7.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '17'
@@ -1092,36 +1145,36 @@ jobs:
       - name: Install Android signature verifier
         run: ${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager "build-tools;36.0.0"
 
-      - name: Install native desktop package verifiers
-        shell: bash
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends flatpak osslsigncode ostree
-
       - name: Download exact immutable platform artifacts
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: stitcher-${{ steps.release_metadata.outputs.release_version }}-android
           path: release-assets
 
       - name: Download Linux release artifacts
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: stitcher-${{ steps.release_metadata.outputs.release_version }}-linux-x86_64
           path: release-assets
 
       - name: Download Windows release artifacts
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: stitcher-${{ steps.release_metadata.outputs.release_version }}-windows-x86_64
           path: release-assets
 
       - name: Download release evidence artifact
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: stitcher-${{ steps.release_metadata.outputs.release_version }}-release-evidence
           path: release-assets
+
+      - name: Download dry-run Windows signing CA certificate
+        if: ${{ inputs.dry_run }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: stitcher-${{ steps.release_metadata.outputs.release_version }}-windows-dry-run-ca
+          path: ${{ runner.temp }}/windows-dry-run-ca
 
       - name: Verify checksums and exact asset set
         env:
@@ -1163,6 +1216,7 @@ jobs:
       - name: Reverify AppImage, Flatpak, and signed MSIX structures natively
         env:
           RELEASE_VERSION: ${{ steps.release_metadata.outputs.release_version }}
+          DRY_RUN: ${{ inputs.dry_run == true && 'true' || 'false' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -1202,8 +1256,8 @@ jobs:
           ostree --repo="${flatpak_repo}" rev-parse "${ref}" >/dev/null
           ostree --repo="${flatpak_repo}" ls "${ref}" /files/bin/stitcher >/dev/null
           ostree --repo="${flatpak_repo}" ls "${ref}" /files/bin/stitch-cli >/dev/null
-          ostree --repo="${flatpak_repo}" ls "${ref}" /files/app/lib/cross-platform-stitch/BUILD-METADATA.txt >/dev/null
-          flatpak_build_metadata="$(ostree --repo="${flatpak_repo}" cat "${ref}" /files/app/lib/cross-platform-stitch/BUILD-METADATA.txt)"
+          ostree --repo="${flatpak_repo}" ls "${ref}" /files/lib/cross-platform-stitch/BUILD-METADATA.txt >/dev/null
+          flatpak_build_metadata="$(ostree --repo="${flatpak_repo}" cat "${ref}" /files/lib/cross-platform-stitch/BUILD-METADATA.txt)"
           grep --fixed-strings --quiet "Version: ${RELEASE_VERSION}" <<< "${flatpak_build_metadata}"
           grep --fixed-strings --quiet "Platform: linux-x86_64-flatpak" <<< "${flatpak_build_metadata}"
           grep --fixed-strings --quiet "Commit: ${GITHUB_SHA}" <<< "${flatpak_build_metadata}"
@@ -1224,11 +1278,18 @@ jobs:
             --description "published Flatpak payload" \
             --allow-executable files/bin/stitcher \
             --allow-executable files/bin/stitch-cli \
-            --allow-executable files/app/lib/cross-platform-stitch/stitcher \
-            --shared-library-prefix files/app/lib
+            --allow-executable files/lib/cross-platform-stitch/stitcher \
+            --shared-library-prefix files/lib
 
-          osslsigncode verify -in "${setup}"
-          osslsigncode verify -in "${msix}"
+          if [[ "${DRY_RUN}" == "true" ]]; then
+            ca_file="${RUNNER_TEMP}/windows-dry-run-ca/ephemeral-signing-ca.pem"
+            test -s "${ca_file}"
+            osslsigncode verify -CAfile "${ca_file}" -in "${setup}"
+            osslsigncode verify -CAfile "${ca_file}" -in "${msix}"
+          else
+            osslsigncode verify -in "${setup}"
+            osslsigncode verify -in "${msix}"
+          fi
 
       - name: Publish verified assets through a draft-first idempotent release
         if: ${{ !inputs.dry_run }}

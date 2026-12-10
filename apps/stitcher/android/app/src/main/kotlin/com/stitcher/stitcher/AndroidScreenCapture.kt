@@ -59,7 +59,7 @@ internal interface CaptureMediaRecorder {
 }
 
 internal interface CaptureProjectionSession {
-    fun registerStopCallback(onStop: () -> Unit)
+    fun registerStopCallback(onProjectionStopped: () -> Unit)
 
     fun unregisterStopCallback()
 
@@ -130,7 +130,7 @@ internal class AndroidScreenCapture(
 
     fun canStart(): Boolean =
         synchronized(stateLock) {
-            !disposed && active == null && pendingStart == null
+            !disposed && pendingStart == null && (active == null || active!!.isFinished())
         }
 
     fun validateStartOptions(options: Options) {
@@ -156,6 +156,7 @@ internal class AndroidScreenCapture(
     ): Map<String, Any?> {
         validateStartOptions(options)
         val pending: PendingStart
+        var staleCompletedSession: Session? = null
         synchronized(stateLock) {
             if (disposed) {
                 throw HostBridgeException(
@@ -163,7 +164,11 @@ internal class AndroidScreenCapture(
                     message = "The Android host detached before screen capture could start.",
                 )
             }
-            if (active != null || pendingStart != null) {
+            val currentActive = active
+            if (currentActive != null && currentActive.isFinished()) {
+                staleCompletedSession = currentActive
+                active = null
+            } else if (currentActive != null || pendingStart != null) {
                 throw HostBridgeException(
                     code = AndroidMediaErrorCode.LIVE_CAPTURE_IN_PROGRESS,
                     message = "Another live capture is already active.",
@@ -179,6 +184,7 @@ internal class AndroidScreenCapture(
             pending = PendingStart(UUID.randomUUID().toString())
             pendingStart = pending
         }
+        staleCompletedSession?.cancel()
         val nonNullConsentToken =
             consentToken
                 ?: throw HostBridgeException(
@@ -322,6 +328,9 @@ internal class AndroidScreenCapture(
         private var output: File? = null
         private var started = false
         private var finished = false
+        private var recorderStopFailed = false
+
+        fun isFinished(): Boolean = synchronized(sessionLock) { finished }
 
         fun prepareAndStart() {
             synchronized(sessionLock) {
@@ -332,8 +341,13 @@ internal class AndroidScreenCapture(
                     )
                 }
                 val metrics = environment.displayMetrics()
-                val width = min(options.maxWidth, max(160, metrics.widthPixels))
-                val height = min(options.maxHeight, max(160, metrics.heightPixels))
+                val (width, height) =
+                    computeCaptureDimensions(
+                        sourceWidth = metrics.widthPixels,
+                        sourceHeight = metrics.heightPixels,
+                        maxWidth = options.maxWidth,
+                        maxHeight = options.maxHeight,
+                    )
                 val directory = environment.cacheDirectory()
                 if (!directory.mkdirs() && !directory.isDirectory) {
                     throw HostBridgeException(
@@ -397,7 +411,7 @@ internal class AndroidScreenCapture(
             synchronized(sessionLock) {
                 if (!finished) finishLocked(deleteOutput = false)
                 val file = output
-                if (file == null || !file.isFile || file.length() <= 0L) {
+                if (recorderStopFailed || file == null || !file.isFile || file.length() <= 0L) {
                     runCatching { file?.delete() }
                     throw HostBridgeException(
                         code = AndroidMediaErrorCode.LIVE_CAPTURE_FAILED,
@@ -427,8 +441,11 @@ internal class AndroidScreenCapture(
             finished = true
             runCatching { timerHandle?.cancel() }
             timerHandle = null
-            runCatching {
-                if (started) recorder?.stop()
+            if (started) {
+                val stopResult = runCatching { recorder?.stop() }
+                if (stopResult.isFailure) {
+                    recorderStopFailed = true
+                }
             }
             runCatching { recorder?.reset() }
             runCatching { recorder?.release() }
@@ -438,7 +455,7 @@ internal class AndroidScreenCapture(
             runCatching { lease.projection.unregisterStopCallback() }
             runCatching { lease.projection.stopProjection() }
             runCatching { lease.stopForegroundService() }
-            if (deleteOutput) runCatching { output?.delete() }
+            if (deleteOutput || recorderStopFailed) runCatching { output?.delete() }
         }
     }
 
@@ -446,6 +463,22 @@ internal class AndroidScreenCapture(
         internal const val MIN_DURATION_MILLIS = 1_000L
         internal const val MAX_DURATION_MILLIS = 5L * 60L * 1_000L
         internal const val MAX_DIMENSION = 2_560
+
+        internal fun computeCaptureDimensions(
+            sourceWidth: Int,
+            sourceHeight: Int,
+            maxWidth: Int,
+            maxHeight: Int,
+        ): Pair<Int, Int> {
+            val srcW = max(160, sourceWidth)
+            val srcH = max(160, sourceHeight)
+            val boundW = max(160, (maxWidth / 2) * 2)
+            val boundH = max(160, (maxHeight / 2) * 2)
+            val scale = min(1.0, min(boundW.toDouble() / srcW, boundH.toDouble() / srcH))
+            val scaledW = ((srcW * scale).toInt() / 2) * 2
+            val scaledH = ((srcH * scale).toInt() / 2) * 2
+            return scaledW.coerceIn(160, boundW) to scaledH.coerceIn(160, boundH)
+        }
 
         fun permissionIntent(context: Context): Intent {
             val manager =
@@ -505,12 +538,22 @@ private class AndroidCaptureEnvironment(
     }
 
     override fun displayMetrics(): CaptureDisplayMetrics {
-        val metrics = activity.resources.displayMetrics
-        return CaptureDisplayMetrics(
-            widthPixels = metrics.widthPixels,
-            heightPixels = metrics.heightPixels,
-            densityDpi = metrics.densityDpi,
-        )
+        val densityDpi = activity.resources.displayMetrics.densityDpi
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = activity.windowManager.maximumWindowMetrics.bounds
+            CaptureDisplayMetrics(
+                widthPixels = bounds.width(),
+                heightPixels = bounds.height(),
+                densityDpi = densityDpi,
+            )
+        } else {
+            val metrics = activity.resources.displayMetrics
+            CaptureDisplayMetrics(
+                widthPixels = metrics.widthPixels,
+                heightPixels = metrics.heightPixels,
+                densityDpi = densityDpi,
+            )
+        }
     }
 
     override fun cacheDirectory(): File = File(appContext.cacheDir, "live-captures")
@@ -556,11 +599,11 @@ private class AndroidCaptureProjectionSession(
 ) : CaptureProjectionSession {
     private var registeredCallback: MediaProjection.Callback? = null
 
-    override fun registerStopCallback(onStop: () -> Unit) {
+    override fun registerStopCallback(onProjectionStopped: () -> Unit) {
         val callback =
             object : MediaProjection.Callback() {
                 override fun onStop() {
-                    onStop()
+                    onProjectionStopped()
                 }
             }
         registeredCallback = callback

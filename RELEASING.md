@@ -11,6 +11,14 @@ The current checked-in version is `0.1.0`. Version metadata alone is not a
 release: the repository history must contain an annotated, GitHub-verified,
 allowlisted signed tag and a completed publication workflow.
 
+> **Platform scope in `release.yml`:** `.github/workflows/release.yml` builds,
+> verifies, and publishes Android, Linux, and Windows packages. The iOS Runner
+> target (`apps/stitcher/ios/`) and `packages/stitcher_ios` are scaffolded and
+> statically validated by `checks.yml` (`stitcher_ios/test` and
+> `packaging/tests/test_ios_target.py`), while signed macOS/iOS builds and App
+> Store distribution remain outside `release.yml` until a macOS/Xcode signing
+> lane is provisioned.
+
 ## Preflight
 
 1. Update the Rust workspace, Flutter app/package metadata, distribution
@@ -23,27 +31,33 @@ allowlisted signed tag and a completed publication workflow.
 3. Run the lightweight release checks from the repository root:
 
 ```bash
+mkdir -p target/release-evidence
 python3 packaging/verify_release_version.py --self-consistent
+python3 packaging/validate_feature_contract.py
 python3 packaging/validate_distribution.py 0.1.0
 python3 packaging/validate_signing_policy.py --require-enrolled
 python3 -m unittest discover -s packaging/tests -p 'test_*.py'
 bash packaging/tests/verify_signed_tag_test.sh
 python3 -m unittest discover -s fixtures -p 'test_*.py'
 python3 packaging/generate_sbom.py \
-  --output /tmp/stitcher-sbom.cdx.json \
+  --output target/release-evidence/sbom.cdx.json \
   --commit-sha "$(git rev-parse HEAD)" \
   --source-date-epoch "$(git show --no-patch --format=%ct HEAD)" \
   --flutter-version 3.44.7
-python3 packaging/generate_sbom.py --validate /tmp/stitcher-sbom.cdx.json
+python3 packaging/generate_sbom.py --validate target/release-evidence/sbom.cdx.json
 python3 packaging/probe_cargokit_offline.py \
-  --output target/cargokit-offline-receipt.json
+  --output target/release-evidence/cargokit-offline-receipt.json
 python3 packaging/run_store_validation.py \
-  --output target/store-validation-receipt.json
+  --output target/release-evidence/store-validation-receipt.json
 python3 packaging/run_fdroid_restricted.py --check-only \
-  --output target/fdroid-network-restricted-receipt.json
+  --output target/release-evidence/fdroid-network-restricted-receipt.json
+python3 packaging/validate_coverage.py
 test -s apps/stitcher/android/app/gradle.lockfile
 test -s apps/stitcher/rust_builder/cargokit/build_tool/runner_pubspec.lock
 ```
+
+(`validate_coverage.py` validates the 9 fresh LCOV reports generated via the
+coverage commands in [CONTRIBUTING.md](CONTRIBUTING.md).)
 
 4. Run the bounded Rust, Flutter, adapter, widget, and host gates in
    [CONTRIBUTING.md](CONTRIBUTING.md). Do not use a timing baseline as a
@@ -83,6 +97,7 @@ Download and inspect the artifacts before accepting the dry run as evidence:
 
 ```bash
 gh run download RUN_ID --dir /tmp/stitcher-dry-run
+# Remove /tmp/stitcher-dry-run after inspection on RAM-backed tmpfs hosts.
 ```
 
 The release artifact names and checksums are printed by the workflow. Retain
@@ -152,7 +167,7 @@ private keys must never be committed or printed.
 | `WINDOWS_PACKAGE_IDENTITY_NAME` | Production Windows | Reserved MSIX identity name |
 | `WINDOWS_SIGNING_CERT_THUMBPRINT` | Production Windows | Expected 40-hex certificate thumbprint |
 | `WINDOWS_PACKAGE_PUBLISHER_DISPLAY_NAME` | Optional Windows | Publisher display-name override; the certificate name is used when absent |
-| `WINDOWS_SIGNING_TIMESTAMP_URL` | Optional Windows | HTTPS timestamp endpoint (non-HTTPS URLs are rejected); the workflow defaults to DigiCert HTTPS when absent |
+| `WINDOWS_SIGNING_TIMESTAMP_URL` | Optional Windows | HTTPS timestamp endpoint (non-HTTPS URLs are rejected); the workflow and signing scripts default to `https://timestamp.sectigo.com` when absent |
 
 `GH_TOKEN` in the workflow is the GitHub-provided token, not a checked-in
 secret. The tag signer private key is held by the maintainer or signing device;
@@ -214,9 +229,12 @@ the remote asset names and bytes exactly match the verified local set.
 ## Release Privacy Review
 
 Before publication, verify that the production package and distribution text
-still match [PRIVACY.md](PRIVACY.md): no account, ads, analytics, telemetry,
-cloud processing, or app-operated network service; only documented media and
-filesystem capabilities; 24-hour Android cache pruning is best effort; and
-original media is never deleted automatically. Confirm that any new permission,
-cache, temporary file, external process, share handoff, or store claim is
-documented before the tag is created.
+still match [PRIVACY.md](PRIVACY.md): offline-first core with no account, ads,
+analytics, telemetry, mandatory cloud processing, or default app-operated
+network service (optional desktop Tools web capture, cloud sync, and plugin
+catalog remain disabled unless explicitly invoked or configured); only
+documented media, foreground-only `MediaProjection`, iOS Photos, and filesystem
+capabilities; 24-hour Android cache pruning is best effort; and original media
+is never deleted automatically. Confirm that any new permission, cache,
+temporary file, external process, share handoff, or store claim is documented
+before the tag is created.

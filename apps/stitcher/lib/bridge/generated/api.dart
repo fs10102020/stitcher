@@ -7,9 +7,9 @@ import 'frb_generated.dart';
 import 'operation.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `analyze_project_worker`, `annotation_asset_decode_error`, `apply_seam_update`, `core_error`, `descriptor`, `ensure_project_directory`, `grouping_descriptor`, `load_document`, `parse_uuid`, `project_delete_error`, `project_load_error`, `project_recovery_error`, `reanalyze_join_inner`, `render_bridge_error`, `resolve`, `resolve`, `validate_annotation_asset_path`, `validate_delete_project_path`, `validate_discovery_source_path`, `validate_managed_project_path`, `validate_managed_projects_root`, `validate_mockup_output_path`, `validate_project_read_path`
+// These functions are ignored because they are not marked as `pub`: `analyze_project_worker`, `annotation_asset_decode_error`, `apply_seam_update`, `core_error`, `descriptor`, `ensure_project_directory`, `grouping_descriptor`, `load_document`, `memory_budget_bytes`, `parse_uuid`, `preflight_export_document`, `project_delete_error`, `project_ingest_error`, `project_load_error`, `project_recovery_error`, `reanalyze_join_inner`, `reconcile_crop_for_canvas`, `render_bridge_error`, `resolve_memory_budget_mb`, `resolve_memory_budget_u32_bytes`, `resolve`, `resolve`, `validate_annotation_asset_path`, `validate_delete_project_path`, `validate_discovery_source_path`, `validate_managed_copy_policy`, `validate_managed_project_path`, `validate_managed_projects_root`, `validate_mockup_output_path`, `validate_project_read_path`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `BridgePairDecision`, `GroupingAlignmentDescriptor`, `GroupingPairEvidenceDescriptor`, `GroupingResultDescriptor`, `ScreenshotGroupDescriptor`, `SeamEdit`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 Future<ProjectDescriptor> createProject({
   required String projectDir,
@@ -154,7 +154,7 @@ Future<SeamPreviewDescriptor> requestSelectedSeamPreview({
 }) =>
     RustLib.instance.api.crateApiRequestSelectedSeamPreview(projectDir: projectDir, seamId: seamId);
 
-Future<ConfirmedSeamUpdateResult> updateSeamConfirmed({
+Future<ProjectDescriptor> updateSeamConfirmed({
   required String projectDir,
   required String seamId,
   required ConfirmedSeamUpdate adjustment,
@@ -220,20 +220,45 @@ Future<OperationHandle> exportProject({
   options: options,
 );
 
-Future<BridgeMockupExportResult> exportProjectMockup({
+/// Renders a bounded interactive device mockup preview PNG (longest edge
+/// clamped to `stitch_render::MAX_MOCKUP_PREVIEW_DIMENSION`, 800 px) under
+/// `project_dir/previews/`. Full-resolution pixel buffers never cross FRB.
+Future<BridgeMockupExportResult> requestMockupPreview({
+  required String projectDir,
+  required String presetId,
+  required BridgeMockupFitMode fitMode,
+  required bool includeAnnotations,
+  required int maxDimension,
+  int? memoryBudgetMb,
+}) => RustLib.instance.api.crateApiRequestMockupPreview(
+  projectDir: projectDir,
+  presetId: presetId,
+  fitMode: fitMode,
+  includeAnnotations: includeAnnotations,
+  maxDimension: maxDimension,
+  memoryBudgetMb: memoryBudgetMb,
+);
+
+/// Exports a stitched project framed inside a procedural high-DPI device mockup
+/// PNG as an asynchronous, cancellable operation.
+///
+/// The [`BridgeMockupExportResult`] receipt is stored as the operation's
+/// one-shot JSON result and retrieved with `take_operation_result` after
+/// observing `BridgeOperationState::Completed`.
+Future<OperationHandle> exportProjectMockup({
   required String projectDir,
   required String mockupId,
   required String outputPath,
   required BridgeMockupFitMode fitMode,
   required bool includeAnnotations,
-  int? memoryBudgetMib,
+  int? memoryBudgetMb,
 }) => RustLib.instance.api.crateApiExportProjectMockup(
   projectDir: projectDir,
   mockupId: mockupId,
   outputPath: outputPath,
   fitMode: fitMode,
   includeAnnotations: includeAnnotations,
-  memoryBudgetMib: memoryBudgetMib,
+  memoryBudgetMb: memoryBudgetMb,
 );
 
 class AlignmentOptionsDto {
@@ -300,7 +325,7 @@ class BridgeCropRect {
           height == other.height;
 }
 
-enum BridgeExportFormat { png, jpeg, pdf, slicedPng }
+enum BridgeExportFormat { png, jpeg, webp, pdf, slicedPng }
 
 class BridgeExportOptions {
   final BridgeExportFormat format;
@@ -496,45 +521,6 @@ class ConfirmedSeamUpdate {
           manualOverride == other.manualOverride;
 }
 
-class ConfirmedSeamUpdateResult {
-  final String seamId;
-  final bool enabled;
-  final bool manualOverride;
-  final int offsetX;
-  final int offsetY;
-  final String revision;
-
-  const ConfirmedSeamUpdateResult({
-    required this.seamId,
-    required this.enabled,
-    required this.manualOverride,
-    required this.offsetX,
-    required this.offsetY,
-    required this.revision,
-  });
-
-  @override
-  int get hashCode =>
-      seamId.hashCode ^
-      enabled.hashCode ^
-      manualOverride.hashCode ^
-      offsetX.hashCode ^
-      offsetY.hashCode ^
-      revision.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is ConfirmedSeamUpdateResult &&
-          runtimeType == other.runtimeType &&
-          seamId == other.seamId &&
-          enabled == other.enabled &&
-          manualOverride == other.manualOverride &&
-          offsetX == other.offsetX &&
-          offsetY == other.offsetY &&
-          revision == other.revision;
-}
-
 class CreateProjectRequest {
   final List<CreateProjectSource> sources;
   final BridgeCompositionMode compositionMode;
@@ -627,6 +613,7 @@ class JoinDescriptor {
   final String belowSourceId;
   final BridgeJoinStatus status;
   final bool enabled;
+  final bool manualOverride;
   final double confidence;
   final int offsetX;
   final int offsetY;
@@ -641,6 +628,7 @@ class JoinDescriptor {
     required this.belowSourceId,
     required this.status,
     required this.enabled,
+    required this.manualOverride,
     required this.confidence,
     required this.offsetX,
     required this.offsetY,
@@ -657,6 +645,7 @@ class JoinDescriptor {
       belowSourceId.hashCode ^
       status.hashCode ^
       enabled.hashCode ^
+      manualOverride.hashCode ^
       confidence.hashCode ^
       offsetX.hashCode ^
       offsetY.hashCode ^
@@ -675,6 +664,7 @@ class JoinDescriptor {
           belowSourceId == other.belowSourceId &&
           status == other.status &&
           enabled == other.enabled &&
+          manualOverride == other.manualOverride &&
           confidence == other.confidence &&
           offsetX == other.offsetX &&
           offsetY == other.offsetY &&

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -45,19 +46,37 @@ void main() {
     );
 
     expect(find.text('Capture and tools'), findsOneWidget);
+    await tester.pumpAndSettle();
+
+    // Select a non-default OCR language from the discovered language list.
+    final languageSelector = find.byKey(const Key('ocr-language-selector'));
+    await tester.scrollUntilVisible(
+      languageSelector,
+      400,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.ensureVisible(languageSelector);
+    await tester.tap(languageSelector);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('spa').last);
+    await tester.pumpAndSettle();
+
     final ocrButton = find.widgetWithText(
       FilledButton,
-      'Choose an image and read text',
+      'Choose image and read text',
     );
     await tester.scrollUntilVisible(
       ocrButton,
       400,
       scrollable: find.byType(Scrollable).first,
     );
+    await tester.ensureVisible(ocrButton);
     await tester.tap(ocrButton);
     await tester.pumpAndSettle();
 
     expect(ocr.callCount, 1);
+    expect(ocr.lastLanguage, 'spa');
+    expect(ocr.lastToken, isNotNull);
     expect(find.text('Hello from OCR'), findsOneWidget);
     await tester.tap(find.text('OK'));
     await tester.pumpAndSettle();
@@ -82,7 +101,7 @@ void main() {
     expect(find.text('Captura y herramientas'), findsOneWidget);
     expect(
       find.text(
-        'Captura de pantalla en directo no está disponible o no está configurado en esta plataforma.',
+        'Captura de pantalla en directo no está disponible o no está configurado en este dispositivo.',
       ),
       findsOneWidget,
     );
@@ -134,10 +153,11 @@ void main() {
     );
     await tester.tap(capturePageButton);
     await tester.pumpAndSettle();
-    expect(
-      find.text('web_capture_timeout: The loopback browser timed out.'),
-      findsOneWidget,
-    );
+    expect(web.lastToken, isNotNull);
+    expect(find.byKey(const Key('tools-error-banner')), findsOneWidget);
+    expect(find.text('Tool action failed'), findsOneWidget);
+    expect(find.text('The loopback browser timed out.'), findsOneWidget);
+    expect(find.textContaining('web_capture_timeout:'), findsNothing);
     await tester.pump(const Duration(seconds: 5));
   });
 
@@ -199,13 +219,17 @@ void main() {
       ),
     );
 
-    final pushButton = find.widgetWithText(OutlinedButton, 'Push');
+    final pushButton = find.widgetWithText(OutlinedButton, 'Upload');
     await tester.pumpAndSettle();
     await tester.ensureVisible(pushButton);
     await tester.pump();
     await tester.tap(pushButton);
     await tester.pumpAndSettle();
     expect(cloud.pushCount, 1);
+    expect(
+      find.text('Project uploaded (revision revision-1).'),
+      findsOneWidget,
+    );
     await tester.pump(const Duration(seconds: 5));
   });
 
@@ -247,6 +271,19 @@ void main() {
     await tester.tap(find.text('Install').last);
     await tester.pumpAndSettle();
     expect(plugins.installCount, 1);
+    expect(find.text('Installed SamplePlugin.'), findsOneWidget);
+    expect(find.text('Installed plugins'), findsOneWidget);
+
+    final uninstallButton = find.byKey(
+      const Key('plugin-uninstall-sample.plugin'),
+    );
+    expect(uninstallButton, findsOneWidget);
+    await tester.ensureVisible(uninstallButton);
+    await tester.tap(uninstallButton);
+    await tester.pumpAndSettle();
+    expect(plugins.uninstalledIds, ['sample.plugin']);
+    expect(uninstallButton, findsNothing);
+    expect(find.text('Uninstalled SamplePlugin.'), findsOneWidget);
     await tester.pump(const Duration(seconds: 5));
   });
 
@@ -273,7 +310,9 @@ void main() {
   testWidgets(
     'Web capture handoff opens ManualImportScreen and transfers temporary ownership',
     (tester) async {
-      final tempDir = Directory.systemTemp.createTempSync('stitcher-web-handoff-');
+      final tempDir = Directory.systemTemp.createTempSync(
+        'stitcher-web-handoff-',
+      );
       addTearDown(() {
         if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
       });
@@ -348,7 +387,7 @@ void main() {
   );
 
   testWidgets(
-    'Live capture handoff stages recording in ManualImportScreen without deleting video on dispose',
+    'Temporary live capture handoff transfers ownership to ManualImportScreen and releases MP4 after staging',
     (tester) async {
       final capture = _FakeLiveCaptureService();
       final stager = _FakeLocalVideoStagingService();
@@ -392,6 +431,7 @@ void main() {
         find.byType(ManualImportScreen),
       );
       expect(importScreen.initialVideoPath, '/tmp/capture.mp4');
+      expect(importScreen.initialVideoIsTemporary, isTrue);
       expect(stager.stagedPaths, ['/tmp/capture.mp4']);
       expect(
         find.text('Added 2 stitchable keyframes from the recording.'),
@@ -404,17 +444,78 @@ void main() {
         scrollable: find.byType(Scrollable).last,
       );
       expect(find.text('Frame 3'), findsOneWidget);
-      // Unselected frame-2 is released, but the original recording is untouched.
+      // Unselected frame-2 and the temporary source MP4 are both released once
+      // staging succeeds.
+      expect(temporary.releasedPaths, [
+        '/tmp/staged-frame-1.png',
+        '/tmp/capture.mp4',
+      ]);
+
+      // Disposing AdvancedToolsScreen does not double-release the recording.
+      Navigator.of(
+        tester.element(find.byType(ManualImportScreen)),
+      ).removeRoute(toolsRoute);
+      await tester.pumpAndSettle();
+      expect(
+        temporary.releasedPaths.where((path) => path == '/tmp/capture.mp4'),
+        hasLength(1),
+      );
+    },
+  );
+
+  testWidgets(
+    'Non-temporary live capture handoff preserves the source MP4 after staging and dispose',
+    (tester) async {
+      final capture = _FakeLiveCaptureService(isTemporary: false);
+      final stager = _FakeLocalVideoStagingService();
+      final temporary = _RecordingTemporaryAssetService();
+      final engine = _FakeVideoAndMockupEngine();
+
+      await tester.pumpWidget(
+        _toolsApp(
+          PlatformServiceBundle(
+            platform: StitchPlatform.linux,
+            platformLabel: 'Linux',
+            capabilities: const {
+              PlatformCapability.canLiveCapture,
+              PlatformCapability.canImportVideo,
+            },
+            liveCaptureService: capture,
+            videoImportService: stager,
+            temporaryAssetService: temporary,
+          ),
+          engine: engine,
+        ),
+      );
+
+      await tester.tap(find.text('Start capture'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Stop and keep recording'));
+      await tester.pumpAndSettle();
+
+      final toolsRoute = ModalRoute.of(
+        tester.element(find.byType(AdvancedToolsScreen)),
+      )!;
+      final importRecordingButton = find.byKey(
+        const Key('tools-import-capture-button'),
+      );
+      await tester.ensureVisible(importRecordingButton);
+      await tester.tap(importRecordingButton);
+      await tester.pumpAndSettle();
+
+      final importScreen = tester.widget<ManualImportScreen>(
+        find.byType(ManualImportScreen),
+      );
+      expect(importScreen.initialVideoPath, '/tmp/capture.mp4');
+      expect(importScreen.initialVideoIsTemporary, isFalse);
       expect(temporary.releasedPaths, ['/tmp/staged-frame-1.png']);
 
-      // Disposing AdvancedToolsScreen does not delete the recording.
       Navigator.of(
         tester.element(find.byType(ManualImportScreen)),
       ).removeRoute(toolsRoute);
       await tester.pumpAndSettle();
       expect(temporary.releasedPaths, isNot(contains('/tmp/capture.mp4')));
 
-      // Disposing ManualImportScreen also does not delete the handed-off MP4.
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
       expect(temporary.releasedPaths, isNot(contains('/tmp/capture.mp4')));
@@ -447,7 +548,7 @@ void main() {
       expect(find.byType(ManualImportScreen), findsOneWidget);
       expect(
         find.text(
-          'Recording staging is unavailable on this platform. Install the media tools or select screenshots manually.',
+          'Recording import is unavailable on this platform. Install the required media tools or select screenshots manually.',
         ),
         findsOneWidget,
       );
@@ -481,7 +582,9 @@ void main() {
       await tester.pumpWidget(_toolsApp(bundle, engine: engine));
       await tester.pumpAndSettle();
       expect(
-        find.text('Open or create a project to export a device mockup.'),
+        find.text(
+          'Open or create a project to preview and export a device mockup.',
+        ),
         findsOneWidget,
       );
       final disabledExportButton = tester.widget<OutlinedButton>(
@@ -501,6 +604,7 @@ void main() {
         tester.element(find.byType(AdvancedToolsScreen)),
       ).read(currentProjectProvider.notifier).state = project;
       await tester.pumpAndSettle();
+      expect(engine.mockupPreviewRequests, isNotEmpty);
 
       await tester.tap(find.text('Contain'));
       await tester.pumpAndSettle();
@@ -540,6 +644,98 @@ void main() {
   );
 
   testWidgets(
+    'Mockup export exposes streaming progress and cancels the active Rust operation',
+    (tester) async {
+      addTearDown(tester.view.reset);
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.physicalSize = const Size(1280, 1200);
+
+      final streamController =
+          StreamController<MockupOperationUpdate>.broadcast();
+      try {
+        final engine = _FakeVideoAndMockupEngine(
+          mockupStreamController: streamController,
+        );
+        final destinationService = _FakeExportDestinationService(
+          selectedPath: '/tmp/Example project-phone.png',
+        );
+        final project = ProjectSummary(
+          id: 'project-1',
+          displayName: 'Example project',
+          projectPath: '/tmp/project-1',
+          lastOpenedAtUtc: DateTime.utc(2026),
+          sourceCount: 2,
+        );
+        final bundle = PlatformServiceBundle(
+          platform: StitchPlatform.linux,
+          platformLabel: 'Linux',
+          capabilities: const {PlatformCapability.canUseDeviceMockups},
+          deviceMockupCatalogService: const _FakeMockupService(),
+          exportDestinationService: destinationService,
+        );
+
+        await tester.pumpWidget(
+          _toolsApp(bundle, engine: engine, currentProject: project),
+        );
+        await tester.pumpAndSettle();
+
+        final exportButton = find.byKey(const Key('mockup-export-phone'));
+        await tester.ensureVisible(exportButton);
+        await tester.pumpAndSettle();
+        await tester.tap(exportButton);
+        await tester.pump();
+        await tester.pump();
+        expect(streamController.hasListener, isTrue);
+
+        streamController.add(
+          const MockupOperationUpdate(
+            status: OperationStatus(
+              operationId: 'mockup-op-42',
+              phase: OperationPhase.running,
+              progress: 0.45,
+              message: 'Compositing device frame…',
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(find.text('Compositing device frame…'), findsOneWidget);
+        final cancelButton = find.byKey(
+          const Key('mockup-export-cancel-button'),
+        );
+        expect(cancelButton, findsOneWidget);
+        await tester.ensureVisible(cancelButton);
+        await tester.pump();
+        await tester.tap(cancelButton);
+        await tester.pump();
+
+        expect(engine.cancelledOperationIds, ['mockup-op-42']);
+        streamController.add(
+          const MockupOperationUpdate(
+            status: OperationStatus(
+              operationId: 'mockup-op-42',
+              phase: OperationPhase.cancelled,
+              progress: 1,
+              message: 'Cancelled',
+            ),
+          ),
+        );
+        await tester.pump();
+        await streamController.close();
+        await tester.pumpAndSettle();
+
+        expect(find.text('Mockup export cancelled.'), findsOneWidget);
+        expect(cancelButton, findsNothing);
+        await tester.pump(const Duration(seconds: 5));
+      } finally {
+        if (!streamController.isClosed) {
+          await streamController.close();
+        }
+      }
+    },
+  );
+
+  testWidgets(
     'Cloud sync runtime configure validates HTTPS + token, persists only endpoint URL, activates Push/Pull, and resets on Clear',
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(900, 1200));
@@ -575,13 +771,17 @@ void main() {
       );
       expect(
         tester
-            .widget<OutlinedButton>(find.widgetWithText(OutlinedButton, 'Push'))
+            .widget<OutlinedButton>(
+              find.widgetWithText(OutlinedButton, 'Upload'),
+            )
             .onPressed,
         isNull,
       );
       expect(
         tester
-            .widget<OutlinedButton>(find.widgetWithText(OutlinedButton, 'Pull'))
+            .widget<OutlinedButton>(
+              find.widgetWithText(OutlinedButton, 'Download'),
+            )
             .onPressed,
         isNull,
       );
@@ -665,7 +865,7 @@ void main() {
         isFalse,
       );
 
-      final pushButton = find.widgetWithText(OutlinedButton, 'Push');
+      final pushButton = find.widgetWithText(OutlinedButton, 'Upload');
       expect(tester.widget<OutlinedButton>(pushButton).onPressed, isNotNull);
       await tester.tap(pushButton);
       await tester.pumpAndSettle();
@@ -676,10 +876,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(cloud.isConfigured, isFalse);
       expect(await repo.readSetting('cloudSyncEndpoint'), isNull);
-      expect(
-        tester.widget<OutlinedButton>(pushButton).onPressed,
-        isNull,
-      );
+      expect(tester.widget<OutlinedButton>(pushButton).onPressed, isNull);
       await tester.pump(const Duration(seconds: 5));
     },
   );
@@ -715,10 +912,7 @@ void main() {
         findsOneWidget,
       );
       final discoverButton = find.widgetWithText(OutlinedButton, 'Discover');
-      expect(
-        tester.widget<OutlinedButton>(discoverButton).onPressed,
-        isNull,
-      );
+      expect(tester.widget<OutlinedButton>(discoverButton).onPressed, isNull);
 
       final configureButton = find.byKey(
         const Key('plugin-catalog-configure-button'),
@@ -822,11 +1016,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(plugins.isConfigured, isFalse);
       expect(await repo.readSetting('pluginCatalogEndpoint'), isNull);
-      expect(find.text('SamplePlugin 1.0.0'), findsNothing);
-      expect(
-        tester.widget<OutlinedButton>(discoverButton).onPressed,
-        isNull,
-      );
+      expect(find.byIcon(Icons.download_outlined), findsNothing);
+      expect(tester.widget<OutlinedButton>(discoverButton).onPressed, isNull);
       await tester.pump(const Duration(seconds: 5));
     },
   );
@@ -875,13 +1066,24 @@ class _FakeImportService implements ImportService {
 
 class _FakeOcrService implements OcrService {
   int callCount = 0;
+  String? lastLanguage;
+  ServiceCancellationToken? lastToken;
 
   @override
   bool get isAvailable => true;
 
   @override
-  Future<OcrResult> recognize(String localPath, {String language = 'eng'}) {
+  Future<List<String>> listAvailableLanguages() async => const ['eng', 'spa'];
+
+  @override
+  Future<OcrResult> recognize(
+    String localPath, {
+    String language = 'eng',
+    ServiceCancellationToken? cancellationToken,
+  }) {
     callCount++;
+    lastLanguage = language;
+    lastToken = cancellationToken;
     return Future.value(
       OcrResult(
         language: language,
@@ -904,6 +1106,7 @@ class _FakeOcrService implements OcrService {
 class _FakeWebPageCaptureService implements WebPageCaptureService {
   final String localPath;
   int callCount = 0;
+  ServiceCancellationToken? lastToken;
   PlatformServiceException? error;
 
   _FakeWebPageCaptureService({this.localPath = '/tmp/web-capture.png'});
@@ -915,8 +1118,10 @@ class _FakeWebPageCaptureService implements WebPageCaptureService {
   Future<CapturedMedia> capture(
     Uri uri, {
     WebPageCaptureOptions options = const WebPageCaptureOptions(),
+    ServiceCancellationToken? cancellationToken,
   }) async {
     callCount++;
+    lastToken = cancellationToken;
     final failure = error;
     if (failure != null) throw failure;
     return CapturedMedia(
@@ -970,18 +1175,21 @@ class _FakeMockupService implements DeviceMockupCatalogService {
     DeviceMockupDefinition(
       id: 'phone',
       label: 'Phone portrait',
-      assetPath: 'assets/mockups/phone-portrait.png',
-      screenLeft: 1,
-      screenTop: 1,
-      screenWidth: 100,
-      screenHeight: 200,
-      cornerRadius: 8,
+      frameWidth: 1170,
+      frameHeight: 2430,
+      screenLeft: 60,
+      screenTop: 120,
+      screenWidth: 1050,
+      screenHeight: 2190,
+      cornerRadius: 64,
     ),
   ];
 }
 
 class _FakePluginService implements PluginCatalogService {
   int installCount = 0;
+  final List<InstalledPlugin> installed = [];
+  final List<String> uninstalledIds = [];
 
   @override
   bool get isConfigured => true;
@@ -1006,15 +1214,31 @@ class _FakePluginService implements PluginCatalogService {
     ServiceCancellationToken? cancellationToken,
   }) async {
     installCount++;
-    return InstalledPlugin(
+    final entry = InstalledPlugin(
       manifest: manifest,
       localPath: '/tmp/plugin.artifact',
     );
+    installed.removeWhere((item) => item.manifest.id == manifest.id);
+    installed.add(entry);
+    return entry;
+  }
+
+  @override
+  Future<List<InstalledPlugin>> listInstalled() async =>
+      List.unmodifiable(installed);
+
+  @override
+  Future<void> uninstall(String pluginId) async {
+    uninstalledIds.add(pluginId);
+    installed.removeWhere((item) => item.manifest.id == pluginId);
   }
 }
 
 class _FakeLiveCaptureService implements LiveCaptureService {
-  final _FakeLiveCaptureHandle handle = _FakeLiveCaptureHandle();
+  final _FakeLiveCaptureHandle handle;
+
+  _FakeLiveCaptureService({bool isTemporary = true})
+    : handle = _FakeLiveCaptureHandle(isTemporary: isTemporary);
 
   @override
   LiveCaptureBackend get backend => LiveCaptureBackend.ffmpegFallback;
@@ -1029,8 +1253,11 @@ class _FakeLiveCaptureService implements LiveCaptureService {
 }
 
 class _FakeLiveCaptureHandle implements LiveCaptureHandle {
+  final bool isTemporary;
   bool cancelled = false;
   bool stopped = false;
+
+  _FakeLiveCaptureHandle({this.isTemporary = true});
 
   @override
   LiveCaptureBackend get backend => LiveCaptureBackend.ffmpegFallback;
@@ -1051,6 +1278,7 @@ class _FakeLiveCaptureHandle implements LiveCaptureHandle {
       displayName: 'capture.mp4',
       mimeType: 'video/mp4',
       capturedAtUtc: DateTime.utc(2026),
+      isTemporary: isTemporary,
     );
   }
 }
@@ -1130,9 +1358,19 @@ class _RecordedMockupCall {
 
 class _FakeVideoAndMockupEngine extends UnavailableStitchEngineGateway {
   final List<_RecordedMockupCall> mockupCalls = [];
+  final List<String> mockupPreviewRequests = [];
+  final List<String> cancelledOperationIds = [];
+  final StreamController<MockupOperationUpdate>? mockupStreamController;
+
+  _FakeVideoAndMockupEngine({this.mockupStreamController});
 
   @override
   EngineAvailability get availability => EngineAvailability.ready;
+
+  @override
+  Future<void> cancelOperation(String operationId) async {
+    cancelledOperationIds.add(operationId);
+  }
 
   @override
   Stream<VideoSelectionOperationUpdate> selectVideoKeyframes(
@@ -1164,14 +1402,32 @@ class _FakeVideoAndMockupEngine extends UnavailableStitchEngineGateway {
   }
 
   @override
-  Future<MockupExportReceipt> exportProjectMockup(
+  Future<MockupExportReceipt> requestMockupPreview(
+    String projectId, {
+    required String presetId,
+    MockupFitMode fitMode = MockupFitMode.coverTop,
+    bool includeAnnotations = true,
+    int maxDimension = mockupPreviewMaxDimension,
+    int? memoryBudgetMiB,
+  }) async {
+    mockupPreviewRequests.add('$projectId:$presetId:${fitMode.name}');
+    return MockupExportReceipt(
+      outputPath: '/tmp/mockup-preview-$presetId.png',
+      width: 400,
+      height: 800,
+      mockupId: presetId,
+    );
+  }
+
+  @override
+  Stream<MockupOperationUpdate> exportProjectMockup(
     String projectId, {
     required String mockupId,
     required String outputPath,
     MockupFitMode fitMode = MockupFitMode.coverTop,
     bool includeAnnotations = true,
     int? memoryBudgetMiB,
-  }) async {
+  }) {
     mockupCalls.add(
       _RecordedMockupCall(
         projectId: projectId,
@@ -1182,12 +1438,32 @@ class _FakeVideoAndMockupEngine extends UnavailableStitchEngineGateway {
         memoryBudgetMiB: memoryBudgetMiB,
       ),
     );
-    return MockupExportReceipt(
-      outputPath: outputPath,
-      width: 400,
-      height: 800,
-      mockupId: mockupId,
-    );
+    final controller = mockupStreamController;
+    if (controller != null) return controller.stream;
+    return Stream<MockupOperationUpdate>.fromIterable([
+      const MockupOperationUpdate(
+        status: OperationStatus(
+          operationId: 'mockup-op',
+          phase: OperationPhase.queued,
+          progress: 0,
+          message: 'Queued',
+        ),
+      ),
+      MockupOperationUpdate(
+        status: const OperationStatus(
+          operationId: 'mockup-op',
+          phase: OperationPhase.succeeded,
+          progress: 1,
+          message: 'Done',
+        ),
+        receipt: MockupExportReceipt(
+          outputPath: outputPath,
+          width: 400,
+          height: 800,
+          mockupId: mockupId,
+        ),
+      ),
+    ]);
   }
 }
 
@@ -1305,6 +1581,7 @@ class _FakeConfigurablePluginCatalogService
   Uri? _catalogUri;
   bool _hasToken = false;
   int installCount = 0;
+  final List<InstalledPlugin> _installed = [];
 
   @override
   bool get isConfigured => _catalogUri != null && _hasToken;
@@ -1347,9 +1624,21 @@ class _FakeConfigurablePluginCatalogService
     ServiceCancellationToken? cancellationToken,
   }) async {
     installCount++;
-    return InstalledPlugin(
+    final entry = InstalledPlugin(
       manifest: manifest,
       localPath: '/tmp/plugin.artifact',
     );
+    _installed.removeWhere((item) => item.manifest.id == manifest.id);
+    _installed.add(entry);
+    return entry;
+  }
+
+  @override
+  Future<List<InstalledPlugin>> listInstalled() async =>
+      List.unmodifiable(_installed);
+
+  @override
+  Future<void> uninstall(String pluginId) async {
+    _installed.removeWhere((item) => item.manifest.id == pluginId);
   }
 }

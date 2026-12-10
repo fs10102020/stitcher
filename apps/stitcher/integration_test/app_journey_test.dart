@@ -425,6 +425,31 @@ void main() {
         tester,
         find.byKey(const Key('composer-toolbar-export')),
       );
+      // At compact sizes (< 1024 px), HomeShell may auto-switch to Recent if
+      // the host's Screenshots folder contains confident screenshot groups.
+      // Explicitly select Projects so ProjectBrowserScreen is active before
+      // reopening the project.
+      await _waitFor(
+        tester,
+        find.byWidgetPredicate(
+          (widget) => widget is NavigationBar || widget is NavigationRail,
+        ),
+      );
+      final projectsNav = find.descendant(
+        of: find.byType(NavigationBar),
+        matching: find.text('Projects'),
+      );
+      final projectsRail = find.descendant(
+        of: find.byType(NavigationRail),
+        matching: find.text('Projects'),
+      );
+      if (projectsNav.evaluate().isNotEmpty) {
+        await tester.tap(projectsNav);
+      } else if (projectsRail.evaluate().isNotEmpty) {
+        await tester.tap(projectsRail);
+      }
+      await tester.pump(const Duration(milliseconds: 200));
+      await _waitFor(tester, find.byKey(const ValueKey('Projects')));
       final projectTile = find.byKey(Key('project-browser-project:$projectId'));
       await _waitFor(tester, projectTile);
       await tester.tap(projectTile);

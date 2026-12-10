@@ -415,7 +415,7 @@ class AndroidScreenCaptureTest {
             assertTrue(outputFile.length() > 0L)
             assertEquals("$captureId.mp4", result["displayName"])
             assertEquals("video/mp4", result["mimeType"])
-            assertEquals(720, env.configuredWidth)
+            assertEquals(576, env.configuredWidth)
             assertEquals(1_280, env.configuredHeight)
 
             assertEquals(
@@ -652,6 +652,133 @@ class AndroidScreenCaptureTest {
         }
     }
 
+    @Test
+    fun computeCaptureDimensionsPreservesAspectRatioAndEvenDimensions() {
+        assertEquals(
+            576 to 1_280,
+            AndroidScreenCapture.computeCaptureDimensions(
+                sourceWidth = 1_080,
+                sourceHeight = 2_400,
+                maxWidth = 720,
+                maxHeight = 1_280,
+            ),
+        )
+        assertEquals(
+            1_280 to 720,
+            AndroidScreenCapture.computeCaptureDimensions(
+                sourceWidth = 1_920,
+                sourceHeight = 1_080,
+                maxWidth = 1_280,
+                maxHeight = 720,
+            ),
+        )
+        // Does not upscale smaller displays.
+        assertEquals(
+            640 to 480,
+            AndroidScreenCapture.computeCaptureDimensions(
+                sourceWidth = 640,
+                sourceHeight = 480,
+                maxWidth = 1_920,
+                maxHeight = 1_080,
+            ),
+        )
+        // Odd inputs clamp to even dimensions within bounds.
+        val (oddW, oddH) =
+            AndroidScreenCapture.computeCaptureDimensions(
+                sourceWidth = 1_081,
+                sourceHeight = 2_401,
+                maxWidth = 721,
+                maxHeight = 1_281,
+            )
+        assertEquals(0, oddW % 2)
+        assertEquals(0, oddH % 2)
+        assertTrue(oddW in 160..720)
+        assertTrue(oddH in 160..1_280)
+    }
+
+    @Test
+    fun projectionStopCallbackDoesNotRecurseWhenStopProjectionReenters() {
+        val sandbox = Files.createTempDirectory("stitcher-capture-reentrant").toFile()
+        try {
+            val env =
+                FakeCaptureEnvironment(
+                    sandbox,
+                    invokeStopCallbackInsideStopProjection = true,
+                )
+            val capture = AndroidScreenCapture(env)
+            val captureId =
+                capture.startWithConsent(Activity.RESULT_OK, "consent", defaultOptions())["captureId"]
+                    as String
+
+            val result = capture.stop(captureId)
+            assertTrue(File(result["localPath"] as String).isFile)
+            assertEquals(1, env.events.count { it == "recorder:stop" })
+            assertEquals(1, env.events.count { it == "projection:stop" })
+            assertEquals(1, env.events.count { it == "foreground:stop" })
+            assertTrue(
+                env.events.indexOf("projection:unregisterCallback") <
+                    env.events.indexOf("projection:stop"),
+            )
+        } finally {
+            sandbox.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun autoStoppedStaleSessionAllowsNextStartAndCleansUpStaleFile() {
+        val sandbox = Files.createTempDirectory("stitcher-capture-stale").toFile()
+        try {
+            val env = FakeCaptureEnvironment(sandbox)
+            val capture = AndroidScreenCapture(env)
+            val firstId =
+                capture.startWithConsent(Activity.RESULT_OK, "consent", defaultOptions())["captureId"]
+                    as String
+            val firstFile = File(env.cacheDirectory(), "$firstId.mp4")
+            assertTrue(firstFile.isFile)
+
+            // Max-duration timer finishes the session without Dart calling stop().
+            env.triggerTimer()
+            assertTrue(capture.canStart())
+
+            // Starting a second capture cleans up the stale completed session cleanly.
+            val secondId =
+                capture.startWithConsent(Activity.RESULT_OK, "consent", defaultOptions())["captureId"]
+                    as String
+            assertFalse(firstFile.exists())
+            val secondResult = capture.stop(secondId)
+            assertTrue(File(secondResult["localPath"] as String).isFile)
+            assertTrue(capture.canStart())
+        } finally {
+            sandbox.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun recorderStopFailureDeletesCorruptMp4AndThrowsLiveCaptureFailed() {
+        val sandbox = Files.createTempDirectory("stitcher-capture-corrupt").toFile()
+        try {
+            val env = FakeCaptureEnvironment(sandbox, failRecorderStop = true)
+            val capture = AndroidScreenCapture(env)
+            val captureId =
+                capture.startWithConsent(Activity.RESULT_OK, "consent", defaultOptions())["captureId"]
+                    as String
+            val staged = File(env.cacheDirectory(), "$captureId.mp4")
+            assertTrue(staged.isFile)
+
+            assertHostError(AndroidMediaErrorCode.LIVE_CAPTURE_FAILED) {
+                capture.stop(captureId)
+            }
+            assertFalse(staged.exists())
+            assertTrue(capture.canStart())
+            assertTrue(env.events.contains("recorder:release"))
+            assertTrue(env.events.contains("display:release"))
+            assertTrue(env.events.contains("projection:stop"))
+            assertTrue(env.events.contains("foreground:stop"))
+        } finally {
+            sandbox.deleteRecursively()
+        }
+    }
+
     private fun defaultOptions(): AndroidScreenCapture.Options =
         AndroidScreenCapture.Options(
             maxDurationMillis = 60_000L,
@@ -680,6 +807,8 @@ class AndroidScreenCaptureTest {
         private val writeNonEmptyOutput: Boolean = true,
         private val failNullDisplay: Boolean = false,
         private val failRecorderStart: Boolean = false,
+        private val failRecorderStop: Boolean = false,
+        private val invokeStopCallbackInsideStopProjection: Boolean = false,
         private val onAcquireHook: (() -> Unit)? = null,
     ) : CaptureEnvironment {
         val events: MutableList<String> = Collections.synchronizedList(mutableListOf<String>())
@@ -687,6 +816,7 @@ class AndroidScreenCaptureTest {
         var configuredHeight = 0
 
         private var stopCallback: (() -> Unit)? = null
+        private var lastStopCallback: (() -> Unit)? = null
         private var timerAction: (() -> Unit)? = null
         private var unexpectedStopCallback: (() -> Unit)? = null
         private val activeLease = AtomicBoolean(false)
@@ -722,9 +852,10 @@ class AndroidScreenCaptureTest {
             events += "projection:acquire"
             val session =
                 object : CaptureProjectionSession {
-                    override fun registerStopCallback(onStop: () -> Unit) {
+                    override fun registerStopCallback(onProjectionStopped: () -> Unit) {
                         events += "projection:registerCallback"
-                        stopCallback = onStop
+                        stopCallback = onProjectionStopped
+                        lastStopCallback = onProjectionStopped
                     }
 
                     override fun unregisterStopCallback() {
@@ -745,6 +876,9 @@ class AndroidScreenCaptureTest {
 
                     override fun stopProjection() {
                         events += "projection:stop"
+                        if (invokeStopCallbackInsideStopProjection) {
+                            lastStopCallback?.invoke()
+                        }
                     }
                 }
             return object : CaptureProjectionLease {
@@ -809,6 +943,9 @@ class AndroidScreenCaptureTest {
 
                 override fun stop() {
                     events += "recorder:stop"
+                    if (failRecorderStop) {
+                        throw RuntimeException("stop failed on short/corrupt recording")
+                    }
                 }
 
                 override fun reset() {

@@ -188,7 +188,7 @@ internal class MediaProjectionForegroundCoordinator<TProjection : Any>(
         enterForeground: () -> Unit,
         stopService: () -> Unit,
         releaseOrphanProjection: (TProjection) -> Unit,
-    ) {
+    ): Boolean {
         // Always satisfy Android's startForegroundService() contract before inspecting
         // or aborting the request, even if the caller already timed out or detached.
         try {
@@ -205,7 +205,7 @@ internal class MediaProjectionForegroundCoordinator<TProjection : Any>(
             }
             runCatching { stopService() }
             latchToRelease?.countDown()
-            return
+            return false
         }
 
         val request =
@@ -225,7 +225,7 @@ internal class MediaProjectionForegroundCoordinator<TProjection : Any>(
 
         if (request == null) {
             runCatching { stopService() }
-            return
+            return false
         }
 
         var acquired: TProjection? = null
@@ -239,6 +239,7 @@ internal class MediaProjectionForegroundCoordinator<TProjection : Any>(
         var orphanProjection: TProjection? = null
         var shouldStopService = false
         var latchToRelease: CountDownLatch? = null
+        var accepted = false
         synchronized(lock) {
             if (pending !== request || request.cancelled) {
                 orphanProjection = acquired
@@ -256,6 +257,7 @@ internal class MediaProjectionForegroundCoordinator<TProjection : Any>(
                 activeUnexpectedStop = request.onServiceUnexpectedStop
                 activeStopService = stopService
                 latchToRelease = request.latch
+                accepted = true
             }
         }
 
@@ -264,6 +266,7 @@ internal class MediaProjectionForegroundCoordinator<TProjection : Any>(
             runCatching { stopService() }
         }
         latchToRelease?.countDown()
+        return accepted
     }
 
     fun onServiceDestroyed(requestId: String?) {
@@ -360,13 +363,19 @@ class MediaProjectionForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val requestId = intent?.getStringExtra(EXTRA_REQUEST_ID)
-        currentRequestId = requestId
-        coordinator.onServiceStarted(
-            requestId = requestId,
-            enterForeground = { enterForeground() },
-            stopService = { stopForegroundAndSelf(requestId, startId) },
-            releaseOrphanProjection = { projection -> runCatching { projection.stop() } },
-        )
+        val previousRequestId = currentRequestId
+        val accepted =
+            coordinator.onServiceStarted(
+                requestId = requestId,
+                enterForeground = { enterForeground() },
+                stopService = { stopForegroundAndSelf(requestId, startId) },
+                releaseOrphanProjection = { projection -> runCatching { projection.stop() } },
+            )
+        if (accepted) {
+            currentRequestId = requestId
+        } else if (previousRequestId != null && coordinator.isActive(previousRequestId)) {
+            currentRequestId = previousRequestId
+        }
         return START_NOT_STICKY
     }
 
@@ -444,7 +453,7 @@ class MediaProjectionForegroundService : Service() {
 
     private fun buildCaptureNotification(): Notification =
         NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_screen_capture)
             .setContentTitle("Screen capture active")
             .setContentText("Recording the selected screen locally.")
             .setOngoing(true)

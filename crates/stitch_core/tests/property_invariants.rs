@@ -169,7 +169,7 @@ proptest! {
         opacity in 0.0f64..=1.0,
         stroke_width in 0.0f64..20.0,
         quality in 1u8..=100,
-        format_kind in 0u8..4,
+        format_kind in 0u8..5,
     ) {
         let above = source(0, width, height);
         let below = source(1, width, height);
@@ -207,7 +207,8 @@ proptest! {
                 0 => ExportFormat::Png,
                 1 => ExportFormat::Jpeg(quality),
                 2 => ExportFormat::Pdf,
-                _ => ExportFormat::SlicedPng,
+                3 => ExportFormat::SlicedPng,
+                _ => ExportFormat::Webp,
             },
             max_dimension: Some(width.max(height)),
             slice_height: Some(height),

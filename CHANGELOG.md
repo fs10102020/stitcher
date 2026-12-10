@@ -161,6 +161,72 @@ and artifact evidence described in [RELEASING.md](RELEASING.md).
     `video_fixture_test.dart` to compare decoded PNG pixel samples across host
     FFmpeg/zlib versions, and passed all Rust, Flutter, Android host, packaging,
     fixture, Linux integration, receipt, and targeted LCOV coverage gates.
+- Completed Stage 2 full-stack audit remediation and product-quality upgrades
+  (2026-12-10):
+  - **Schema v7, lossless WebP export & formats**: Bumped
+    `PROJECT_SCHEMA_VERSION` to `"7"` (strict v6/v8 non-mutation rejection),
+    added `ExportFormat::Webp` (lossless RGBA up to 16,383 px with
+    `webpDimensionLimit` preflight), dropped unused `image/avif` to eliminate
+    `ravif`/`rav1e`/`libfuzzer-sys` (`NCSA` SBOM violation), enforced PNG 3rd Ed
+    `cICP > iCCP` precedence + Display P3 `cICP`, wired WebP EXIF/ICC metadata,
+    hardened bounded ISO-BMFF `ispe`/`pitm`/`irot` AVIF/HEIF probing, clamped
+    out-of-gamut BT.2020 channels before ACES tone mapping, and switched JPEG
+    and PDF white-alpha compositing to linear light with row-buffered writes.
+  - **Inpainting, procedural studio mockups & CLI**: Replaced naive
+    boundary-interpolation removal with deterministic linear-light
+    structure-guided Telea FMM + Criminisi 7×7 exemplar patch synthesis
+    (`stitch_render::inpaint`, `32 + height` stripe invariance), upgraded
+    rotated text/watermarks to inverse-sampled rendering and blur/pixelate to
+    premultiplied sliding-window passes, replaced raster mockup placeholders
+    with procedural high-DPI `tiny-skia` vector studio frames (`phone-portrait`,
+    `tablet-landscape`, `browser-window`, `desktop-laptop`) shared via
+    `BuiltInDeviceMockupCatalogService` with bounded `request_mockup_preview`
+    and cancellable async `export_project_mockup`, and expanded `stitch-cli`
+    with `project analyze`, `video`, `render --format webp` / override flags,
+    `stitch --auto-order`/`--floating-mode`, and `group`/`mockup --json`.
+  - **Alignment, grouping, floating controls & seam DP**: Replaced destructive
+    4%/6% gray chrome overwrite with adaptive chrome-band masking + 2nd-pass
+    fixed-tile-excluded NCC, deduplicated coarse candidates within 2 px,
+    switched phase correlation to zero-padded Tukey-Hamming + tiled parallel
+    FFT, fixed geometrically additive transitive scroll grouping, merged
+    4-connected floating tiles with inter-frame residual expansion and feathered
+    multi-frame reconstruction, upgraded seam DP to RGB+gradient+mask-aware
+    flat `f32`/`i8` buffers, and cached consecutive video frame alignments.
+  - **Bridge & lifecycle hardening**: Fixed `spawn_operation` self-deadlock on
+    queue saturation, downgraded `export_project` render lock to read after
+    preflight/save, reconciled `document.crop` on seam/analysis updates,
+    replaced `async*` polling with `StreamController` + immediate cancellation
+    and `commitWins` `OperationConsumer`, fixed `AppIndexRepository` retry
+    recovery and `PlatformServiceBundle.dispose()`, hardened `project_access`
+    symlink-safe locking, and added `.webp` + `Access` filtering + 32-watch cap
+    in `watch.rs`.
+  - **Registration Slate & Optical Teal UI/a11y/i18n/RTL overhaul**: Added
+    `apps/stitcher/lib/design/{tokens,theme}.dart` (Light/Dark/System
+    `ThemeMode`, tested WCAG 2.2 AA contrast invariants), Studio Composer
+    dynamic viewport + focal zoom pill + desktop `MenuBar` (`>=1024px`),
+    Annotation Editor `InteractiveViewer` zoom/pan + keyboard shortcuts +
+    screen-invariant hit targets, Seam Editor arrow/Shift-arrow nudging +
+    `Ctrl+Z` mask undo, logical directional layout (`EdgeInsetsDirectional` /
+    `AlignmentDirectional`), 566-key EN/ES ARB parity with ICU `one`/`other`
+    plurals, and refreshed goldens (plus `home_shell_desktop_dark.png`).
+  - **Platform adapters**: Added Firefox W3C WebDriver BiDi web capture
+    (`web_capture_bidi.dart`, real Firefox 161 loopback verified) alongside
+    hardened Chromium CDP, real `/usr/bin/tesseract` OCR language discovery and
+    line/paragraph TSV parsing, Wayland/X11/Windows live-capture & portal
+    dialog fixes, SSRF/redirect-hardened Cloud Sync and Plugin Catalog
+    (`listInstalled`/`uninstall`), Android `MediaProjection` non-recursive stop
+    + aspect-preserving even dimensions + `ensureLegacyExportPermission`
+    dispatch + native HEIF/AVIF transcoding + all 43/37 error codes, and iOS
+    lazy project allocation + HEIC-to-PNG transcode + swipe-dismiss cleanup +
+    structured `{assets, skipped}` diagnostics + index/temp/share services +
+    Cargokit `rust-toolchain.toml` (`1.96.0`) pinning.
+  - **CI, SBOM & packaging**: Upgraded all SHA-pinned Actions to Node-24
+    releases, switched Windows default TSA to `https://timestamp.sectigo.com`,
+    fixed `artifact_content_policy.py` binary string/PE/relative-symlink checks
+    and `release.yml` 6-permission/Flatpak/AppImage/dry-run `-CAfile` paths,
+    migrated AppStream XML to `<developer>` (0 deprecated-tag warnings),
+    expanded `coverage_contract.json` to 9 LCOV reports (`validate_coverage.py`
+    passing), and added `packaging/tests/test_windows_target.py`.
 
 ## 0.1.0 Metadata Baseline
 

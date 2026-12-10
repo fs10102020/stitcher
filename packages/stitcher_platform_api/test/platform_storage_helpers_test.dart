@@ -1,9 +1,8 @@
 import 'dart:io';
 
-import 'package:path/path.dart' as p;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 import 'package:stitcher_platform_api/platform_storage_helpers.dart';
-import 'package:stitcher_platform_api/stitcher_platform_api.dart';
 
 void main() {
   test(
@@ -83,4 +82,23 @@ void main() {
     expect(mimeTypeFor('text.txt'), isNull);
     expect(mimeTypeFor(''), isNull);
   });
+
+  test(
+    'exportMimeTypeFor and supportedExportExtensions include WebP and exclude import-only formats',
+    () {
+      expect(
+        supportedExportExtensions,
+        containsAll(const ['png', 'jpg', 'jpeg', 'webp', 'pdf']),
+      );
+      expect(exportMimeTypeFor('stitch.png'), 'image/png');
+      expect(exportMimeTypeFor('stitch.JPG'), 'image/jpeg');
+      expect(exportMimeTypeFor('stitch.jpeg'), 'image/jpeg');
+      expect(exportMimeTypeFor('stitch.WEBP'), 'image/webp');
+      expect(exportMimeTypeFor('stitch.pdf'), 'application/pdf');
+      expect(exportMimeTypeFor('photo.avif'), isNull);
+      expect(exportMimeTypeFor('photo.heic'), isNull);
+      expect(exportMimeTypeFor('photo.heif'), isNull);
+      expect(exportMimeTypeFor('notes.txt'), isNull);
+    },
+  );
 }

@@ -37,7 +37,50 @@ class MaskRegion {
   });
 }
 
-enum ExportFormat { png, jpeg, pdf, slicedPng }
+const defaultJpegQuality = 92;
+
+enum ExportFormat {
+  png,
+  jpeg,
+  webp,
+  pdf,
+  slicedPng;
+
+  String toJson() => name;
+
+  static ExportFormat fromJson(Object? value) {
+    final parsed = tryFromJson(value);
+    if (parsed != null) return parsed;
+    throw FormatException('Unknown ExportFormat: $value');
+  }
+
+  static ExportFormat? tryFromJson(Object? value) {
+    if (value is! String) return null;
+    for (final format in ExportFormat.values) {
+      if (format.name == value) return format;
+    }
+    return null;
+  }
+}
+
+enum AppThemePreference {
+  system,
+  light,
+  dark;
+
+  String toJson() => name;
+
+  static AppThemePreference fromJson(Object? value) =>
+      tryFromJson(value) ?? AppThemePreference.system;
+
+  static AppThemePreference? tryFromJson(Object? value) {
+    if (value is! String) return null;
+    for (final preference in AppThemePreference.values) {
+      if (preference.name == value) return preference;
+    }
+    return null;
+  }
+}
 
 enum MockupFitMode { contain, cover, coverTop }
 
@@ -53,6 +96,23 @@ class MockupExportReceipt {
     required this.height,
     required this.mockupId,
   });
+
+  factory MockupExportReceipt.fromJson(Object? value) {
+    final json = _jsonObject(value, 'mockupExportReceipt');
+    final width = _jsonInt(json, 'width');
+    final height = _jsonInt(json, 'height');
+    if (width <= 0 || height <= 0) {
+      throw const FormatException(
+        'mockupExportReceipt dimensions must be positive',
+      );
+    }
+    return MockupExportReceipt(
+      outputPath: _jsonString(json, 'outputPath'),
+      width: width,
+      height: height,
+      mockupId: _jsonString(json, 'mockupId'),
+    );
+  }
 }
 
 /// A named, persisted set of export options applied from the export screen.
@@ -180,7 +240,6 @@ class AnalyzeOptions {
   final double? confidenceThreshold;
   final int? pyramidLevels;
   final bool? enableFloatingDetection;
-  final int? memoryBudgetMiB;
 
   const AnalyzeOptions({
     this.maxHorizontalShift,
@@ -188,7 +247,6 @@ class AnalyzeOptions {
     this.confidenceThreshold,
     this.pyramidLevels,
     this.enableFloatingDetection,
-    this.memoryBudgetMiB,
   });
 }
 
@@ -285,24 +343,6 @@ class SeamAdjustment {
   });
 }
 
-class SeamUpdateResult {
-  final String seamId;
-  final bool enabled;
-  final int offsetX;
-  final int offsetY;
-  final String revision;
-  final bool manualOverride;
-
-  const SeamUpdateResult({
-    required this.seamId,
-    required this.enabled,
-    required this.offsetX,
-    required this.offsetY,
-    required this.revision,
-    this.manualOverride = false,
-  });
-}
-
 class ProjectDescriptor {
   final String projectId;
   final String projectPath;
@@ -352,12 +392,73 @@ class ProjectDescriptor {
     required this.joins,
     this.annotations,
     this.savedExportFormat = ExportFormat.png,
-    this.savedExportQuality = 95,
+    this.savedExportQuality = defaultJpegQuality,
     this.savedIncludeBorders = false,
     this.savedMaxDimension,
     this.savedSliceHeight,
     this.savedFlattenAnnotations = true,
   });
+
+  ProjectDescriptor copyWith({
+    String? projectId,
+    String? projectPath,
+    int? sourceCount,
+    int? stitchCount,
+    int? annotationCount,
+    int? documentWidth,
+    int? documentHeight,
+    int? canvasWidth,
+    int? canvasHeight,
+    String? schemaVersion,
+    String? engineVersion,
+    CompositionMode? compositionMode,
+    FloatingControlMode? floatingControlMode,
+    CropRect? crop,
+    bool clearCrop = false,
+    List<ProjectSourceDescriptor>? sources,
+    List<JoinDescriptor>? joins,
+    List<Map<String, dynamic>>? annotations,
+    bool clearAnnotations = false,
+    ExportFormat? savedExportFormat,
+    int? savedExportQuality,
+    bool? savedIncludeBorders,
+    int? savedMaxDimension,
+    bool clearSavedMaxDimension = false,
+    int? savedSliceHeight,
+    bool clearSavedSliceHeight = false,
+    bool? savedFlattenAnnotations,
+  }) {
+    return ProjectDescriptor(
+      projectId: projectId ?? this.projectId,
+      projectPath: projectPath ?? this.projectPath,
+      sourceCount: sourceCount ?? this.sourceCount,
+      stitchCount: stitchCount ?? this.stitchCount,
+      annotationCount: annotationCount ?? this.annotationCount,
+      documentWidth: documentWidth ?? this.documentWidth,
+      documentHeight: documentHeight ?? this.documentHeight,
+      canvasWidth: canvasWidth ?? this.canvasWidth,
+      canvasHeight: canvasHeight ?? this.canvasHeight,
+      schemaVersion: schemaVersion ?? this.schemaVersion,
+      engineVersion: engineVersion ?? this.engineVersion,
+      compositionMode: compositionMode ?? this.compositionMode,
+      floatingControlMode: floatingControlMode ?? this.floatingControlMode,
+      crop: clearCrop ? null : crop ?? this.crop,
+      sources: sources ?? this.sources,
+      joins: joins ?? this.joins,
+      annotations: clearAnnotations ? null : annotations ?? this.annotations,
+      savedExportFormat: savedExportFormat ?? this.savedExportFormat,
+      savedExportQuality: savedExportQuality ?? this.savedExportQuality,
+      savedIncludeBorders: savedIncludeBorders ?? this.savedIncludeBorders,
+      savedMaxDimension: clearSavedMaxDimension
+          ? null
+          : savedMaxDimension ?? this.savedMaxDimension,
+      savedSliceHeight: clearSavedSliceHeight
+          ? null
+          : savedSliceHeight ?? this.savedSliceHeight,
+      savedFlattenAnnotations:
+          savedFlattenAnnotations ?? this.savedFlattenAnnotations,
+    );
+  }
 }
 
 /// Bounded metadata used to present the Rust-owned ordered source list.
@@ -385,6 +486,7 @@ class JoinDescriptor {
   final String belowSourceId;
   final JoinStatus status;
   final bool enabled;
+  final bool manualOverride;
   final double confidence;
   final int offsetX;
   final int offsetY;
@@ -399,6 +501,7 @@ class JoinDescriptor {
     required this.belowSourceId,
     required this.status,
     required this.enabled,
+    this.manualOverride = false,
     required this.confidence,
     required this.offsetX,
     required this.offsetY,
@@ -410,6 +513,38 @@ class JoinDescriptor {
 
   bool get isRejected =>
       status != JoinStatus.accepted && status != JoinStatus.reviewRecommended;
+
+  JoinDescriptor copyWith({
+    String? joinId,
+    String? aboveSourceId,
+    String? belowSourceId,
+    JoinStatus? status,
+    bool? enabled,
+    bool? manualOverride,
+    double? confidence,
+    int? offsetX,
+    int? offsetY,
+    int? manualOffsetX,
+    int? manualOffsetY,
+    List<MaskRegion>? floatingMasks,
+    String? seamOrigin,
+  }) {
+    return JoinDescriptor(
+      joinId: joinId ?? this.joinId,
+      aboveSourceId: aboveSourceId ?? this.aboveSourceId,
+      belowSourceId: belowSourceId ?? this.belowSourceId,
+      status: status ?? this.status,
+      enabled: enabled ?? this.enabled,
+      manualOverride: manualOverride ?? this.manualOverride,
+      confidence: confidence ?? this.confidence,
+      offsetX: offsetX ?? this.offsetX,
+      offsetY: offsetY ?? this.offsetY,
+      manualOffsetX: manualOffsetX ?? this.manualOffsetX,
+      manualOffsetY: manualOffsetY ?? this.manualOffsetY,
+      floatingMasks: floatingMasks ?? this.floatingMasks,
+      seamOrigin: seamOrigin ?? this.seamOrigin,
+    );
+  }
 }
 
 class FolderWatchHandle {
@@ -840,6 +975,8 @@ class OperationStatus {
   final double? progress;
   final String message;
   final String? failureCode;
+  final bool recoverable;
+  final String? failureDetails;
 
   const OperationStatus({
     this.operationId,
@@ -847,6 +984,8 @@ class OperationStatus {
     this.progress,
     this.message = '',
     this.failureCode,
+    this.recoverable = true,
+    this.failureDetails,
   }) : assert(progress == null || (progress >= 0 && progress <= 1));
 
   bool get canCancel =>
@@ -869,6 +1008,14 @@ class VideoSelectionOperationUpdate {
   const VideoSelectionOperationUpdate({required this.status, this.result});
 }
 
+/// Progress plus the typed terminal receipt of Rust device mockup export.
+class MockupOperationUpdate {
+  final OperationStatus status;
+  final MockupExportReceipt? receipt;
+
+  const MockupOperationUpdate({required this.status, this.receipt});
+}
+
 class EngineUnavailableException implements Exception {
   final String message;
 
@@ -882,18 +1029,23 @@ class StitchEngineException implements Exception {
   final String code;
   final String message;
   final bool recoverable;
+  final String? details;
 
   const StitchEngineException({
     required this.code,
     required this.message,
     this.recoverable = false,
+    this.details,
   });
 
   @override
-  String toString() => 'StitchEngineException($code): $message';
+  String toString() => details == null
+      ? 'StitchEngineException($code): $message'
+      : 'StitchEngineException($code): $message ($details)';
 }
 
 const discoveryThumbnailMaxDimension = 256;
+const mockupPreviewMaxDimension = 800;
 
 /// Narrow application-facing boundary for the generated Rust bridge. No
 /// implementation may return full-resolution image bytes; previews and seam
@@ -908,23 +1060,19 @@ abstract interface class StitchEngineGateway {
     const EngineUnavailableException('Project deletion is unavailable.'),
   );
 
-  Future<String> importAnnotationAsset(
-    String projectId,
-    String sourcePath,
-  ) => Future<String>.error(
-    const EngineUnavailableException(
-      'Annotation image import is unavailable.',
-    ),
-  );
+  Future<String> importAnnotationAsset(String projectId, String sourcePath) =>
+      Future<String>.error(
+        const EngineUnavailableException(
+          'Annotation image import is unavailable.',
+        ),
+      );
 
-  Future<void> deleteAnnotationAsset(
-    String projectId,
-    String relativePath,
-  ) => Future<void>.error(
-    const EngineUnavailableException(
-      'Annotation image cleanup is unavailable.',
-    ),
-  );
+  Future<void> deleteAnnotationAsset(String projectId, String relativePath) =>
+      Future<void>.error(
+        const EngineUnavailableException(
+          'Annotation image cleanup is unavailable.',
+        ),
+      );
 
   /// Append imported sources to an existing project while preserving its
   /// current joins, annotations, and export settings.
@@ -942,6 +1090,7 @@ abstract interface class StitchEngineGateway {
     String projectId, {
     int maxDimension = 4096,
     bool includeAnnotations = true,
+    int? memoryBudgetMiB,
   });
 
   Future<String> requestDiscoveryThumbnail(
@@ -1007,11 +1156,11 @@ abstract interface class StitchEngineGateway {
     const EngineUnavailableException('Source reordering is unavailable.'),
   );
 
-  Future<SeamUpdateResult> updateSeam(
+  Future<ProjectDescriptor> updateSeam(
     String projectId,
     String seamId,
     SeamAdjustment adjustment,
-  ) => Future<SeamUpdateResult>.error(
+  ) => Future<ProjectDescriptor>.error(
     const EngineUnavailableException('Seam updates are unavailable.'),
   );
 
@@ -1054,17 +1203,17 @@ abstract interface class StitchEngineGateway {
     const EngineUnavailableException('Annotation updates are unavailable.'),
   );
 
-  Future<void> setCompositionMode(String projectId, CompositionMode mode) =>
-      Future<void>.error(
-        const EngineUnavailableException(
-          'Composition updates are unavailable.',
-        ),
-      );
+  Future<ProjectDescriptor> setCompositionMode(
+    String projectId,
+    CompositionMode mode,
+  ) => Future<ProjectDescriptor>.error(
+    const EngineUnavailableException('Composition updates are unavailable.'),
+  );
 
-  Future<void> setFloatingControlMode(
+  Future<ProjectDescriptor> setFloatingControlMode(
     String projectId,
     FloatingControlMode mode,
-  ) => Future<void>.error(
+  ) => Future<ProjectDescriptor>.error(
     const EngineUnavailableException(
       'Floating-control mode updates are unavailable.',
     ),
@@ -1087,14 +1236,31 @@ abstract interface class StitchEngineGateway {
     ExportOptions? options,
   });
 
-  Future<MockupExportReceipt> exportProjectMockup(
+  /// Renders a bounded interactive device mockup preview PNG (longest edge
+  /// clamped to [mockupPreviewMaxDimension], 800 px) inside the managed
+  /// project's preview cache.
+  Future<MockupExportReceipt> requestMockupPreview(
+    String projectId, {
+    required String presetId,
+    MockupFitMode fitMode = MockupFitMode.coverTop,
+    bool includeAnnotations = true,
+    int maxDimension = mockupPreviewMaxDimension,
+    int? memoryBudgetMiB,
+  }) => Future<MockupExportReceipt>.error(
+    const EngineUnavailableException('Device mockup previews are unavailable.'),
+  );
+
+  /// Exports a stitched project inside a procedural high-DPI device mockup PNG
+  /// as an asynchronous, cancellable operation. The terminal successful update
+  /// owns the typed [MockupExportReceipt].
+  Stream<MockupOperationUpdate> exportProjectMockup(
     String projectId, {
     required String mockupId,
     required String outputPath,
     MockupFitMode fitMode = MockupFitMode.coverTop,
     bool includeAnnotations = true,
     int? memoryBudgetMiB,
-  }) => Future<MockupExportReceipt>.error(
+  }) => Stream<MockupOperationUpdate>.error(
     const EngineUnavailableException('Device mockup export is unavailable.'),
   );
 

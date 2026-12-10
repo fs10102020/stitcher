@@ -2,12 +2,16 @@ package com.stitcher.stitcher
 
 import android.content.ContentResolver
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.security.DigestOutputStream
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -21,6 +25,7 @@ internal data class MediaAssetHints(
     val capturedAtEpochMillis: Long? = null,
     val width: Int? = null,
     val height: Int? = null,
+    val orientationDegrees: Int? = null,
     val bucketName: String? = null,
     val relativePath: String? = null,
 )
@@ -135,7 +140,9 @@ internal class MediaAssetNormalizer(private val context: Context) {
                 )
             }
             val bounds = decodeBounds(temporary)
-            if (bounds.first == null || bounds.second == null) {
+            val boundWidth = bounds.first
+            val boundHeight = bounds.second
+            if (boundWidth == null || boundHeight == null) {
                 val decoderUnavailable =
                     ScreenshotClassifier.requiresOptionalNativeDecoder(imageFormat)
                 throw HostBridgeException(
@@ -158,21 +165,62 @@ internal class MediaAssetNormalizer(private val context: Context) {
                         ),
                 )
             }
-            val displayName =
-                ScreenshotClassifier.safeFileName(
-                    announcedDisplayName,
-                    "shared-image.${imageFormat.fileExtension}",
-                )
-            val hash =
-                digest.digest().joinToString("") { byte ->
-                    "%02x".format(byte.toInt() and 0xff)
+
+            val destination: File
+            val hash: String
+            val finalMimeType: String
+            val finalWidth: Int
+            val finalHeight: Int
+            val finalOrientation: Int
+            val displayName: String
+            if (ScreenshotClassifier.requiresOptionalNativeDecoder(imageFormat)) {
+                if (boundWidth.toLong() * boundHeight.toLong() > MAX_NATIVE_TRANSCODE_PIXELS) {
+                    throw HostBridgeException(
+                        code = AndroidMediaErrorCode.MEDIA_TOO_LARGE,
+                        message = "The imported HEIF/AVIF image exceeds the bounded native transcode pixel limit.",
+                        details =
+                            mapOf(
+                                "width" to boundWidth,
+                                "height" to boundHeight,
+                                "maxPixels" to MAX_NATIVE_TRANSCODE_PIXELS,
+                            ),
+                    )
                 }
-            val destination = File(destinationDirectory, "$hash.${imageFormat.fileExtension}")
-            if (destination.exists()) {
+                val transcoded = transcodeToPng(temporary, destinationDirectory, imageFormat)
                 temporary.delete()
-            } else if (!temporary.renameTo(destination)) {
-                temporary.copyTo(destination, overwrite = false)
-                temporary.delete()
+                destination = transcoded.file
+                hash = transcoded.hash
+                finalMimeType = "image/png"
+                finalWidth = transcoded.width
+                finalHeight = transcoded.height
+                finalOrientation = 1
+                val rawName =
+                    ScreenshotClassifier.safeFileName(
+                        announcedDisplayName,
+                        "shared-image.png",
+                    )
+                displayName = ScreenshotClassifier.canonicalExportFileName(rawName, "image/png")
+            } else {
+                displayName =
+                    ScreenshotClassifier.safeFileName(
+                        announcedDisplayName,
+                        "shared-image.${imageFormat.fileExtension}",
+                    )
+                hash =
+                    digest.digest().joinToString("") { byte ->
+                        "%02x".format(byte.toInt() and 0xff)
+                    }
+                destination = File(destinationDirectory, "$hash.${imageFormat.fileExtension}")
+                if (destination.exists()) {
+                    temporary.delete()
+                } else if (!temporary.renameTo(destination)) {
+                    temporary.copyTo(destination, overwrite = false)
+                    temporary.delete()
+                }
+                finalMimeType = imageFormat.mimeType
+                finalWidth = hints.width?.takeIf { it > 0 } ?: boundWidth
+                finalHeight = hints.height?.takeIf { it > 0 } ?: boundHeight
+                finalOrientation = exifOrientationFromDegrees(hints.orientationDegrees)
             }
             val capturedAt = hints.capturedAtEpochMillis ?: providerMetadata.capturedAtEpochMillis
             return linkedMapOf(
@@ -183,10 +231,11 @@ internal class MediaAssetNormalizer(private val context: Context) {
                 "displayName" to displayName,
                 "capturedAtEpochMillis" to capturedAt,
                 "capturedAtUtc" to capturedAt?.let(::formatUtc),
-                "width" to (hints.width?.takeIf { it > 0 } ?: bounds.first),
-                "height" to (hints.height?.takeIf { it > 0 } ?: bounds.second),
+                "width" to finalWidth,
+                "height" to finalHeight,
+                "orientation" to finalOrientation,
                 "byteLength" to destination.length(),
-                "mimeType" to imageFormat.mimeType,
+                "mimeType" to finalMimeType,
                 "sourcePlatform" to "android",
                 "isTemporary" to true,
                 "bucketName" to hints.bucketName,
@@ -239,15 +288,105 @@ internal class MediaAssetNormalizer(private val context: Context) {
 
     private fun detectInputImageFormat(file: File): SupportedInputImageFormat? =
         FileInputStream(file).use { input ->
-            val header = ByteArray(12)
+            val header = ByteArray(64)
             val byteCount = input.read(header).coerceAtLeast(0)
             ScreenshotClassifier.detectInputImageFormat(header.copyOf(byteCount))
+        }
+
+    private fun transcodeToPng(
+        source: File,
+        destinationDirectory: File,
+        imageFormat: SupportedInputImageFormat,
+    ): TranscodedPng {
+        val bitmap =
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    val imageSource = ImageDecoder.createSource(source)
+                    ImageDecoder.decodeBitmap(imageSource) { decoder, _, _ ->
+                        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    }
+                } else {
+                    BitmapFactory.decodeFile(source.absolutePath)
+                }
+            } catch (error: Throwable) {
+                throw HostBridgeException(
+                    code = AndroidMediaErrorCode.IMAGE_DECODER_UNAVAILABLE,
+                    message = "Android could not decode ${imageFormat.mimeType} natively.",
+                    details =
+                        mapOf(
+                            "mimeType" to imageFormat.mimeType,
+                            "decoderBackend" to "android-native",
+                        ),
+                    cause = error,
+                )
+            } ?: throw HostBridgeException(
+                code = AndroidMediaErrorCode.IMAGE_DECODER_UNAVAILABLE,
+                message = "Android has no native decoder for ${imageFormat.mimeType}.",
+                details =
+                    mapOf(
+                        "mimeType" to imageFormat.mimeType,
+                        "decoderBackend" to "android-native",
+                    ),
+            )
+        val transcodedTemp = File.createTempFile(".transcoded-", ".png.part", destinationDirectory)
+        try {
+            val width = bitmap.width
+            val height = bitmap.height
+            val pngDigest = MessageDigest.getInstance("SHA-256")
+            FileOutputStream(transcodedTemp).use { fileOut ->
+                DigestOutputStream(fileOut, pngDigest).use { digestOut ->
+                    if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, digestOut)) {
+                        throw HostBridgeException(
+                            code = AndroidMediaErrorCode.UNSUPPORTED_IMAGE_DATA,
+                            message = "Android could not encode the normalized PNG image.",
+                        )
+                    }
+                    digestOut.flush()
+                }
+                fileOut.fd.sync()
+            }
+            val hash =
+                pngDigest.digest().joinToString("") { byte ->
+                    "%02x".format(byte.toInt() and 0xff)
+                }
+            val destination = File(destinationDirectory, "$hash.png")
+            if (destination.exists()) {
+                transcodedTemp.delete()
+            } else if (!transcodedTemp.renameTo(destination)) {
+                transcodedTemp.copyTo(destination, overwrite = false)
+                transcodedTemp.delete()
+            }
+            return TranscodedPng(
+                file = destination,
+                hash = hash,
+                width = width,
+                height = height,
+            )
+        } finally {
+            bitmap.recycle()
+            if (transcodedTemp.exists()) transcodedTemp.delete()
+        }
+    }
+
+    private fun exifOrientationFromDegrees(degrees: Int?): Int =
+        when (((degrees ?: 0) % 360 + 360) % 360) {
+            90 -> 6
+            180 -> 3
+            270 -> 8
+            else -> 1
         }
 
     private fun formatUtc(epochMillis: Long): String =
         SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
             .apply { timeZone = TimeZone.getTimeZone("UTC") }
             .format(Date(epochMillis))
+
+    private data class TranscodedPng(
+        val file: File,
+        val hash: String,
+        val width: Int,
+        val height: Int,
+    )
 
     private data class ProviderMetadata(
         val displayName: String? = null,
@@ -259,5 +398,6 @@ internal class MediaAssetNormalizer(private val context: Context) {
     companion object {
         private const val COPY_BUFFER_BYTES = 128 * 1024
         private const val MAX_IMPORT_BYTES = 512L * 1024L * 1024L
+        private const val MAX_NATIVE_TRANSCODE_PIXELS = 100_000_000L
     }
 }

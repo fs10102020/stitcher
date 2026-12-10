@@ -6,19 +6,74 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:stitcher/l10n/app_localizations.dart';
 import 'package:stitcher_domain/stitcher_domain.dart';
+import 'package:stitcher_platform_api/stitcher_platform_api.dart';
 import 'package:stitcher_widgets/stitcher_widgets.dart';
 
-import '../../application/providers.dart';
 import '../../application/project_index_bootstrap.dart';
+import '../../application/providers.dart';
+import '../../design/tokens.dart';
 import '../../design/widgets/app_scaffold.dart';
 import '../composer/composer_screen.dart';
 import '../manual_import/manual_import_screen.dart';
 import '../settings/settings_screen.dart';
+import '../shared/desktop_image_drop_region.dart';
 
 class ProjectBrowserScreen extends ConsumerWidget {
   final bool embedded;
 
   const ProjectBrowserScreen({super.key, this.embedded = false});
+
+  Future<void> _handleDroppedPaths(
+    BuildContext context,
+    PlatformServiceBundle services,
+    List<String> paths,
+  ) async {
+    final importer = services.externalFileImportService;
+    if (importer == null || paths.isEmpty) return;
+    final strings = AppLocalizations.of(context);
+    try {
+      final assets = await importer.importPaths(paths);
+      if (!context.mounted) {
+        final temporaryPaths = [
+          for (final asset in assets)
+            if (asset.isTemporary) asset.localPath,
+        ];
+        if (temporaryPaths.isNotEmpty) {
+          unawaited(
+            services.temporaryAssetService
+                ?.releaseTemporaryAssets(temporaryPaths)
+                .catchError((Object _) => 0),
+          );
+        }
+        return;
+      }
+      if (assets.isEmpty) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(strings.importDropHint)));
+        return;
+      }
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => ManualImportScreen(initialAssets: assets),
+        ),
+      );
+    } on PlatformServiceException catch (error) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            strings.composerPlatformActionFailedWithDetail(error.message),
+          ),
+        ),
+      );
+    } catch (_) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(strings.composerDropImportFailed)));
+    }
+  }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -26,13 +81,19 @@ class ProjectBrowserScreen extends ConsumerWidget {
     final projects = ref.watch(projectListProvider);
     final indexBootstrap = ref.watch(appIndexBootstrapProvider);
     final engine = ref.watch(stitchEngineProvider);
-    final body = _ProjectBrowserBody(
-      projects: projects,
-      indexBootstrap: indexBootstrap,
-      onRetryIndex: () =>
-          unawaited(ref.read(appIndexBootstrapProvider.notifier).retry()),
-      engine: engine,
-      strings: strings,
+    final services = ref.watch(platformServicesProvider);
+    final body = DesktopImageDropRegion(
+      enabled: services.supports(PlatformCapability.canImportDroppedFiles),
+      dropTargetService: services.fileDropTargetService,
+      onPaths: (paths) => _handleDroppedPaths(context, services, paths),
+      child: _ProjectBrowserBody(
+        projects: projects,
+        indexBootstrap: indexBootstrap,
+        onRetryIndex: () =>
+            unawaited(ref.read(appIndexBootstrapProvider.notifier).retry()),
+        engine: engine,
+        strings: strings,
+      ),
     );
 
     if (embedded) return body;
@@ -88,17 +149,21 @@ class _ProjectBrowserBody extends StatelessWidget {
         child: ListView(
           children: [
             const SizedBox(height: 48),
-            Icon(
-              Icons.auto_fix_high,
-              size: 72,
-              color: Theme.of(context).colorScheme.primary,
-              semanticLabel: strings.projectBrowserIconLabel,
+            Center(
+              child: StitcherMark(
+                size: 64,
+                color: Theme.of(context).colorScheme.primary,
+                semanticLabel: strings.projectBrowserIconLabel,
+              ),
             ),
             const SizedBox(height: 20),
-            Text(
-              strings.projectBrowserCreateFirstTitle,
-              textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.headlineSmall,
+            Semantics(
+              header: true,
+              child: Text(
+                strings.projectBrowserCreateFirstTitle,
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.headlineSmall,
+              ),
             ),
             const SizedBox(height: 8),
             Text(
@@ -112,8 +177,9 @@ class _ProjectBrowserBody extends StatelessWidget {
             if (engine.availability != EngineAvailability.ready)
               StatusBanner(
                 title: strings.projectBrowserEngineUnavailableTitle,
-                message: engine.availabilityMessage,
+                message: strings.projectBrowserEngineUnavailableMessage,
                 icon: Icons.build_circle_outlined,
+                liveRegion: false,
               ),
           ],
         ),
@@ -155,7 +221,7 @@ class _ProjectBrowserBody extends StatelessWidget {
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+          padding: const EdgeInsetsDirectional.fromSTEB(16, 16, 16, 0),
           child: _ProjectIndexStatus(
             state: indexBootstrap,
             strings: strings,
@@ -359,6 +425,7 @@ class _ProjectCardState extends ConsumerState<_ProjectCard> {
     final project = widget.project;
     final strings = AppLocalizations.of(context);
     final opened = _localizedOpenedAt(context, project.lastOpenedAtUtc);
+    final busy = _opening || _deleting;
     return Card(
       clipBehavior: Clip.antiAlias,
       child: Column(
@@ -377,72 +444,98 @@ class _ProjectCardState extends ConsumerState<_ProjectCard> {
             ),
           if (_recovered)
             Padding(
-              padding: const EdgeInsets.fromLTRB(8, 8, 8, 0),
+              padding: const EdgeInsetsDirectional.fromSTEB(8, 8, 8, 0),
               child: StatusBanner(
                 title: strings.projectBrowserRecoveredTitle,
                 message: strings.projectBrowserRecoveredMessage,
                 icon: Icons.restore,
               ),
             ),
-          Semantics(
-            button: true,
-            enabled: !_opening && !_deleting,
-            label: strings.projectBrowserOpenProjectLabel(project.displayName),
-            child: InkWell(
-              key: Key('project-browser-project:${project.id}'),
-              onTap: _opening || _deleting ? null : _openProject,
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Row(
-                  children: [
-                    _ProjectThumbnail(project: project),
-                    const SizedBox(width: 16),
-                    Expanded(
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        crossAxisAlignment: CrossAxisAlignment.start,
+          Row(
+            children: [
+              Expanded(
+                child: Semantics(
+                  button: true,
+                  enabled: !busy,
+                  label: strings.projectBrowserOpenProjectLabel(
+                    project.displayName,
+                  ),
+                  child: InkWell(
+                    key: Key('project-browser-project:${project.id}'),
+                    onTap: busy ? null : _openProject,
+                    child: Padding(
+                      padding: const EdgeInsetsDirectional.fromSTEB(
+                        16,
+                        16,
+                        8,
+                        16,
+                      ),
+                      child: Row(
                         children: [
-                          Text(
-                            project.displayName,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.titleMedium,
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            strings.projectBrowserProjectMeta(
-                              project.sourceCount,
-                              opened,
+                          _ProjectThumbnail(project: project, strings: strings),
+                          const SizedBox(width: 16),
+                          Expanded(
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  project.displayName,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(
+                                    context,
+                                  ).textTheme.titleMedium,
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  strings.projectBrowserProjectMeta(
+                                    project.sourceCount,
+                                    opened,
+                                  ),
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context).textTheme.bodySmall
+                                      ?.copyWith(
+                                        color: Theme.of(
+                                          context,
+                                        ).colorScheme.onSurfaceVariant,
+                                      ),
+                                ),
+                              ],
                             ),
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
+                          ),
+                          const SizedBox(width: 8),
+                          const ExcludeSemantics(
+                            child: Icon(Icons.chevron_right),
                           ),
                         ],
                       ),
                     ),
-                    if (_opening || _deleting)
-                      const SizedBox(
-                        width: 22,
-                        height: 22,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    else
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          IconButton(
-                            key: Key('project-browser-delete:${project.id}'),
-                            tooltip: strings.projectBrowserDeleteTooltip,
-                            onPressed: _deleteProject,
-                            icon: const Icon(Icons.delete_outline),
-                          ),
-                          const Icon(Icons.chevron_right),
-                        ],
-                      ),
-                  ],
+                  ),
                 ),
               ),
-            ),
+              Padding(
+                padding: const EdgeInsetsDirectional.only(end: 8),
+                child: busy
+                    ? const SizedBox.square(
+                        dimension: 48,
+                        child: Center(
+                          child: SizedBox(
+                            width: 22,
+                            height: 22,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                        ),
+                      )
+                    : IconButton(
+                        key: Key('project-browser-delete:${project.id}'),
+                        tooltip: strings.projectBrowserDeleteTooltip,
+                        onPressed: _deleteProject,
+                        icon: const Icon(Icons.delete_outline),
+                      ),
+              ),
+            ],
           ),
         ],
       ),
@@ -452,25 +545,31 @@ class _ProjectCardState extends ConsumerState<_ProjectCard> {
 
 class _ProjectThumbnail extends StatelessWidget {
   final ProjectSummary project;
+  final AppLocalizations strings;
 
-  const _ProjectThumbnail({required this.project});
+  const _ProjectThumbnail({required this.project, required this.strings});
 
   @override
   Widget build(BuildContext context) {
     final path = project.thumbnailPath;
     if (path == null || path.isEmpty) {
-      return CircleAvatar(radius: 28, child: Text('${project.sourceCount}'));
+      return CircleAvatar(
+        radius: 28,
+        child: Text(strings.commonNumber(project.sourceCount)),
+      );
     }
     return ClipRRect(
-      borderRadius: BorderRadius.circular(8),
+      borderRadius: BorderRadius.circular(StitcherTokens.radiusControl),
       child: Image.file(
         File(path),
         width: 56,
         height: 56,
         fit: BoxFit.cover,
         cacheWidth: 112,
-        errorBuilder: (context, error, stackTrace) =>
-            CircleAvatar(radius: 28, child: Text('${project.sourceCount}')),
+        errorBuilder: (context, error, stackTrace) => CircleAvatar(
+          radius: 28,
+          child: Text(strings.commonNumber(project.sourceCount)),
+        ),
       ),
     );
   }
@@ -517,7 +616,5 @@ bool _shouldAttemptProjectRecovery(Object loadError) {
 String _localizedOpenedAt(BuildContext context, DateTime lastOpenedAtUtc) {
   final locale = AppLocalizations.of(context).localeName;
   final local = lastOpenedAtUtc.toLocal();
-  final date = DateFormat.yMMMd(locale).format(local);
-  final time = DateFormat.Hm(locale).format(local);
-  return '$date · $time';
+  return DateFormat.yMMMd(locale).add_Hm().format(local);
 }

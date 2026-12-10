@@ -6,28 +6,36 @@
   "recent": "Recent",
   "settings": "Settings",
   "importImages": "Import images",
+  "homeImportShortcutTooltip": "Import images (Ctrl+N)",
   "newProject": "New project",
   "recentScreenshotsTitle": "Recent screenshots",
   "refreshRecentScreenshots": "Refresh recent screenshots",
   "scanningRecentScreenshots": "Scanning recent screenshots",
+  "discoveryScanningStatus": "Scanning recent screenshots…",
   "noRecentScreenshots": "No recent screenshots found",
-  "discoverySkippedTitle": "{count} screenshot could not be read",
+  "discoverySkippedTitle": "{count, plural, one{1 screenshot could not be read} other{{count} screenshots could not be read}}",
   "@discoverySkippedTitle": {
-    "placeholders": {"count": {"type": "int"}},
-    "plural": {"other": "{count} screenshots could not be read"}
+    "placeholders": {
+      "count": {"type": "int"}
+    }
   },
   "discoverySkippedDetail": "\u201c{name}\u201d was skipped: {reason}",
   "@discoverySkippedDetail": {
-    "placeholders": {"name": {"type": "String"}, "reason": {"type": "String"}}
+    "placeholders": {
+      "name": {"type": "String"},
+      "reason": {"type": "String"}
+    }
   },
-  "discoverySkippedSemantics": "{count} screenshots could not be read",
+  "discoverySkippedSemantics": "{count, plural, one{1 screenshot could not be read} other{{count} screenshots could not be read}}",
   "@discoverySkippedSemantics": {
-    "placeholders": {"count": {"type": "int"}}
+    "placeholders": {
+      "count": {"type": "int"}
+    }
   },
   "discoverySkippedUnsupportedFormat": "unsupported image format",
   "discoverySkippedTooLarge": "the image is too large",
   "discoverySkippedUnreadable": "the image could not be decoded",
-  "recentScreenshotCount": "{count, plural, =0{No recent screenshots} =1{1 recent screenshot} other{{count} recent screenshots}}",
+  "recentScreenshotCount": "{count, plural, =0{No recent screenshots} one{1 recent screenshot} other{{count} recent screenshots}}",
   "@recentScreenshotCount": {
     "placeholders": {
       "count": {"type": "int"}
@@ -35,12 +43,12 @@
   },
   "loadingSettings": "Loading Stitcher settings",
   "onboardingStitchTitle": "Stitch Screenshots",
-  "onboardingStitchDescription": "Automatically combine scrolling screenshots into one seamless image.",
+  "onboardingStitchDescription": "Combine scrolling screenshots automatically into a single continuous image.",
   "onboardingAlignmentTitle": "Smart Alignment",
-  "onboardingAlignmentDescription": "Phase correlation and local motion detection find the best overlap.",
+  "onboardingAlignmentDescription": "Automatic overlap matching aligns scrolling content and keeps fixed bars out of the way.",
   "onboardingExportTitle": "Edit & Export",
-  "onboardingExportSlicedDescription": "Adjust seams, add annotations, and export to PNG, JPEG, PDF, or sliced images.",
-  "onboardingExportDescription": "Adjust seams, add annotations, and export to the formats supported by this platform.",
+  "onboardingExportSlicedDescription": "Fine-tune seams, add annotations, and export to PNG, JPEG, WebP, PDF, or sliced images.",
+  "onboardingExportDescription": "Fine-tune seams, add annotations, and export to the formats supported on this device.",
   "next": "Next",
   "getStarted": "Get Started",
   "skip": "Skip",
@@ -51,17 +59,30 @@
       "pageCount": {"type": "int"}
     }
   },
+  "onboardingPageIndicatorLabel": "Go to page {page} of {pageCount}",
+  "@onboardingPageIndicatorLabel": {
+    "placeholders": {
+      "page": {"type": "int"},
+      "pageCount": {"type": "int"}
+    }
+  },
   "projectBrowserSettingsTooltip": "Settings",
   "projectBrowserCreateFirstTitle": "Create your first stitch",
   "projectBrowserIconLabel": "Screenshot stitching",
-  "projectBrowserCreateFirstDescription": "Import screenshots, review their order, then let the shared Rust engine align them.",
-  "projectBrowserEngineUnavailableTitle": "Image engine unavailable",
+  "projectBrowserCreateFirstDescription": "Import screenshots, confirm their order, and Stitcher will align them automatically.",
+  "projectBrowserEngineUnavailableTitle": "Image processing unavailable",
+  "projectBrowserEngineUnavailableMessage": "Image processing is unavailable in this build. You can still browse existing projects.",
   "projectBrowserProjectRecoveryFailedTitle": "Project recovery failed",
   "projectBrowserOpenFailedMessage": "The project could not be opened or recovered.",
   "projectBrowserRecoveredTitle": "Recovered project",
   "projectBrowserRecoveredMessage": "Opened from the latest recovery copy.",
   "projectBrowserOpenProjectLabel": "Open project {name}",
-  "projectBrowserProjectMeta": "{count, plural, =1{1 source} other{{count} sources}} · {opened}",
+  "@projectBrowserOpenProjectLabel": {
+    "placeholders": {
+      "name": {"type": "String"}
+    }
+  },
+  "projectBrowserProjectMeta": "{count, plural, one{1 source} other{{count} sources}}, {opened}",
   "@projectBrowserProjectMeta": {
     "placeholders": {
       "count": {"type": "int"},
@@ -71,132 +92,216 @@
   "projectBrowserDeleteTitle": "Delete project?",
   "projectBrowserDeleteMessage": "Delete \"{name}\" and all managed project files? This cannot be undone.",
   "@projectBrowserDeleteMessage": {
-    "placeholders": {"name": {"type": "String"}}
+    "placeholders": {
+      "name": {"type": "String"}
+    }
   },
   "projectBrowserDeleteAction": "Delete",
   "projectBrowserDeleteTooltip": "Delete project",
   "projectBrowserDeleteFailedTitle": "Project deletion failed",
   "projectBrowserDeleteFailedMessage": "The project could not be deleted.",
-  "settingsSavedTitle": "Saved on this device",
   "settingsSessionOnlyTitle": "Settings are session-only",
-  "settingsSavedMessage": "Drift stores app preferences, recent projects, and watched folders. Editable project data remains in project.json.",
-  "settingsSessionOnlyMessage": "Persistent storage is unavailable on this platform. Values reset when the application closes.",
-  "settingsPersistenceProblemTitle": "Settings persistence problem",
+  "settingsSessionOnlyMessage": "Persistent storage is unavailable on this device. Preferences reset when Stitcher closes.",
+  "settingsPersistenceProblemTitle": "Settings could not be saved",
   "settingsProblemTitle": "Settings problem",
+  "settingsAppearanceSection": "Appearance",
+  "settingsThemeTitle": "Theme",
+  "settingsThemeSystem": "System",
+  "settingsThemeLight": "Light",
+  "settingsThemeDark": "Dark",
   "settingsStorageSection": "Storage",
   "settingsCopySourcesTitle": "Copy sources into project",
-  "settingsCopySourcesRequired": "Required on this platform so the Rust engine receives portable local files.",
-  "settingsCopySourcesOptional": "Safer and portable. Turn off later to reference desktop files in place.",
+  "settingsCopySourcesRequired": "Always enabled on this platform so projects remain editable if original images move.",
+  "settingsCopySourcesOptional": "Keeps projects self-contained. Turn off to reference desktop files in place.",
   "settingsWatchedFoldersSection": "Watched folders",
   "settingsWatchingUnavailableTitle": "Folder watching is not available",
   "settingsWatchingUnavailableMessage": "Use recent screenshot discovery or the system image picker.",
   "settingsStopWatchingTooltip": "Stop watching {folder}",
   "@settingsStopWatchingTooltip": {
-    "placeholders": {"folder": {"type": "String"}}
+    "placeholders": {
+      "folder": {"type": "String"}
+    }
   },
   "settingsAddWatchedFolderTitle": "Add watched folder",
-  "settingsAddWatchedFolderMessage": "Access is requested through the system folder picker.",
+  "settingsAddWatchedFolderMessage": "Choose a folder to scan automatically for new screenshots.",
   "settingsProcessingSection": "Processing",
   "settingsMemoryBudgetTitle": "Memory budget",
-  "settingsMemoryBudgetMessage": "{memory} MiB maximum working set target",
+  "settingsMemoryBudgetMessage": "{memory} MiB maximum working memory target",
   "@settingsMemoryBudgetMessage": {
-    "placeholders": {"memory": {"type": "int"}}
+    "placeholders": {
+      "memory": {"type": "int"}
+    }
   },
   "settingsMemoryOption": "{memory} MiB",
   "@settingsMemoryOption": {
-    "placeholders": {"memory": {"type": "int"}}
+    "placeholders": {
+      "memory": {"type": "int"}
+    }
   },
   "settingsMemoryOptionGiB": "1 GiB",
   "settingsAutomaticDiscoveryTitle": "Automatic screenshot discovery",
-  "settingsAutomaticDiscoveryMessage": "Check recent screenshots on launch or foreground.",
+  "settingsAutomaticDiscoveryMessage": "Check recent screenshots on launch or when returning to the app.",
   "settingsFloatingUiTitle": "Floating UI removal",
   "settingsFloatingUiMessage": "Detect repeated fixed overlays during alignment.",
   "settingsPrivacySection": "Privacy and about",
   "settingsOfflineTitle": "Offline by design",
   "settingsOfflineMessage": "No account, ads, telemetry, cloud upload, or added watermark. Platform: {platform}.",
   "@settingsOfflineMessage": {
-    "placeholders": {"platform": {"type": "String"}}
+    "placeholders": {
+      "platform": {"type": "String"}
+    }
   },
-  "settingsVersion": "Version 0.1.0 foundation build",
+  "settingsVersion": "Version 0.1.0",
   "tools": "Tools",
   "advancedToolsTitle": "Capture and tools",
-  "advancedToolsDescription": "Use bounded platform services without sending full-resolution pixels through Flutter.",
+  "advancedToolsDescription": "Capture screens or web pages, extract text, frame mockups, and manage optional sync or plugins.",
   "advancedToolsCaptureTitle": "Live screen capture",
-  "advancedToolsCaptureMessage": "Capture a bounded recording through the platform permission flow.",
+  "advancedToolsCaptureMessage": "Record a scrolling screen session using the system capture prompt.",
   "advancedToolsStartCapture": "Start capture",
   "advancedToolsStopCapture": "Stop and keep recording",
   "advancedToolsCaptureSaved": "Recording saved: {name}",
+  "@advancedToolsCaptureSaved": {
+    "placeholders": {
+      "name": {"type": "String"}
+    }
+  },
   "advancedToolsWebTitle": "Web-page capture",
-  "advancedToolsWebMessage": "Capture an HTTPS page in a bounded browser viewport.",
+  "advancedToolsWebMessage": "Capture a full scrolling HTTPS web page into an image.",
   "advancedToolsWebUrlLabel": "HTTPS URL",
+  "advancedToolsWebUrlHint": "https://example.com",
   "advancedToolsCapturePage": "Capture page",
-  "advancedToolsOcrTitle": "OCR",
-  "advancedToolsOcrMessage": "Read text and word boxes from a selected image.",
-  "advancedToolsRunOcr": "Choose an image and read text",
+  "advancedToolsOcrTitle": "Text recognition (OCR)",
+  "advancedToolsOcrMessage": "Extract selectable text from any screenshot or image.",
+  "advancedToolsOcrLanguageLabel": "Recognition language",
+  "advancedToolsRunOcr": "Choose image and read text",
   "advancedToolsOcrResult": "Recognized text",
+  "advancedToolsOcrResultLine": "{label}: {text}",
+  "@advancedToolsOcrResultLine": {
+    "placeholders": {
+      "label": {"type": "String"},
+      "text": {"type": "String"}
+    }
+  },
+  "advancedToolsOcrNoText": "No readable text was detected in the selected image.",
   "advancedToolsCopyText": "Copy text",
-  "advancedToolsCopied": "OCR text copied",
+  "advancedToolsCopied": "Recognized text copied",
   "advancedToolsMockupsTitle": "Device mockups",
-  "advancedToolsMockupsMessage": "Place bounded content inside checked-in device frames.",
+  "advancedToolsMockupsMessage": "Frame your current project inside phone, tablet, browser, or laptop mockups.",
   "advancedToolsMockupBounds": "Screen area: {width} × {height}",
+  "@advancedToolsMockupBounds": {
+    "placeholders": {
+      "width": {"type": "int"},
+      "height": {"type": "int"}
+    }
+  },
+  "advancedToolsMockupPreviewLoading": "Rendering preview…",
+  "advancedToolsMockupPreviewUnavailable": "Live preview unavailable",
+  "advancedToolsMockupExporting": "Exporting device mockup…",
+  "advancedToolsMockupCancelExport": "Cancel export",
+  "advancedToolsMockupExportCancelled": "Mockup export cancelled.",
   "advancedToolsCloudTitle": "Cloud synchronization",
-  "advancedToolsPush": "Push",
-  "advancedToolsPull": "Pull",
+  "advancedToolsPush": "Upload",
+  "advancedToolsPull": "Download",
+  "advancedToolsCloudPushed": "Project uploaded (revision {revision}).",
+  "@advancedToolsCloudPushed": {
+    "placeholders": {
+      "revision": {"type": "String"}
+    }
+  },
+  "advancedToolsCloudPulled": "Project downloaded (revision {revision}).",
+  "@advancedToolsCloudPulled": {
+    "placeholders": {
+      "revision": {"type": "String"}
+    }
+  },
   "advancedToolsPluginsTitle": "Plugin catalog",
-  "advancedToolsPluginsAvailable": "{count} available",
+  "advancedToolsPluginsAvailable": "{count, plural, =0{No plugins discovered} one{1 plugin available} other{{count} plugins available}}",
   "@advancedToolsPluginsAvailable": {
-    "placeholders": {"count": {"type": "int"}}
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "advancedToolsPluginsInstalledTitle": "Installed plugins",
+  "advancedToolsPluginUninstall": "Uninstall",
+  "advancedToolsPluginUninstallTooltip": "Uninstall {name}",
+  "@advancedToolsPluginUninstallTooltip": {
+    "placeholders": {
+      "name": {"type": "String"}
+    }
+  },
+  "advancedToolsPluginInstalled": "Installed {name}.",
+  "@advancedToolsPluginInstalled": {
+    "placeholders": {
+      "name": {"type": "String"}
+    }
+  },
+  "advancedToolsPluginUninstalled": "Uninstalled {name}.",
+  "@advancedToolsPluginUninstalled": {
+    "placeholders": {
+      "name": {"type": "String"}
+    }
   },
   "advancedToolsDiscover": "Discover",
   "advancedToolsInstall": "Install {name}",
+  "@advancedToolsInstall": {
+    "placeholders": {
+      "name": {"type": "String"}
+    }
+  },
   "advancedToolsPluginPermissionsTitle": "Review plugin permissions",
-  "advancedToolsPluginPermissionsMessage": "This plugin declares these permissions: {permissions}. The artifact is stored in an isolated version directory and Stitcher will not run it automatically.",
+  "advancedToolsPluginPermissionsMessage": "This plugin declares these permissions: {permissions}. It is stored in an isolated folder and Stitcher will not run it automatically.",
   "@advancedToolsPluginPermissionsMessage": {
-    "placeholders": {"permissions": {"type": "String"}}
+    "placeholders": {
+      "permissions": {"type": "String"}
+    }
   },
   "advancedToolsPluginNoPermissions": "No additional permissions declared.",
   "advancedToolsPluginInstall": "Install",
   "advancedToolsCancel": "Cancel",
   "advancedToolsOk": "OK",
-  "@advancedToolsInstall": {
-    "placeholders": {"name": {"type": "String"}}
+  "advancedToolsShowToken": "Show token",
+  "advancedToolsHideToken": "Hide token",
+  "advancedToolsErrorBannerTitle": "Tool action failed",
+  "advancedToolsUnavailable": "{name} is unavailable or not configured on this device.",
+  "@advancedToolsUnavailable": {
+    "placeholders": {
+      "name": {"type": "String"}
+    }
   },
-  "advancedToolsUnavailable": "{name} is unavailable or not configured on this platform.",
-  "advancedToolsOperationFailed": "{name} failed: {reason}",
   "settingsRestoreFailed": "Saved watched folders could not be restored.",
   "settingsFolderSelectionFailed": "The selected folder could not be watched.",
   "settingsFolderListUpdateFailed": "The watched-folder list could not be updated.",
   "settingsSaveFailed": "A settings change could not be saved.",
   "settingsOperationFailed": "The settings operation could not be completed.",
   "importChooseTitle": "Choose screenshots in document order",
-  "importChooseDescription": "You can reorder the selection before asking the image engine to create a project.",
+  "importChooseDescription": "Reorder your selection before creating the stitched project.",
   "importUntitledProject": "Untitled stitch",
   "importProjectNameLabel": "Project name",
-  "importProjectNameHelper": "Stored in project.json after the Rust bridge is connected.",
+  "importProjectNameHelper": "Used as the saved project title and default export filename.",
   "importProjectUnavailableTitle": "Project creation unavailable",
   "importProblemTitle": "Import problem",
   "importSelectImagesLabel": "Select screenshot images",
   "importOpeningPicker": "Opening image picker…",
   "importSelectImages": "Select images",
-  "importPickerHint": "PNG or JPEG from the system picker",
+  "importPickerHint": "PNG, JPEG, or WebP from the system picker",
   "importPasteImage": "Paste image",
   "importScreenRecording": "Import screen recording",
   "importVideoReadyTitle": "Recording ready",
   "importAddImages": "Add images",
   "importReviewSelection": "Review selection",
   "importCreateProject": "Create project",
-  "importRequiresRustBridge": "Requires the Rust bridge",
+  "importRequiresEngine": "Image processing is unavailable",
   "importWorking": "Working…",
   "importCancel": "Cancel",
   "importCancelFailed": "The active operation could not be cancelled.",
   "importWaitOrCancel": "Wait for the current import to finish, or cancel it before leaving.",
-  "importUnavailableMessage": "Image import is not available on this platform.",
+  "importUnavailableMessage": "Image import is not available on this device.",
   "importSelecting": "Selecting images…",
   "importSelectionFailed": "Image selection failed",
   "importSelectionRetry": "Images could not be selected. Try again.",
   "importClipboardReading": "Reading clipboard image…",
   "importClipboardMissing": "No image found on the clipboard",
-  "importClipboardHint": "Copy a PNG or JPEG image, then try again.",
+  "importClipboardHint": "Copy a PNG, JPEG, or WebP image, then try again.",
   "importClipboardFailed": "Clipboard import failed",
   "importCreating": "Creating project…",
   "importAnalyzing": "Analyzing project…",
@@ -205,7 +310,7 @@
   "importCreationNoFilesChanged": "The project could not be created. No source files were changed.",
   "importAnalysisFailed": "Project analysis did not complete.",
   "importOperationFailed": "The import operation could not be completed.",
-  "importDropHint": "Drop PNG or JPEG image files to import them.",
+  "importDropHint": "Drop PNG, JPEG, or WebP image files to import them.",
   "importDimensionsPending": "Dimensions read during analysis",
   "importSelectingVideo": "Selecting a screen recording…",
   "importExtractingVideoFrames": "Extracting recording frames…",
@@ -215,18 +320,20 @@
   "importVideoSelectionResultMissing": "Recording analysis returned no selected frames.",
   "importVideoSelectionInsufficient": "No stitchable scrolling sequence was found.",
   "importVideoImportFailed": "The screen recording could not be imported.",
-  "importVideoRunsDetected": "Detected {count} scroll runs. Added the longest run ({frames} keyframes); direction changes remain separate so unrelated frames are not stitched.",
+  "importVideoRunsDetected": "{count, plural, one{Detected 1 scroll run} other{Detected {count} scroll runs}}. {frames, plural, one{Added 1 keyframe} other{Added {frames} keyframes}} from the longest run; direction changes remain separate.",
   "@importVideoRunsDetected": {
     "placeholders": {
       "count": {"type": "int"},
       "frames": {"type": "int"}
     }
   },
-  "importVideoKeyframesAdded": "Added {count} stitchable keyframes from the recording.",
+  "importVideoKeyframesAdded": "{count, plural, one{Added 1 stitchable keyframe from the recording.} other{Added {count} stitchable keyframes from the recording.}}",
   "@importVideoKeyframesAdded": {
-    "placeholders": {"count": {"type": "int"}}
+    "placeholders": {
+      "count": {"type": "int"}
+    }
   },
-  "importAssetMeta": "{dimensions} · {size} MB",
+  "importAssetMeta": "{dimensions}, {size} MB",
   "@importAssetMeta": {
     "placeholders": {
       "dimensions": {"type": "String"},
@@ -235,46 +342,46 @@
   },
   "importRemoveTooltip": "Remove {name}",
   "@importRemoveTooltip": {
-    "placeholders": {"name": {"type": "String"}}
+    "placeholders": {
+      "name": {"type": "String"}
+    }
   },
   "discoveryUnavailableTitle": "Discovery unavailable",
   "discoveryLoadFailed": "Recent screenshots could not be loaded.",
   "discoveryPermissionRequired": "Photo access is required to discover recent screenshots.",
   "discoveryPlatformActionFailed": "Recent screenshot discovery could not be completed.",
-  "discoveryEngineUnavailable": "The image engine is unavailable for screenshot grouping.",
+  "discoveryEngineUnavailable": "Image processing is unavailable for screenshot grouping.",
   "discoveryGroupingCancelled": "Screenshot grouping was cancelled.",
   "discoveryGroupingIncomplete": "Recent screenshot grouping did not return a result.",
-  "discoveryEngineErrorWithDetail": "The image engine reported: {detail}",
+  "discoveryEngineErrorWithDetail": "Image processing reported: {detail}",
   "@discoveryEngineErrorWithDetail": {
-    "placeholders": {"detail": {"type": "String"}}
-  },
-  "discoveryRetry": "Retry",
-  "discoveryRefresh": "Refresh",
-  "discoveryPullToRefresh": "Pull to refresh or use New project to choose images manually.",
-  "discoveryCreateProject": "Create project",
-  "discoveryReview": "Review",
-  "discoveryScreenshotLabel": "Screenshot {number}: {name}",
-  "@discoveryScreenshotLabel": {
     "placeholders": {
-      "number": {"type": "int"},
-      "name": {"type": "String"}
+      "detail": {"type": "String"}
     }
   },
-  "homePlatformActionFailed": "The platform action could not be completed.",
-  "sharedImagesPartial": "Some shared images could not be imported ({rejected} rejected, {overflow} over the native limit).",
+  "discoveryRetry": "Retry",
+  "discoveryPullToRefresh": "Pull to refresh or choose New project to pick images manually.",
+  "discoveryCreateProject": "Create project",
+  "discoveryReview": "Review",
+  "homePlatformActionFailed": "The action could not be completed.",
+  "sharedImagesPartial": "Some shared images could not be imported ({rejected, plural, one{1 rejected} other{{rejected} rejected}}, {overflow, plural, one{1 over the limit} other{{overflow} over the limit}}).",
   "@sharedImagesPartial": {
     "placeholders": {
       "rejected": {"type": "int"},
       "overflow": {"type": "int"}
     }
   },
-  "sharedImagesRejectedOnly": "Some shared images could not be imported ({count} rejected).",
+  "sharedImagesRejectedOnly": "Some shared images could not be imported ({count, plural, one{1 rejected} other{{count} rejected}}).",
   "@sharedImagesRejectedOnly": {
-    "placeholders": {"count": {"type": "int"}}
+    "placeholders": {
+      "count": {"type": "int"}
+    }
   },
-  "sharedImagesOverflowOnly": "Some shared images could not be imported ({count} over the native limit).",
+  "sharedImagesOverflowOnly": "Some shared images could not be imported ({count, plural, one{1 over the limit} other{{count} over the limit}}).",
   "@sharedImagesOverflowOnly": {
-    "placeholders": {"count": {"type": "int"}}
+    "placeholders": {
+      "count": {"type": "int"}
+    }
   },
   "sharedImagesReceiveFailed": "Shared images could not be imported.",
   "sharedImagesEventFailed": "Shared-image notifications could not be read.",
@@ -283,23 +390,33 @@
   "commonRetry": "Retry",
   "commonPercent": "{value}%",
   "@commonPercent": {
-    "placeholders": {"value": {"type": "int"}}
+    "placeholders": {
+      "value": {"type": "int"}
+    }
   },
   "commonPercentSemantics": "{value} percent",
   "@commonPercentSemantics": {
-    "placeholders": {"value": {"type": "int"}}
+    "placeholders": {
+      "value": {"type": "int"}
+    }
   },
-  "commonPixelsSemantics": "{value} pixels",
+  "commonPixelsSemantics": "{value, plural, one{1 pixel} other{{value} pixels}}",
   "@commonPixelsSemantics": {
-    "placeholders": {"value": {"type": "int", "format": "decimalPattern"}}
+    "placeholders": {
+      "value": {"type": "int"}
+    }
   },
   "commonPixelValue": "{value} px",
   "@commonPixelValue": {
-    "placeholders": {"value": {"type": "int", "format": "decimalPattern"}}
+    "placeholders": {
+      "value": {"type": "int", "format": "decimalPattern"}
+    }
   },
   "commonNumber": "{value}",
   "@commonNumber": {
-    "placeholders": {"value": {"type": "int", "format": "decimalPattern"}}
+    "placeholders": {
+      "value": {"type": "int", "format": "decimalPattern"}
+    }
   },
   "composerCreateBeforeCropping": "Create and analyze a project before cropping.",
   "composerCreateBeforeReordering": "Create the project before changing source order.",
@@ -309,18 +426,28 @@
   "composerReorderSaveFailed": "The source order could not be saved. The project was left unchanged.",
   "composerAddedImagesAnalysisFailed": "The added images could not be analyzed.",
   "composerDropImportFailed": "The dropped images could not be imported.",
-  "composerOperationFailedWithDetail": "The image engine reported: {detail}",
+  "composerOperationFailedWithDetail": "Image processing reported: {detail}",
   "@composerOperationFailedWithDetail": {
-    "placeholders": {"detail": {"type": "String"}}
+    "placeholders": {
+      "detail": {"type": "String"}
+    }
   },
-  "composerPlatformActionFailedWithDetail": "The platform service reported: {detail}",
+  "composerPlatformActionFailedWithDetail": "Action failed: {detail}",
   "@composerPlatformActionFailedWithDetail": {
-    "placeholders": {"detail": {"type": "String"}}
+    "placeholders": {
+      "detail": {"type": "String"}
+    }
   },
   "composerFileMenu": "File",
+  "composerEditMenu": "Edit",
+  "composerViewMenu": "View",
   "composerSaveAsMenu": "Save As…",
   "composerExportMenu": "Export…",
   "composerCloseProjectMenu": "Close Project",
+  "composerZoomIn": "Zoom in",
+  "composerZoomOut": "Zoom out",
+  "composerZoomReset": "Actual size (100%)",
+  "composerZoomFit": "Fit to view",
   "composerCompositionLayoutTooltip": "Composition layout",
   "composerModeSmartVertical": "Smart vertical",
   "composerModeVertical": "Plain vertical",
@@ -347,16 +474,20 @@
   "composerCropHeightLabel": "Height",
   "composerUseFullCanvas": "Use full canvas",
   "composerApplyCrop": "Apply crop",
-  "composerSourcesCount": "{count, plural, =0{No sources} =1{1 source} other{{count} sources}}",
+  "composerSourcesCount": "{count, plural, =0{No sources} one{1 source} other{{count} sources}}",
   "@composerSourcesCount": {
-    "placeholders": {"count": {"type": "int"}}
+    "placeholders": {
+      "count": {"type": "int"}
+    }
   },
   "composerNoSourcesLoaded": "No sources loaded",
   "composerSourceNumber": "Source {number}",
   "@composerSourceNumber": {
-    "placeholders": {"number": {"type": "int"}}
+    "placeholders": {
+      "number": {"type": "int"}
+    }
   },
-  "composerInspectAndReorderSources": "Tap to inspect and reorder the saved project.",
+  "composerInspectAndReorderSources": "Tap to inspect and reorder sources.",
   "composerOrderEditableAfterCreation": "Source order becomes editable after project creation.",
   "composerReorderSourcesTitle": "Reorder project sources",
   "composerSaveOrder": "Save order",
@@ -369,16 +500,16 @@
   },
   "composerPreviewUnavailableSemantics": "Stitched document preview unavailable",
   "composerPreviewSemantics": "Stitched document preview",
-  "composerCollapsePreviewTooltip": "Collapse preview",
-  "composerExpandPreviewTooltip": "Expand preview",
-  "composerZoom": "Zoom {value}%",
+  "composerZoom": "{value}%",
   "@composerZoom": {
-    "placeholders": {"value": {"type": "int"}}
+    "placeholders": {
+      "value": {"type": "int"}
+    }
   },
-  "composerCreateForPreview": "Create this reviewed selection to render a bounded preview.",
+  "composerCreateForPreview": "Create this project to render a stitched preview.",
   "composerPreviewUnavailableTitle": "Preview unavailable",
-  "composerRenderingPreviewSemantics": "Rendering bounded preview",
-  "composerPreviewRenderFailed": "The bounded preview could not be rendered.",
+  "composerRenderingPreviewSemantics": "Rendering document preview",
+  "composerPreviewRenderFailed": "The document preview could not be rendered.",
   "composerPreviewFailedTitle": "Preview failed",
   "composerPreviewFileOpenFailed": "The rendered preview file could not be opened.",
   "composerRefreshPreview": "Refresh preview",
@@ -386,25 +517,33 @@
   "composerLayoutTitle": "Layout",
   "composerSetCrop": "Set crop",
   "composerEditCrop": "Edit crop",
-  "composerEngineStatusTitle": "Engine status",
-  "composerEngineReady": "Image engine ready.",
-  "composerEngineUnavailable": "The image engine is unavailable.",
+  "composerEngineStatusTitle": "Processing status",
+  "composerEngineReady": "Image processing ready.",
+  "composerEngineUnavailable": "Image processing is unavailable.",
   "composerJoinAnalysisTitle": "Join analysis",
-  "composerAcceptedJoins": "{count, plural, =0{0 accepted} =1{1 accepted} other{{count} accepted}}",
+  "composerAcceptedJoins": "{count, plural, =0{0 accepted} one{1 accepted} other{{count} accepted}}",
   "@composerAcceptedJoins": {
-    "placeholders": {"count": {"type": "int"}}
+    "placeholders": {
+      "count": {"type": "int"}
+    }
   },
-  "composerReviewJoins": "{count, plural, =0{0 to review} =1{1 to review} other{{count} to review}}",
+  "composerReviewJoins": "{count, plural, =0{0 to review} one{1 to review} other{{count} to review}}",
   "@composerReviewJoins": {
-    "placeholders": {"count": {"type": "int"}}
+    "placeholders": {
+      "count": {"type": "int"}
+    }
   },
-  "composerRejectedJoins": "{count, plural, =0{0 rejected} =1{1 rejected} other{{count} rejected}}",
+  "composerRejectedJoins": "{count, plural, =0{0 rejected} one{1 rejected} other{{count} rejected}}",
   "@composerRejectedJoins": {
-    "placeholders": {"count": {"type": "int"}}
+    "placeholders": {
+      "count": {"type": "int"}
+    }
   },
   "composerJoinNumber": "Join {number}",
   "@composerJoinNumber": {
-    "placeholders": {"number": {"type": "int"}}
+    "placeholders": {
+      "number": {"type": "int"}
+    }
   },
   "composerJoinAccepted": "Accepted",
   "composerJoinReviewRecommended": "Review recommended",
@@ -416,11 +555,11 @@
   "composerAnnotate": "Annotate",
   "composerCrop": "Crop",
   "composerExport": "Export",
-  "composerCropBoundsShortcut": "Crop bounds",
+  "composerCropShortcut": "Ctrl+3",
   "composerSeamsShortcut": "Ctrl+1",
   "composerAnnotationsShortcut": "Ctrl+2",
   "composerExportShortcut": "Ctrl+E",
-  "composerToolbarTooltip": "{label} · {shortcut}",
+  "composerToolbarTooltip": "{label} ({shortcut})",
   "@composerToolbarTooltip": {
     "placeholders": {
       "label": {"type": "String"},
@@ -434,9 +573,9 @@
   "exportDestinationFailed": "Export destination failed",
   "exportFailed": "Export failed",
   "exportDestinationNotReplaced": "The export failed. The destination was not replaced.",
-  "exportPreviewLoadFailed": "The bounded preview could not be loaded.",
+  "exportPreviewLoadFailed": "The export preview could not be loaded.",
   "exportCreateProjectBeforeExporting": "Create a project before exporting",
-  "exportReviewedSelectionNotProject": "A reviewed selection is not an editable project. Connect the Rust bridge and create the project first.",
+  "exportReviewedSelectionNotProject": "Create the project from this selection before exporting.",
   "exportProblemTitle": "Export problem",
   "exportPresetsHint": "Presets",
   "exportPresetSaveTitle": "Save export preset",
@@ -447,60 +586,89 @@
   "exportPresetSaveFailed": "The export preset could not be saved.",
   "exportShowInFolder": "Show in folder",
   "exportShare": "Share",
-  "exportMoveOriginalsToTrash": "{count, plural, =1{Move original to trash} other{Move {count} originals to trash}}",
+  "exportMoveOriginalsToTrash": "{count, plural, one{Move original to trash} other{Move {count} originals to trash}}",
   "@exportMoveOriginalsToTrash": {
-    "placeholders": {"count": {"type": "int"}}
+    "placeholders": {
+      "count": {"type": "int"}
+    }
   },
-  "exportOriginalsMovedToTrash": "{count, plural, =1{1 original moved to trash.} other{{count} originals moved to trash.}}",
+  "exportOriginalsMovedToTrash": "{count, plural, one{1 original moved to trash.} other{{count} originals moved to trash.}}",
   "@exportOriginalsMovedToTrash": {
-    "placeholders": {"count": {"type": "int"}}
+    "placeholders": {
+      "count": {"type": "int"}
+    }
   },
   "exportChooseDestinationTooltip": "Choose destination and export",
   "exportUnavailableTooltip": "Export is unavailable",
   "exportAction": "Export",
   "exportPreviewFileUnavailable": "Preview file unavailable.",
-  "exportRenderingPreview": "Rendering bounded preview…",
-  "exportBoundedPreviewUnavailable": "Bounded preview unavailable",
+  "exportRenderingPreview": "Rendering preview…",
+  "exportPreviewUnavailable": "Preview unavailable",
   "exportPreviewTitle": "Preview",
   "exportFormatTitle": "Format",
   "exportOutputFormatLabel": "Output format",
   "exportFormatPng": "PNG",
   "exportFormatJpeg": "JPEG",
+  "exportFormatWebp": "WebP",
   "exportFormatPdf": "PDF",
   "exportFormatSlicedPng": "Sliced PNG",
   "exportJpegQuality": "JPEG quality: {quality}%",
   "@exportJpegQuality": {
-    "placeholders": {"quality": {"type": "int"}}
+    "placeholders": {
+      "quality": {"type": "int"}
+    }
   },
-  "exportJpegDimensionLimitTitle": "Too wide for JPEG",
-  "exportJpegDimensionLimitMessage": "JPEG supports at most 65,535 pixels per side, and this project is {width} × {height} px. Choose a different format or scale the export down.",
+  "exportJpegDimensionLimitTitle": "Too large for JPEG",
+  "exportJpegDimensionLimitMessage": "JPEG supports at most 65,535 pixels per side, and this project is {width} × {height} px. Choose another format or scale the export down.",
   "@exportJpegDimensionLimitMessage": {
-    "placeholders": {"width": {"type": "int"}, "height": {"type": "int"}}
+    "placeholders": {
+      "width": {"type": "int"},
+      "height": {"type": "int"}
+    }
+  },
+  "exportWebpDescription": "Lossless WebP keeps screenshot text crisp with smaller file sizes.",
+  "exportWebpDimensionLimitTitle": "Too large for WebP",
+  "exportWebpDimensionLimitMessage": "WebP supports at most 16,383 pixels per side, and this project is {width} × {height} px. Choose another format or scale the export down.",
+  "@exportWebpDimensionLimitMessage": {
+    "placeholders": {
+      "width": {"type": "int"},
+      "height": {"type": "int"}
+    }
+  },
+  "exportWebpScaledTo": "Export dimension set to {dimension} px to fit WebP limits.",
+  "@exportWebpScaledTo": {
+    "placeholders": {
+      "dimension": {"type": "int"}
+    }
   },
   "exportJpegRecommendSlices": "Export as sliced PNGs",
   "exportJpegRecommendPdf": "Export as PDF pages",
   "exportJpegRecommendScale": "Scale to a smaller size",
-  "exportJpegScaledTo": "Export dimension set to {dimension} px so the JPEG limit is satisfied.",
+  "exportJpegScaledTo": "Export dimension set to {dimension} px to fit JPEG limits.",
   "@exportJpegScaledTo": {
-    "placeholders": {"dimension": {"type": "int"}}
+    "placeholders": {
+      "dimension": {"type": "int"}
+    }
   },
   "exportPdfDescription": "Long results are exported as a multi-page PDF.",
-  "exportSlicedPngDescription": "Long results will be split into viewer-friendly PNG slices.",
+  "exportSlicedPngDescription": "Long results are split into viewer-friendly PNG slices.",
   "exportMaximumDimensionLabel": "Maximum output dimension",
-  "exportMaximumDimensionHelper": "Leave at original size unless a bounded export is needed.",
+  "exportMaximumDimensionHelper": "Leave at original size unless you want to scale the output down.",
   "exportOriginalDimensions": "Original dimensions",
   "exportSliceHeightLabel": "Slice height",
   "exportSliceHeightHelper": "Used for sliced PNG output; also limits PDF page height.",
-  "exportEngineDefault": "Engine default",
+  "exportEngineDefault": "Automatic",
   "exportMemoryBudgetFromSettings": "{memory} MiB (from Settings)",
   "@exportMemoryBudgetFromSettings": {
-    "placeholders": {"memory": {"type": "int"}}
+    "placeholders": {
+      "memory": {"type": "int"}
+    }
   },
   "exportBackgroundTitle": "Background",
-  "exportWhiteBackgroundDescription": "White (engine default; no bridge override is available).",
+  "exportWhiteBackgroundDescription": "Solid white canvas fill.",
   "exportIncludeBorders": "Include borders",
   "exportFlattenAnnotations": "Flatten annotations",
-  "exportFlattenAnnotationsDescription": "Render annotations into the output pixels.",
+  "exportFlattenAnnotationsDescription": "Render annotations directly into the exported image.",
   "exportPhaseIdle": "Idle",
   "exportPhaseQueued": "Queued",
   "exportPhaseRunning": "Exporting",
@@ -512,15 +680,19 @@
   "exportOperationSucceeded": "Export complete",
   "exportOperationFailed": "Export failed",
   "exportOperationCancelled": "Export cancelled",
-  "exportEngineErrorWithDetail": "The image engine reported: {detail}",
+  "exportEngineErrorWithDetail": "Export error: {detail}",
   "@exportEngineErrorWithDetail": {
-    "placeholders": {"detail": {"type": "String"}}
+    "placeholders": {
+      "detail": {"type": "String"}
+    }
   },
-  "exportDestinationErrorWithDetail": "The export destination reported: {detail}",
+  "exportDestinationErrorWithDetail": "Destination error: {detail}",
   "@exportDestinationErrorWithDetail": {
-    "placeholders": {"detail": {"type": "String"}}
+    "placeholders": {
+      "detail": {"type": "String"}
+    }
   },
-  "exportDestinationUnavailable": "Export destinations are unavailable on this device; choose images or a destination that supports saving.",
+  "exportDestinationUnavailable": "Export destinations are unavailable on this device.",
   "commonAccept": "Accept",
   "commonReject": "Reject",
   "commonUndo": "Undo",
@@ -533,16 +705,26 @@
   "seamEditorJoinControls": "Join controls",
   "seamEditorJoinDropdownLabel": "Join",
   "seamEditorAnalyzeToCreateJoins": "Analyze a project to create joins.",
-  "seamEditorJoinDropdownItem": "Join {number} · {status}",
-  "seamEditorConfidenceEnabled": "Confidence {confidence}% · enabled",
+  "seamEditorJoinDropdownItem": "Join {number} ({status})",
+  "@seamEditorJoinDropdownItem": {
+    "placeholders": {
+      "number": {"type": "int"},
+      "status": {"type": "String"}
+    }
+  },
+  "seamEditorConfidenceEnabled": "Confidence {confidence}% (enabled)",
   "@seamEditorConfidenceEnabled": {
-    "placeholders": {"confidence": {"type": "String"}}
+    "placeholders": {
+      "confidence": {"type": "String"}
+    }
   },
-  "seamEditorConfidenceDisabled": "Confidence {confidence}% · disabled",
+  "seamEditorConfidenceDisabled": "Confidence {confidence}% (disabled)",
   "@seamEditorConfidenceDisabled": {
-    "placeholders": {"confidence": {"type": "String"}}
+    "placeholders": {
+      "confidence": {"type": "String"}
+    }
   },
-  "seamEditorPairCropLabel": "Pair crop {width}×{height} · source ({x}, {y})",
+  "seamEditorPairCropLabel": "Pair crop {width}×{height}, origin ({x}, {y})",
   "@seamEditorPairCropLabel": {
     "placeholders": {
       "width": {"type": "int"},
@@ -553,13 +735,14 @@
   },
   "seamEditorReRunAlignment": "Re-run alignment",
   "seamEditorSeamPath": "Seam path",
-  "seamEditorSeamLoading": "Loading source-local seam geometry…",
-  "seamEditorSeamDrawGuide": "Draw from anywhere in the overlap. The editor extends the polyline exactly to both horizontal edges.",
-  "seamEditorSeamPathDisabled": "This overlap is wider than the bounded preview; path editing is disabled for this crop.",
+  "seamEditorSeamLoading": "Loading seam geometry…",
+  "seamEditorSeamDrawGuide": "Draw anywhere across the overlap. The seam extends automatically to both horizontal edges.",
+  "seamEditorSeamPathDisabled": "This overlap is wider than the preview crop; path editing is unavailable for this join.",
   "seamEditorStopEditingSeam": "Stop editing seam",
   "seamEditorEditSeamPath": "Edit seam path",
-  "seamEditorResetToAutomatic": "Reset to Automatic",
+  "seamEditorResetToAutomatic": "Reset to automatic",
   "seamEditorPixelNudge": "Pixel nudge",
+  "seamEditorNudgeHint": "Use arrow keys to nudge by 1 px, or Shift + arrow keys for 10 px.",
   "seamEditorOffsetLabel": "Offset: {x}, {y} px",
   "@seamEditorOffsetLabel": {
     "placeholders": {
@@ -581,11 +764,14 @@
   "seamEditorPaintMaskButton": "Paint keep / ignore mask",
   "seamEditorMasksLabel": "Masks ({count})",
   "@seamEditorMasksLabel": {
-    "placeholders": {"count": {"type": "int"}}
+    "placeholders": {
+      "count": {"type": "int"}
+    }
   },
+  "seamEditorUndoMaskTooltip": "Undo mask edit (Ctrl+Z)",
   "seamEditorClearAll": "Clear all",
   "seamEditorMaskListFloating": "Floating",
-  "seamEditorMaskPosition": "{type} ({x},{y}) {width}x{height}",
+  "seamEditorMaskPosition": "{type} ({x}, {y}) {width}×{height}",
   "@seamEditorMaskPosition": {
     "placeholders": {
       "type": {"type": "String"},
@@ -596,7 +782,7 @@
     }
   },
   "seamEditorDeleteMask": "Delete this mask",
-  "seamEditorNudgeBy": "{label} by {amount}",
+  "seamEditorNudgeBy": "{label} by {amount, plural, one{1 pixel} other{{amount} pixels}}",
   "@seamEditorNudgeBy": {
     "placeholders": {
       "label": {"type": "String"},
@@ -607,7 +793,7 @@
   "seamEditorNudgeDown": "Nudge down",
   "seamEditorNudgeLeft": "Nudge left",
   "seamEditorNudgeRight": "Nudge right",
-  "seamEditorNoticePreviewUpdated": "Selected-pair preview updated.",
+  "seamEditorNoticePreviewUpdated": "Seam preview updated.",
   "seamEditorNoticeJoinAccepted": "Join accepted.",
   "seamEditorNoticeJoinRejected": "Join rejected.",
   "seamEditorNoticeFloatingModeSaved": "Floating-control mode saved.",
@@ -619,7 +805,7 @@
   "seamEditorResetSeamTitle": "Reset seam?",
   "seamEditorResetSeamMessage": "This will discard all manual edits and restore the automatically computed seam path and alignment for this join.",
   "seamEditorEnableRejectedTitle": "Enable rejected join?",
-  "seamEditorEnableRejectedMessage": "The engine rejected this alignment. Enabling it is a manual override and may produce an incorrect stitch.",
+  "seamEditorEnableRejectedMessage": "Automatic alignment rejected this pair. Enabling it is a manual override and may produce a misaligned stitch.",
   "seamEditorEnableRejectedButton": "Enable rejected join",
   "seamEditorJoinStatusAccepted": "Accepted",
   "seamEditorJoinStatusReview": "Review",
@@ -629,18 +815,23 @@
   "seamEditorJoinStatusRejectedGeometry": "Rejected: geometry",
   "annotationEditorTitle": "Annotation editor",
   "annotationUndo": "Undo",
+  "annotationUndoShortcut": "Undo (Ctrl+Z)",
   "annotationRedo": "Redo",
+  "annotationRedoShortcut": "Redo (Ctrl+Shift+Z)",
   "annotationSave": "Save annotations",
+  "annotationSaveShortcut": "Save annotations (Ctrl+S)",
+  "annotationDelete": "Delete selected annotation",
+  "annotationZoomResetTooltip": "Reset zoom",
   "annotationSaveSuccess": "Annotations saved to the project.",
   "annotationSaveFailed": "Annotations could not be saved.",
-  "annotationImageOverlayUnavailable": "Image overlays are unavailable on this platform.",
+  "annotationImageOverlayUnavailable": "Image overlays are unavailable on this device.",
   "annotationImageOverlayCopyFailed": "The image overlay could not be copied into the project.",
   "annotationImageOverlayAddFailed": "The selected image could not be added to this project.",
   "annotationCanvasCreateFirst": "Create a project before annotating",
   "annotationCanvasUnavailable": "Annotation canvas unavailable",
-  "annotationCanvasCreateFirstHint": "Review and create the project before editing bounded annotation geometry.",
+  "annotationCanvasCreateFirstHint": "Create the project before adding annotations.",
   "annotationPreviewUnavailable": "Preview image unavailable",
-  "annotationPreviewLoadFailed": "The project preview could not be loaded. Annotation geometry remains editable.",
+  "annotationPreviewLoadFailed": "The project preview could not be loaded. Annotations remain editable.",
   "annotationPreviewLoadError": "The project preview could not be loaded.",
   "annotationToolSelect": "Select",
   "annotationToolText": "Text",
@@ -658,15 +849,21 @@
   "annotationToolGenerativeRemoval": "Remove content",
   "annotationToolDisabled": "{tool} requires a loaded project",
   "@annotationToolDisabled": {
-    "placeholders": {"tool": {"type": "String"}}
+    "placeholders": {
+      "tool": {"type": "String"}
+    }
   },
   "annotationColorButton": "{color} annotation color",
   "@annotationColorButton": {
-    "placeholders": {"color": {"type": "String"}}
+    "placeholders": {
+      "color": {"type": "String"}
+    }
   },
   "annotationFillColorLabel": "{color} fill",
   "@annotationFillColorLabel": {
-    "placeholders": {"color": {"type": "String"}}
+    "placeholders": {
+      "color": {"type": "String"}
+    }
   },
   "annotationColorRed": "Red",
   "annotationColorBlue": "Blue",
@@ -677,31 +874,43 @@
   "annotationPropertiesTitle": "Properties",
   "annotationPropertiesSelected": "Selected: {tool}",
   "@annotationPropertiesSelected": {
-    "placeholders": {"tool": {"type": "String"}}
+    "placeholders": {
+      "tool": {"type": "String"}
+    }
   },
   "annotationPropertiesTool": "Tool: {tool}",
   "@annotationPropertiesTool": {
-    "placeholders": {"tool": {"type": "String"}}
+    "placeholders": {
+      "tool": {"type": "String"}
+    }
   },
   "annotationWatermarkTextLabel": "Watermark text",
   "annotationTextContentLabel": "Text content",
   "annotationTextHint": "Enter the words to render",
   "annotationFontSizeLabel": "Font size: {size} px",
   "@annotationFontSizeLabel": {
-    "placeholders": {"size": {"type": "int"}}
+    "placeholders": {
+      "size": {"type": "int"}
+    }
   },
   "annotationBlurRadiusLabel": "Blur radius: {radius} px",
   "@annotationBlurRadiusLabel": {
-    "placeholders": {"radius": {"type": "int"}}
+    "placeholders": {
+      "radius": {"type": "int"}
+    }
   },
   "annotationBlockSizeLabel": "Block size: {size} px",
   "@annotationBlockSizeLabel": {
-    "placeholders": {"size": {"type": "int"}}
+    "placeholders": {
+      "size": {"type": "int"}
+    }
   },
   "annotationNoOverlayImage": "No overlay image selected.",
-  "annotationProjectAsset": "Project asset: {path}",
+  "annotationProjectAsset": "Overlay asset: {path}",
   "@annotationProjectAsset": {
-    "placeholders": {"path": {"type": "String"}}
+    "placeholders": {
+      "path": {"type": "String"}
+    }
   },
   "annotationChooseImage": "Choose image",
   "annotationReplaceImage": "Replace image",
@@ -709,26 +918,25 @@
   "annotationFillShapeDescription": "Uses the selected fill color.",
   "annotationStrokeWidthLabel": "Stroke width: {width} px",
   "@annotationStrokeWidthLabel": {
-    "placeholders": {"width": {"type": "int"}}
+    "placeholders": {
+      "width": {"type": "int"}
+    }
   },
   "annotationOpacityLabel": "Opacity: {percent}%",
   "@annotationOpacityLabel": {
-    "placeholders": {"percent": {"type": "int"}}
+    "placeholders": {
+      "percent": {"type": "int"}
+    }
   },
-  "annotationDragCreateHint": "Drag on the bounded preview to create. Select an annotation to drag it or pull its corner handle to resize.",
-  "annotationLoadProjectHint": "Load a created project to edit annotation geometry.",
-  "annotationGeometryHelp": "Geometry is stored in document pixels and rendered authoritatively by Rust.",
+  "annotationDragCreateHint": "Drag on the canvas to create. Choose Select to move, resize, or pan and zoom.",
+  "annotationLoadProjectHint": "Open a saved project to edit annotations.",
+  "annotationGeometryHelp": "Annotations are saved at full document resolution for export.",
   "annotationPropertiesToggle": "Annotation properties",
-  "annotationImageUnsupportedFormat": "Image overlays support PNG, JPEG, and WebP project assets. AVIF requires an available decoder.",
-  "annotationImageNoLongerAvailable": "The selected image is no longer available.",
-  "annotationProjectDirectoryUnavailable": "The project directory is unavailable.",
-  "annotationAssetDirectoryEscapes": "The annotation asset directory escapes the project.",
-  "annotationCopiedAssetEscapes": "The copied annotation asset escapes the project.",
   "discoveryNoConfidentSequences": "No confident sequences found",
-  "discoveryNoConfidentSequencesMessage": "Rust left these screenshots ungrouped so unrelated images are never combined automatically.",
+  "discoveryNoConfidentSequencesMessage": "These screenshots were left ungrouped so unrelated images are never combined automatically.",
   "discoverySuggestedSequences": "Suggested sequences",
-  "discoverySuggestedSequencesHint": "Select one visually ordered sequence to create or review.",
-  "discoverySequenceCardTitle": "Sequence {number} · {count} screenshots",
+  "discoverySuggestedSequencesHint": "Select a visually ordered sequence to create or review.",
+  "discoverySequenceCardTitle": "Sequence {number} ({count, plural, one{1 screenshot} other{{count} screenshots}})",
   "@discoverySequenceCardTitle": {
     "placeholders": {
       "number": {"type": "int"},
@@ -737,7 +945,9 @@
   },
   "discoveryConfidenceLabel": "{value}% confidence",
   "@discoveryConfidenceLabel": {
-    "placeholders": {"value": {"type": "int"}}
+    "placeholders": {
+      "value": {"type": "int"}
+    }
   },
   "discoveryPositionLabel": "Position {order}: {name}",
   "@discoveryPositionLabel": {
@@ -746,15 +956,17 @@
       "name": {"type": "String"}
     }
   },
-  "discoveryNeedsManualReview": "Needs manual review · {count}",
+  "discoveryNeedsManualReview": "Needs manual review ({count})",
   "@discoveryNeedsManualReview": {
-    "placeholders": {"count": {"type": "int"}}
+    "placeholders": {
+      "count": {"type": "int"}
+    }
   },
-  "discoveryUngroupedDescription": "These images were ambiguous or unrelated. They are excluded from every automatic project.",
+  "discoveryUngroupedDescription": "These images were ambiguous or unrelated and were excluded from automatic sequences.",
   "discoveryReviewManually": "Review manually",
   "discoveryAutomaticSuggestionTitle": "Automatic sequence suggested",
   "discoveryAutomaticSuggestionMessage": "This sequence meets the confidence threshold. Create a project to keep the detected order, or review it first.",
-  "discoverySequenceSemantics": "Sequence {number}, {count} screenshots, {confidence} percent confidence",
+  "discoverySequenceSemantics": "Sequence {number}, {count, plural, one{1 screenshot} other{{count} screenshots}}, {confidence} percent confidence",
   "@discoverySequenceSemantics": {
     "placeholders": {
       "number": {"type": "int"},
@@ -770,25 +982,25 @@
     }
   },
   "projectBrowserIndexStatusFailedTitle": "Recent projects need attention",
-  "projectBrowserIndexStatusFailedMessage": "The recent-project index could not be restored.",
+  "projectBrowserIndexStatusFailedMessage": "The recent-project list could not be restored.",
   "projectBrowserIndexStatusRebuildingTitle": "Rebuilding recent projects",
-  "projectBrowserIndexStatusRebuildingMessage": "The auxiliary index is being recreated from portable project folders. Project data remains unchanged.",
+  "projectBrowserIndexStatusRebuildingMessage": "Refreshing the recent-project list from saved project folders. Project files remain unchanged.",
   "projectBrowserIndexStatusLoadingTitle": "Loading recent projects",
-  "projectBrowserIndexStatusLoadingMessage": "Checking the application index before projects are restored.",
+  "projectBrowserIndexStatusLoadingMessage": "Checking saved projects…",
   "dropImagesToImport": "Drop images to import",
   "advancedToolsImportIntoStitcher": "Import into Stitcher",
   "advancedToolsImportRecording": "Import recording into Stitcher",
-  "importVideoStagingUnavailable": "Recording staging is unavailable on this platform. Install the media tools or select screenshots manually.",
+  "importVideoStagingUnavailable": "Recording import is unavailable on this platform. Install the required media tools or select screenshots manually.",
   "importVideoDirectStagingUnsupported": "Direct import of captured recordings is unavailable on this platform. Use \"Import screen recording\" or choose images manually.",
-  "importVideoBackendUnavailable": "Desktop video import requires FFmpeg and FFprobe. Install both tools or configure STITCHER_FFMPEG and STITCHER_FFPROBE.",
+  "importVideoBackendUnavailable": "Desktop video import requires FFmpeg and FFprobe. Install both tools or set STITCHER_FFMPEG and STITCHER_FFPROBE.",
   "importVideoSourceMissing": "The screen recording file is no longer available.",
   "advancedToolsMockupFitCoverTop": "Cover top",
   "advancedToolsMockupFitCover": "Cover",
   "advancedToolsMockupFitContain": "Contain",
   "advancedToolsMockupExport": "Export mockup",
-  "advancedToolsMockupOpenProjectHint": "Open or create a project to export a device mockup.",
-  "advancedToolsMockupRequiresEngine": "Connect the Rust image engine to export a device mockup.",
-  "advancedToolsMockupDestinationUnavailable": "File export destination selection is unavailable on this platform.",
+  "advancedToolsMockupOpenProjectHint": "Open or create a project to preview and export a device mockup.",
+  "advancedToolsMockupRequiresEngine": "Image processing is unavailable for mockup export.",
+  "advancedToolsMockupDestinationUnavailable": "File export destination selection is unavailable on this device.",
   "advancedToolsMockupExported": "Exported mockup ({width} × {height}) to {path}",
   "@advancedToolsMockupExported": {
     "placeholders": {
@@ -802,14 +1014,14 @@
   "advancedToolsClearConfiguration": "Clear",
   "advancedToolsSave": "Save",
   "advancedToolsCloudConfigureHint": "Configure an HTTPS sync endpoint and session token.",
-  "advancedToolsCloudNeedsProjectHint": "Open or create a project to push or pull sync data.",
+  "advancedToolsCloudNeedsProjectHint": "Open or create a project to upload or download sync data.",
   "advancedToolsCloudEndpointLabel": "HTTPS sync endpoint URL",
   "advancedToolsCloudConfigTitle": "Configure cloud synchronization",
   "advancedToolsCloudConfigDescription": "Enter your sync server URL and a session bearer token.",
   "advancedToolsPluginsConfigureHint": "Configure an HTTPS plugin catalog URL and session token.",
   "advancedToolsPluginsEndpointLabel": "HTTPS plugin catalog URL",
   "advancedToolsPluginsConfigTitle": "Configure plugin catalog",
-  "advancedToolsPluginsConfigDescription": "Enter your plugin catalog JSON URL and a session bearer token.",
+  "advancedToolsPluginsConfigDescription": "Enter your plugin catalog URL and a session bearer token.",
   "advancedToolsConfiguredEndpoint": "Endpoint: {endpoint}",
   "@advancedToolsConfiguredEndpoint": {
     "placeholders": {

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 import tarfile
 import zipfile
 from pathlib import Path, PurePosixPath
@@ -53,7 +54,18 @@ _PRIVATE_MARKERS = (
     b"-----begin ec private key",
     b"-----begin openssh private key",
 )
-_BINARY_MARKERS = (b"ffmpeg", b"ffprobe", b"libavcodec", b"libavformat")
+_BINARY_MARKERS = (
+    b"libavcodec.so",
+    b"libavformat.so",
+    b"libavutil.so",
+    b"libswscale.so",
+    b"libavcodec.dylib",
+    b"libavformat.dylib",
+    b"avcodec-",
+    b"avformat-",
+    b"avutil-",
+    b"swscale-",
+)
 _MAX_SCAN_CHUNK = 64 * 1024
 
 
@@ -141,7 +153,7 @@ def validate_zip_content(
                     errors.append(_entry_error(description, name, "an undeclared executable"))
                 with archive.open(info) as member:
                     head = member.read(4)
-                    if head in (b"MZ", b"\x7fELF") and not (
+                    if head.startswith((b"MZ", b"\x7fELF")) and not (
                         executable_name or library_name
                     ):
                         errors.append(_entry_error(description, name, "an undeclared executable"))
@@ -180,7 +192,7 @@ def validate_tar_content(
                     continue
                 with source:
                     head = source.read(4)
-                    if head in (b"MZ", b"\x7fELF") and not (
+                    if head.startswith((b"MZ", b"\x7fELF")) and not (
                         executable_name or library_name
                     ):
                         errors.append(_entry_error(description, name, "an undeclared executable"))
@@ -189,6 +201,23 @@ def validate_tar_content(
                         errors.append(_entry_error(description, name, marker))
     except (OSError, tarfile.TarError) as exc:
         errors.append(f"{description} content policy could not inspect the archive: {exc}")
+
+
+def _is_safe_relative_symlink(root: Path, path: Path) -> bool:
+    try:
+        raw_target = os.readlink(path)
+    except OSError:
+        return False
+    target_path = Path(raw_target)
+    if target_path.is_absolute():
+        return False
+    try:
+        resolved_root = root.resolve()
+        resolved_target = (path.parent / target_path).resolve()
+        rel_target = resolved_target.relative_to(resolved_root).as_posix()
+    except (OSError, ValueError):
+        return False
+    return path_violation(rel_target) is None
 
 
 def validate_tree_content(
@@ -208,7 +237,11 @@ def validate_tree_content(
     for path in paths:
         relative = normalize_entry_name(path.relative_to(root).as_posix())
         if path.is_symlink():
-            errors.append(_entry_error(description, relative, "a symlink"))
+            reason = path_violation(relative)
+            if reason is not None:
+                errors.append(_entry_error(description, relative, reason))
+            elif not _is_safe_relative_symlink(root, path):
+                errors.append(_entry_error(description, relative, "an unsafe symlink"))
             continue
         if not path.is_file():
             continue
@@ -226,7 +259,7 @@ def validate_tree_content(
             continue
         executable_name = relative in allowed
         library_name = _is_allowed_library(relative, shared_library_prefixes)
-        if (mode & 0o111 or head in (b"MZ", b"\x7fELF")) and not (
+        if (mode & 0o111 or head.startswith((b"MZ", b"\x7fELF"))) and not (
             executable_name or library_name
         ):
             errors.append(_entry_error(description, relative, "an undeclared executable"))

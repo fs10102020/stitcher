@@ -13,8 +13,9 @@ void main() {
   testWidgets('composer plural text follows a live locale switch', (
     tester,
   ) async {
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(tester.view.reset);
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(1280, 800);
     final locale = ValueNotifier(const Locale('en'));
     addTearDown(locale.dispose);
 
@@ -56,8 +57,9 @@ void main() {
   });
 
   testWidgets('export workflow follows a live locale switch', (tester) async {
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(tester.view.reset);
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(1280, 800);
     final locale = ValueNotifier(const Locale('en'));
     addTearDown(locale.dispose);
 

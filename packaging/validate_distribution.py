@@ -390,11 +390,11 @@ def write_structural_evidence(directory: Path, version: str) -> None:
     from generate_provenance import build_document
 
     application = {
-        "bom-ref": "pkg:generic/cross-platform-stitch@0.1.0",
+        "bom-ref": f"pkg:generic/cross-platform-stitch@{version}",
         "type": "application",
         "name": "cross-platform-stitch",
-        "version": "0.1.0",
-        "purl": "pkg:generic/cross-platform-stitch@0.1.0",
+        "version": version,
+        "purl": f"pkg:generic/cross-platform-stitch@{version}",
         "licenses": [{"expression": "MIT"}],
         "properties": [
             {"name": "stitcher:directness", "value": "application"},
@@ -1338,6 +1338,11 @@ def main() -> int:
         "--windows-package-identity",
         "toolchain: ${{ env.RUST_VERSION }}",
         "innosetup --version=6.7.1 --exact",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION",
+        "CrossPlatformStitch\\stitch-cli.exe",
+        "/files/lib/cross-platform-stitch/BUILD-METADATA.txt",
+        "--shared-library-prefix files/lib",
     )
     require(
         release_workflow.is_file(),
@@ -1385,6 +1390,9 @@ def main() -> int:
         "ncipollo/release-action",
         "workflow_run:",
         "find_release_runs.py",
+        "stitcher\\stitch-cli.exe",
+        "/files/app/lib/",
+        "files/app/lib",
     ):
         require(
             forbidden not in release_text,
@@ -1558,6 +1566,9 @@ def main() -> int:
     for package_tests in (
         "flutter test ../../packages/stitcher_android/test",
         "flutter test ../../packages/stitcher_desktop/test",
+        "flutter test ../../packages/stitcher_ios/test",
+        "flutter test ../../packages/stitcher_platform_api/test",
+        "flutter test ../../packages/stitcher_widgets/test",
     ):
         require(
             package_tests in checks_text,
@@ -1576,6 +1587,7 @@ def main() -> int:
             errors,
         )
     for release_control_test in (
+        "python3 packaging/validate_feature_contract.py",
         "python3 packaging/validate_distribution.py",
         "python3 packaging/validate_signing_policy.py",
         "python3 -m unittest discover -s packaging/tests",
@@ -1583,6 +1595,7 @@ def main() -> int:
         "python3 packaging/run_store_validation.py",
         "python3 packaging/run_fdroid_restricted.py",
         "python3 packaging/run_opencv_reference.py",
+        "cargo run --locked --bin stitch-cli -- mockup --help",
     ):
         require(
             release_control_test in checks_text,

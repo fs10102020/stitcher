@@ -56,6 +56,16 @@ class ScreenshotClassifierTest {
         val webp = "RIFF0000WEBP".encodeToByteArray()
         val avif = byteArrayOf(0, 0, 0, 0) + "ftypavif".encodeToByteArray()
         val heic = byteArrayOf(0, 0, 0, 0) + "ftypheic".encodeToByteArray()
+        val mif1Avif =
+            byteArrayOf(0, 0, 0, 24) +
+                "ftypmif1".encodeToByteArray() +
+                byteArrayOf(0, 0, 0, 0) +
+                "avif".encodeToByteArray()
+        val mif1Heic =
+            byteArrayOf(0, 0, 0, 24) +
+                "ftypmif1".encodeToByteArray() +
+                byteArrayOf(0, 0, 0, 0) +
+                "heic".encodeToByteArray()
         val gif = "GIF89a".encodeToByteArray()
 
         assertEquals(SupportedInputImageFormat.PNG, ScreenshotClassifier.detectInputImageFormat(png))
@@ -63,6 +73,8 @@ class ScreenshotClassifierTest {
         assertEquals(SupportedInputImageFormat.WEBP, ScreenshotClassifier.detectInputImageFormat(webp))
         assertEquals(SupportedInputImageFormat.AVIF, ScreenshotClassifier.detectInputImageFormat(avif))
         assertEquals(SupportedInputImageFormat.HEIF, ScreenshotClassifier.detectInputImageFormat(heic))
+        assertEquals(SupportedInputImageFormat.AVIF, ScreenshotClassifier.detectInputImageFormat(mif1Avif))
+        assertEquals(SupportedInputImageFormat.HEIF, ScreenshotClassifier.detectInputImageFormat(mif1Heic))
         assertEquals(null, ScreenshotClassifier.detectInputImageFormat(gif))
     }
 
@@ -86,11 +98,16 @@ class ScreenshotClassifierTest {
     }
 
     @Test
-    fun canonicalizesSupportedExportMetadataWithoutAdvertisingWebp() {
+    fun canonicalizesSupportedExportMetadataIncludingWebp() {
         assertEquals("image/png", ScreenshotClassifier.canonicalExportMimeType("image/png"))
         assertEquals("image/jpeg", ScreenshotClassifier.canonicalExportMimeType("image/jpg"))
+        assertEquals("image/webp", ScreenshotClassifier.canonicalExportMimeType("image/webp"))
         assertEquals("application/pdf", ScreenshotClassifier.canonicalExportMimeType("application/pdf"))
-        assertEquals(null, ScreenshotClassifier.canonicalExportMimeType("image/webp"))
+        assertEquals(null, ScreenshotClassifier.canonicalExportMimeType("image/gif"))
+        assertEquals(
+            "stitched-result.webp",
+            ScreenshotClassifier.canonicalExportFileName("stitched-result.png", "image/webp"),
+        )
         assertEquals(
             "stitched-result.png",
             ScreenshotClassifier.canonicalExportFileName("stitched-result.webp", "image/png"),

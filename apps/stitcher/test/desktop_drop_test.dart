@@ -229,6 +229,7 @@ class _DropGateway extends UnavailableStitchEngineGateway {
     String projectId, {
     int maxDimension = 4096,
     bool includeAnnotations = true,
+    int? memoryBudgetMiB,
   }) => Future<String>.error(StateError('No fixture preview'));
 
   @override

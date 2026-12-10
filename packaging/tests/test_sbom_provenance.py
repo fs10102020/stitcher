@@ -10,6 +10,7 @@ sys.path.insert(0, str(PACKAGING))
 from generate_provenance import build_document, validate_document as validate_provenance  # noqa: E402
 from generate_sbom import generate_document, validate_document as validate_sbom  # noqa: E402
 from verify_release_assets import evidence_names, platform_payload_names  # noqa: E402
+from verify_release_version import workspace_version  # noqa: E402
 
 
 def minimal_component(*, license_expression: str = "MIT", properties=None) -> dict:
@@ -52,6 +53,8 @@ def minimal_sbom() -> dict:
 
 class SbomProvenanceTests(unittest.TestCase):
     def test_license_records_are_required_and_policy_checked(self) -> None:
+        self.assertEqual(validate_sbom(minimal_sbom()), [])
+
         missing = minimal_sbom()
         missing["components"][0]["licenses"] = []
         self.assertTrue(any("exactly one license" in error for error in validate_sbom(missing)))
@@ -82,9 +85,12 @@ class SbomProvenanceTests(unittest.TestCase):
 
     def test_repository_sbom_is_deterministic_and_path_free(self) -> None:
         root = PACKAGING.parent
+        expected_version = workspace_version((root / "Cargo.toml").read_text(encoding="utf-8"))
         first = generate_document(root, "a" * 40, 0, "3.44.7")
         second = generate_document(root, "a" * 40, 0, "3.44.7")
         self.assertEqual(first, second)
+        self.assertEqual(first["metadata"]["component"]["version"], expected_version)
+        self.assertEqual(validate_sbom(first), [])
         serialized = json.dumps(first, sort_keys=True)
         self.assertNotIn(str(root), serialized)
         self.assertNotIn("/home/", serialized)

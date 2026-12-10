@@ -62,6 +62,32 @@ void main() {
   );
 
   testWidgets(
+    'WebP export journey writes a decodable full-height lossless WebP image',
+    (tester) async {
+      final result = await _runFormatJourney(tester, ExportFormat.webp);
+      final output = result.fileForExtension('webp');
+      final bytes = output.readAsBytesSync();
+
+      expect(bytes.length, greaterThan(12));
+      expect(
+        ascii.decode(bytes.sublist(0, 4)),
+        'RIFF',
+        reason: 'WebP must start with RIFF container signature',
+      );
+      expect(
+        ascii.decode(bytes.sublist(8, 12)),
+        'WEBP',
+        reason: 'WebP must declare the WEBP FourCC',
+      );
+      expect(await _decodeImageDimensions(output), (
+        _sourceWidth,
+        _sourceHeight,
+      ));
+    },
+    timeout: const Timeout(Duration(minutes: 3)),
+  );
+
+  testWidgets(
     'PDF export journey honors the selected page height',
     (tester) async {
       final result = await _runFormatJourney(
@@ -129,6 +155,115 @@ void main() {
         dimensions.fold<int>(0, (sum, value) => sum + value.$2),
         _sourceHeight,
       );
+    },
+    timeout: const Timeout(Duration(minutes: 3)),
+  );
+
+  testWidgets(
+    'real engine device mockup preview and export produce decodable PNG files',
+    (tester) async {
+      final temp = await Directory.systemTemp.createTemp(
+        'stitcher-mockup-journey-',
+      );
+      addTearDown(() async {
+        try {
+          await temp.delete(recursive: true);
+        } catch (_) {
+          // Best-effort cleanup; the OS reaps abandoned test trees.
+        }
+      });
+      final documents = Directory(p.join(temp.path, 'documents'));
+      final sourceDirectory = Directory(p.join(temp.path, 'sources'))
+        ..createSync();
+      final outputRoot = Directory(p.join(temp.path, 'outputs'))..createSync();
+      final sourcePath = p.join(sourceDirectory.path, 'tall-rgba.png');
+      File(_locateTallFixture()).copySync(sourcePath);
+
+      final platform = Platform.isWindows
+          ? StitchPlatform.windows
+          : StitchPlatform.linux;
+      final services = createDesktopPlatformServices(
+        platform,
+        documentsDirectory: () async => documents,
+      );
+      final engine = FrbStitchEngineGateway(services.projectStorageService!);
+      final project = await engine.createProject(
+        ProjectCreationRequest(
+          displayName: 'Mockup journey',
+          sources: [
+            ProjectSourceDraft(
+              id: 'mockup-source',
+              displayName: 'tall-rgba.png',
+              localPath: sourcePath,
+              originalReference: sourcePath,
+              width: _sourceWidth,
+              height: _sourceHeight,
+              mimeType: 'image/png',
+              sourcePlatform: platform.name,
+            ),
+          ],
+        ),
+      );
+      try {
+        final analysisUpdates = await engine
+            .analyzeProject(project.id)
+            .toList();
+        expect(
+          analysisUpdates.any(
+            (status) => status.phase == OperationPhase.succeeded,
+          ),
+          isTrue,
+          reason: 'project analysis must succeed before rendering mockups',
+        );
+
+        final preview = await engine.requestMockupPreview(
+          project.id,
+          presetId: 'phone-portrait',
+          fitMode: MockupFitMode.coverTop,
+          includeAnnotations: true,
+        );
+        final previewFile = File(preview.outputPath);
+        expect(previewFile.existsSync(), isTrue);
+        expect(_readPrefix(previewFile, 8), _pngSignature);
+        expect(preview.width, lessThanOrEqualTo(mockupPreviewMaxDimension));
+        expect(preview.height, lessThanOrEqualTo(mockupPreviewMaxDimension));
+        expect(await _decodeImageDimensions(previewFile), (
+          preview.width,
+          preview.height,
+        ));
+
+        final mockupOutputPath = p.join(outputRoot.path, 'phone-mockup.png');
+        final updates = await engine
+            .exportProjectMockup(
+              project.id,
+              mockupId: 'phone-portrait',
+              outputPath: mockupOutputPath,
+              fitMode: MockupFitMode.coverTop,
+              includeAnnotations: true,
+            )
+            .toList();
+        expect(
+          updates.where((u) => u.status.phase == OperationPhase.failed),
+          isEmpty,
+          reason: 'mockup export must not fail',
+        );
+        final terminal = updates.lastWhere(
+          (u) => u.status.phase == OperationPhase.succeeded,
+        );
+        final receipt = terminal.receipt;
+        expect(receipt, isNotNull);
+        expect(receipt!.mockupId, 'phone-portrait');
+        final exportedFile = File(receipt.outputPath);
+        expect(exportedFile.existsSync(), isTrue);
+        expect(_readPrefix(exportedFile, 8), _pngSignature);
+        expect(_pngDimensions(exportedFile), (receipt.width, receipt.height));
+        expect(await _decodeImageDimensions(exportedFile), (
+          receipt.width,
+          receipt.height,
+        ));
+      } finally {
+        await engine.deleteProject(project.id);
+      }
     },
     timeout: const Timeout(Duration(minutes: 3)),
   );

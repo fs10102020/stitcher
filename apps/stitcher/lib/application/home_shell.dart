@@ -83,11 +83,6 @@ class _HomeShellState extends ConsumerState<HomeShell> {
         unawaited(_consumePendingSharedImages());
       }
     });
-    AsyncValue<RecentScreenshotDiscovery>? discoveryResult;
-    if (automaticDiscovery &&
-        services.supports(PlatformCapability.canDiscoverScreenshots)) {
-      discoveryResult = ref.watch(recentScreenshotsProvider);
-    }
     final destinations = <_HomeDestination>[
       _HomeDestination(
         label: strings.projects,
@@ -120,6 +115,17 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     );
     final compact =
         MediaQuery.sizeOf(context).width < StitcherBreakpoints.expanded;
+    // Only trigger background discovery from HomeShell when compact auto-switch
+    // is still eligible; on desktop or other tabs DiscoveryScreen owns its own
+    // watch when visited.
+    final shouldAutoCheckDiscovery =
+        compact &&
+        !_destinationSelectedByUser &&
+        automaticDiscovery &&
+        discoveryIndex >= 0 &&
+        services.supports(PlatformCapability.canDiscoverScreenshots);
+    final AsyncValue<RecentScreenshotDiscovery>? discoveryResult =
+        shouldAutoCheckDiscovery ? ref.watch(recentScreenshotsProvider) : null;
     final hasConfidentDiscovery =
         discoveryResult?.maybeWhen(
           data: (discovery) =>
@@ -128,11 +134,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
           orElse: () => false,
         ) ??
         false;
-    final autoDiscoveryIndex =
-        compact &&
-            !_destinationSelectedByUser &&
-            hasConfidentDiscovery &&
-            discoveryIndex >= 0
+    final autoDiscoveryIndex = shouldAutoCheckDiscovery && hasConfidentDiscovery
         ? discoveryIndex
         : null;
     final selectedIndex =
@@ -173,19 +175,23 @@ class _HomeShellState extends ConsumerState<HomeShell> {
             builder: (context, constraints) {
               final expanded =
                   constraints.maxWidth >= StitcherBreakpoints.expanded;
+              final onProjects = selected.label == strings.projects;
               final content = Scaffold(
                 appBar: AppBar(
-                  title: Text(
-                    selected.label == strings.projects
-                        ? strings.appTitle
-                        : selected.label,
-                  ),
+                  title: Text(onProjects ? strings.appTitle : selected.label),
                   actions: [
-                    if (selected.label == strings.projects)
-                      IconButton(
-                        tooltip: '${strings.importImages} (Ctrl+N)',
-                        onPressed: _openImporter,
-                        icon: const Icon(Icons.add_photo_alternate_outlined),
+                    if (expanded && onProjects)
+                      Padding(
+                        padding: const EdgeInsetsDirectional.only(end: 16),
+                        child: Tooltip(
+                          message: strings.homeImportShortcutTooltip,
+                          child: FilledButton.icon(
+                            key: const Key('home-new-project-action'),
+                            onPressed: _openImporter,
+                            icon: const Icon(Icons.add),
+                            label: Text(strings.newProject),
+                          ),
+                        ),
                       ),
                   ],
                 ),
@@ -193,7 +199,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
                   key: ValueKey(selected.label),
                   child: selected.body,
                 ),
-                floatingActionButton: selected.label == strings.projects
+                floatingActionButton: !expanded && onProjects
                     ? FloatingActionButton.extended(
                         onPressed: _openImporter,
                         icon: const Icon(Icons.add),
@@ -239,9 +245,9 @@ class _HomeShellState extends ConsumerState<HomeShell> {
                             ? NavigationRailLabelType.none
                             : NavigationRailLabelType.all,
                         leading: Padding(
-                          padding: const EdgeInsets.only(bottom: 16),
-                          child: Icon(
-                            Icons.auto_fix_high,
+                          padding: const EdgeInsets.only(top: 8, bottom: 16),
+                          child: StitcherMark(
+                            size: 28,
                             color: Theme.of(context).colorScheme.primary,
                             semanticLabel: strings.appLogoLabel,
                           ),

@@ -59,7 +59,16 @@ Report issues involving:
 - malformed project documents causing mutation, data loss, or unsafe recovery;
 - archive/package traversal or release checksum/signature bypass;
 - secret exposure in workflow logs or release artifacts;
-- unsafe invocation or argument handling for user-installed `ffmpeg`/`ffprobe`;
+- unsafe invocation, flag injection, or profile/temp-file isolation bugs for
+  user-installed external tools (`ffmpeg`/`ffprobe`, `gst-launch-1.0` PipeWire
+  + `xdg-desktop-portal` ScreenCast, Chromium CDP / Firefox WebDriver BiDi web
+  capture, and `tesseract` OCR);
+- opt-in desktop Cloud Sync or Plugin Catalog transport, authentication, or
+  integrity flaws (non-HTTPS downgrade, HTTP redirect following, SSRF against
+  loopback/private/link-local hosts, bearer-token persistence or log exposure,
+  plugin digest/path-traversal/symlink escape);
+- Android `MediaProjection` foreground-service lifecycle or permission bugs
+  and iOS `PHPickerViewController` cache-confinement/symlink bugs;
 - unintended network access or telemetry in a production package; and
 - release-signing, tag-verification, or artifact-publication bypasses.
 
@@ -97,8 +106,9 @@ Before merging security-sensitive changes, verify:
 - deletion is restricted to the exact managed root and regular files;
 - project schema rejection is non-mutating and follows the no-migration policy;
 - generated bridge code matches the reviewed Rust exports;
-- release workflows retain read-only permissions except for the scoped publish
-  job;
+- release workflows retain read-only default permissions, with elevated writes
+  strictly scoped to the `attest` / evidence job (`id-token: write`,
+  `attestations: write`) and the `publish` job (`contents: write`);
 - third-party workflow actions remain pinned by full commit SHA;
 - signing identities and certificate digests remain explicit and allowlisted;
 - release assets are checksummed and structurally verified; and

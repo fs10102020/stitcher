@@ -13,10 +13,29 @@ the app will ask the user to select the folder again after restart. Do not add
 `--filesystem=home` to work around a portal or adapter bug.
 
 The AUR package declares `ffmpeg` as a runtime dependency because desktop
-recording import uses both `ffmpeg` and its bundled `ffprobe` executable. The
-AppImage and Flatpak artifacts do not currently bundle that backend; their
-video capability remains hidden unless a supported backend is supplied by the
-runtime environment.
+recording import (and X11 live capture) uses `ffmpeg` and its bundled `ffprobe`
+executable. The AppImage and Flatpak artifacts do not currently bundle that
+backend; their video capability remains hidden unless a supported backend is
+supplied by the runtime environment.
+
+## Optional desktop Tools runtime prerequisites
+
+None of the optional desktop Tools binaries are bundled in the Linux tar,
+AppImage, Flatpak, or AUR packages; each feature checks availability at runtime
+and reports a typed unavailable state when its external tool is absent:
+
+- **Wayland live capture:** requires `xdg-desktop-portal` ScreenCast plus
+  GStreamer (`gst-launch-1.0` with `pipewiresrc` and `x264enc`, `openh264enc`,
+  or `vp8enc`). X11 live capture falls back to user-installed `ffmpeg`
+  (`x11grab`). Inside Flatpak, `--talk-name=org.freedesktop.portal.*` exposes
+  portals, while live capture remains unavailable unless the runtime supplies
+  the required GStreamer/PipeWire or FFmpeg executables.
+- **Web-page capture:** requires a user-installed Chromium-family browser (CDP)
+  or Firefox (W3C WebDriver BiDi), launched in an isolated temporary profile.
+- **Local OCR:** requires user-installed `tesseract` (and desired language
+  packs discovered via `tesseract --list-langs`).
+- **Device mockups:** rendered procedurally in pure Rust (`stitch_render`) with
+  no external runtime dependencies.
 
 ## Publishing the AUR recipe
 

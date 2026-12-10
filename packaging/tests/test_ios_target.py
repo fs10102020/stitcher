@@ -193,6 +193,47 @@ class IOSTargetTests(unittest.TestCase):
         self.assertIn("cargokit/build_pod.sh", bridge_podspec)
         self.assertIn("libstitch_bridge.a", bridge_podspec)
 
+    def test_swift_dart_method_channel_contract_and_app_wiring(self) -> None:
+        plugin_swift = (
+            STITCHER_IOS_DIR / "ios" / "Classes" / "StitcherIosPlugin.swift"
+        ).read_text(encoding="utf-8")
+        dart_adapter = (
+            STITCHER_IOS_DIR / "lib" / "stitcher_ios.dart"
+        ).read_text(encoding="utf-8")
+
+        channel = "com.crossplatformstitch/ios_media"
+        self.assertIn(f'"{channel}"', plugin_swift)
+        self.assertIn(f"'{channel}'", dart_adapter)
+        self.assertRegex(plugin_swift, r"contractVersion\s*=\s*1\b")
+        self.assertRegex(dart_adapter, r"contractVersion\s*=\s*1\b")
+
+        for method_name in ("getCapabilities", "pickPhotos"):
+            self.assertIn(f'"{method_name}"', plugin_swift)
+            self.assertIn(f"'{method_name}'", dart_adapter)
+
+        for key in (
+            "contractVersion",
+            "allowMultiple",
+            "maximum",
+            "id",
+            "displayName",
+            "localPath",
+            "originalReference",
+            "mimeType",
+            "byteLength",
+        ):
+            self.assertIn(f'"{key}"', plugin_swift)
+            self.assertIn(f"'{key}'", dart_adapter)
+
+        app_pubspec = (ROOT / "apps" / "stitcher" / "pubspec.yaml").read_text(encoding="utf-8")
+        self.assertRegex(
+            app_pubspec,
+            r"(?ms)stitcher_ios:\s*\n\s+path:\s*\.\./\.\./packages/stitcher_ios",
+        )
+        main_dart = (ROOT / "apps" / "stitcher" / "lib" / "main.dart").read_text(encoding="utf-8")
+        self.assertIn("package:stitcher_ios/stitcher_ios.dart", main_dart)
+        self.assertIn("TargetPlatform.iOS => await createIosPlatformServices()", main_dart)
+
 
 if __name__ == "__main__":
     unittest.main()

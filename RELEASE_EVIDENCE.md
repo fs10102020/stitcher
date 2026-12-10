@@ -73,9 +73,11 @@ Local controls present in this worktree:
   or publication.
 - `packaging/generate_sbom.py` produces a deterministic, path-free CycloneDX
   1.5 document from the Cargo/pub/Gradle/toolchain/action inputs. The current
-  local document contains 482 components, preserves `NOASSERTION` license
-  records with review evidence, and two generations with the same commit,
-  source epoch, and Flutter version were byte-identical.
+  local document (`target/release-evidence/sbom.cdx.json`, regenerated
+  `2026-12-10`) contains `507` components, passes `validate_sbom` with `0`
+  license violations (after dropping the unused `image/avif` feature and its
+  `ravif`/`rav1e`/`libfuzzer-sys` `NCSA` transitive dependency), and preserves
+  `NOASSERTION` license records with review evidence.
 - `packaging/generate_provenance.py` binds the exact platform payloads,
   checksum sidecars, and SBOM digest to the candidate commit, source epoch,
   and Flutter version. Its local signature block is intentionally `blocked`
@@ -83,25 +85,20 @@ Local controls present in this worktree:
   signature.
 - `apps/stitcher/android/app/gradle.lockfile` covers the debug/release
   compile/runtime classpaths, and the root build pins Flutter's dynamic
-  integration-test AndroidX ranges. The one-worker offline Android host test
-  passed with the repository's full JDK and a 768 MiB Gradle heap.
-- Historical local receipts previously written under `target/`
-  (`target/cargokit-offline-receipt.json`, `target/store-validation-receipt.json`,
-  `target/fdroid-network-restricted-receipt.json`, and
-  `target/coverage/rust_*.lcov`) are ignored build outputs and were subsequently
-  cleared from disk; regenerate them on the target candidate SHA before release.
-  When previously generated locally, they recorded:
-  - offline Cargokit with locked Cargo and no toolchain/SDK installation;
-  - AppStream pedantic validation, exact Flatpak ID/sandbox policy,
-    release-shaped AUR `makepkg --printsrcinfo`, monotonic MSIX sequence,
-    stable privacy URL, listing files, screenshot dimensions, and the 1024x500
-    feature graphic (with provider/native-install gaps kept separate); and
-  - `builder_unavailable:fdroid` on a host with `bwrap` and no `fdroidserver`.
-- `apps/stitcher/android/run_host_gate.sh` now provides the reproducible local
-  host gate used by both Android Gradle checks. Its unit gate passed in 5m01s
-  with 200 tasks (4 executed), and its lint gate passed in 2m27s with 454
-  tasks (18 executed), both with one Gradle worker, a 768 MiB JVM heap, offline
-  Cargokit, and bounded Cargo/Rayon settings. This is host evidence, not a
+  integration-test AndroidX ranges. Cargokit (`builder.dart`) reads
+  `rust-toolchain.toml` (`1.96.0`) instead of hardcoding `stable`.
+- Local receipts live under `target/release-evidence/` (ignored build outputs,
+  regenerated `2026-12-10` on disk):
+  - `target/release-evidence/sbom.cdx.json` (`507` components, deterministic, `0` license violations);
+  - `target/release-evidence/cargokit-offline-receipt.json` (`status: passed`, `["run", "1.96.0", "cargo"]`, `cargoLocked: true`, `cargoOffline: true`, `pubOffline: true`, `pubEnforceLockfile: true`, `forbiddenInstallAttempt: false`);
+  - `target/release-evidence/store-validation-receipt.json` (`status: passed`, `makepkgExitCode: 0`, `appstream.exitCode: 0`, `0` deprecated-tag warnings after migrating to `<developer>`, leaving only the expected pedantic `cid-contains-uppercase-letter`, Flatpak/MSIX/store-metadata checks passed, external gaps kept explicit); and
+  - `target/release-evidence/fdroid-network-restricted-receipt.json` (`status: unavailable`, `reason: builder_unavailable:fdroid` on a host with `bwrap --unshare-net` and no `fdroidserver`).
+- `apps/stitcher/android/run_host_gate.sh` provides the reproducible local
+  host gate used by both Android Gradle checks. With the four Android Rust std
+  targets installed on toolchain `1.96.0`, `./run_host_gate.sh both` passed
+  both `:app:testDebugUnitTest` and `:app:lintDebug` (`BUILD SUCCESSFUL`) on
+  `2026-12-10` with one Gradle worker, a 768 MiB JVM heap, offline Cargokit,
+  and bounded Cargo/Rayon settings. This is host evidence, not a
   physical-device or signed-APK receipt.
 
 External settings still open and therefore not release evidence:
@@ -121,183 +118,57 @@ External settings still open and therefore not release evidence:
 
 ## Working-Tree Feature Evidence
 
-The following historical local evidence was recorded on this host prior to
-committing `e0ce7a7` on `codex/phase-9-release-hardening`. It is intentionally
-not presented as release-candidate evidence until a final SHA, hosted Quality
-gates run, and artifact dossier exist (local `target/` receipts and Rust LCOV
-files were cleared from disk and must be regenerated):
+### Latest Serial Local Verification (2026-12-10, Stage 2 Remediation on `codex/phase-9-release-hardening`)
 
-- `python3 -m unittest discover -s fixtures -p 'test_*.py'` validates the
-  checked-in SDR/PQ/HLG recording manifest, hashes, timestamps, selected-frame
-  contract, direction boundaries, and HDR probe expectations.
-- `flutter test ../../packages/stitcher_desktop/test/video_fixture_test.dart`
-  passes real `ffmpeg`/`ffprobe` staging for SDR/PQ/HLG plus quota,
-  cancellation, malformed-input, source-retention, and staging-cleanup cases.
-- `xvfb-run -a flutter test integration_test/video_recording_journey_test.dart
-  -d linux` passes the real desktop-to-Rust selector journey for all three
-  fixtures, including forward/reverse segments and pause/direction-change
-  boundaries.
-- The pinned API 34 x86_64 emulator host driver passes native SDR staging with
-  nine frames and complete cleanup. Its receipt records typed
-  `video_decode_failed` limitations for PQ and HLG on that system image; it
-  does not convert a decoder failure into a false success.
-- The Rust HDR probe test passes the committed PQ/HLG tone-mapping pixel
-  contract. The low-memory Android run uses a 1.5 GiB emulator and Gradle
-  `-Xmx2G`, one worker, and no daemon; the emulator is stopped after the run.
-- `CARGO_BUILD_JOBS=2 RAYON_NUM_THREADS=2 cargo test -p stitch_render --
-  --test-threads=2` passes all 19 renderer unit tests and 35 integration
-  tests, including the all-types annotation fixture at 0.5x/1x/2x, exact
-  opaque redaction, CJK/overlay/effect region checks, forced-stripe effect
-  invariance, and seam-band assertions.
-- `flutter analyze --fatal-infos --fatal-warnings
-  lib/features/annotation_editor/annotation_editor_screen.dart
-  test/annotation_editor_test.dart` and the focused annotation test pass. The
-  test captures compact, expanded, and non-zero-crop goldens from the shared
-  fixture, loads the real project-relative overlay asset, and covers the
-  editor's save/preview contracts.
-- The targeted coverage contract passes against app, Android, desktop,
-  platform-API, `stitch_core`/`stitch_render`, and `stitch_bridge` LCOV reports.
-  Observed targets include project bootstrap 93.9%/80.0% line/branch,
-  operation consumer 84.2%/65.6%, annotation editor 80.7%/63.5%, Android
-  adapter 62.4%/51.0%, desktop video import 87.9%/67.3%, Rust project
-  validation 85.8% line, Rust annotations 90.7% line, and bridge operation
-  handling 92.0% line. Generated bindings are visible in raw reports but
-  excluded by `packaging/coverage_contract.json`.
-- A local optimized CLI benchmark run used two serial warm-ups, seven measured
-  passes, and five separate cancellation probes under
-  `CARGO_BUILD_JOBS=1 RAYON_NUM_THREADS=1`. It produced schema-2 distributions
-  for all six image categories, 8,680 KiB process peak RSS, 2,193.048 ms total
-  median / 2,216.901 ms p95, and 0.0956 ms cancellation median / 0.1089 ms
-  p95. This is host-local advisory evidence; it is not a release gate or a
-  cross-machine throughput claim.
-- `python3 packaging/run_android_memory_evidence.py` was run with the pinned
-  adb executable. It produced a schema-1 typed unavailable receipt with
-  `reason: no_connected_device`; no emulator was booted and no physical-device
-  memory value is claimed. The debug sampler and host-driver path are covered
-  by the Android unit/adapter gates, but this remains an external-device gap.
-- `python3 packaging/run_opencv_reference.py` produced a schema-1 `passed`
-  receipt from the checked-in tiny patterned pairs: both phase-correlation
-  offsets were approximately 48.12 px, NCC was 1.0, and the harness stayed
-  outside production dependencies. Its tests also cover unavailable `cv2`,
-  missing/bad fixtures, and bounded input rejection.
-- `CARGO_BUILD_JOBS=1 RAYON_NUM_THREADS=1 cargo test -p stitch_formats
-  --all-targets --offline -- --test-threads=1` passed the shared format suite
-  plus four codec-boundary tests. Real lossless WebP decodes to RGBA8;
-  malformed/oversized WebP and oversized AVIF are rejected before allocation;
-  AVIF probing returns a typed native-decoder gap; and HEIF/HEIC signatures
-  return a typed unavailable error without JPEG relabeling.
-- `flutter test ../../packages/stitcher_platform_api/test
-  ../../packages/stitcher_desktop/test ../../packages/stitcher_ios/test`
-  passed 65 of 66 tests (including the expanded MIME helper, streamed
-  cloud/plugin bounds/cancellation/recovery, and iOS Photos adapter contract),
-  while the real loopback Chromium CDP capture test remains an open 15-second
-  timeout (an earlier claim that all 66 tests and serial CDP reruns passed was
-  retracted after reproduction showed Chromium's HTTP network service stalling
-  before connecting to loopback). `flutter test ../../packages/stitcher_android/test
-  ../../packages/stitcher_widgets/test` passed 22 tests. The full app suite
-  passed 97 tests after refreshing six intentional goldens for the Tools
-  destination and generative-removal fixture.
-- The serialized local closure gate passed Rust format/clippy/build/test and
-  CLI checks, 34 packaging tests (33 pre-timestamp fix), 9 fixture tests, the
-  feature/distribution validators, Flutter analysis, the 97-test app suite, 65
-  of 66 platform/desktop/iOS tests, the Linux debug build, and the real Linux
-  integration journey. This remains local evidence only until a final SHA and
-  hosted Quality run exist.
-- The pinned Android host test gate passed with one Gradle worker and a 768 MiB
-  JVM cap; `:app:lintDebug` also passed after supplying the repository Flutter
-  root and Dart path required by the nested Cargokit scripts. The direct
-  Gradle invocation initially failed with `dart: command not found` and then
-  `FLUTTER_ROOT: unbound variable`; those are recorded setup failures, not
-  code-quality receipts. The Linux debug bundle built successfully, and the
-  real Linux integration journey passed with `+1` and `All tests passed!`.
-- `flutter analyze --fatal-infos --fatal-warnings` passed after the final
-  product changes, and the final handoff includes `git diff --check`. The
-  targeted index-recovery suites now pass 8 tests without Drift warning output;
-  the test-only suppression is scoped to those deliberate multi-instance
-  files and production diagnostics remain enabled.
-- `packaging/run_store_validation.py` passed the local store contract and
-  wrote `target/store-validation-receipt.json`: AppStream pedantic validation,
-  Flatpak policy, release-shaped AUR `.SRCINFO`, MSIX version sequencing,
-  listing assets, and feature-graphic dimensions all passed. The receipt keeps
-  provider and native-install gaps separate. The release-shaped Linux tar
-  bundle also passed checksum, extraction, CLI-help, and exact metadata-
-  consumer smoke checks with `target/release/stitch-cli`; its xz compressor
-  peaked at roughly 98 MiB RSS under the new `-6` preset. It is not a signed
-  release artifact.
+The following local evidence was verified serially on `2026-12-10` on this CachyOS Linux workstation (not a hosted release-candidate dossier until committed, pushed, and validated by hosted CI):
+
+- **Rust workspace (`CARGO_BUILD_JOBS=2 RAYON_NUM_THREADS=2`, `--test-threads=2`)**:
+  - `cargo fmt --all -- --check`: PASS.
+  - `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`: PASS (`0` warnings).
+  - `cargo test --workspace --all-features --locked -- --test-threads=2`: **370 passed, 0 failed, 0 ignored** (`stitch_bridge` 74, `stitch_cli` 27, `stitch_core` 123 + 4 `property_invariants`, `stitch_formats` 45 + 4 `codec_fixtures` + 5 `error_categories`, `stitch_render` 47 + 41 `rendering`), covering schema v7, lossless WebP export, Display P3/cICP/ICC/PQ/HLG color, Telea FMM + Criminisi 7×7 inpainting, procedural studio mockups, alignment/grouping/floating/seam DP, and deadlock-free read-locked export.
+  - `cargo run --locked --bin stitch-cli -- benchmark fixtures/ --json`: PASS (`6/6` categories, `18` sources, all `expectedMatch: true`).
+- **Flutter analysis, goldens, app & all 5 package suites**:
+  - `flutter gen-l10n`, `flutter pub get --enforce-lockfile`, and `flutter analyze --fatal-infos --fatal-warnings`: PASS (`0` issues).
+  - App suite (`flutter test` from `apps/stitcher/`): **150/150 PASS** (including refreshed Registration Slate & Optical Teal goldens, new `home_shell_desktop_dark.png`, WCAG 2.2 AA contrast invariants, reduced-motion, RTL, keyboard shortcuts, and ICU en/es plural tests).
+  - Package suites (5/5): **145 passed, 1 skipped [Chromium], 0 failed**:
+    - `packages/stitcher_platform_api/test`: **13/13 PASS** (including Dart↔Rust `mockup.rs` geometry parity).
+    - `packages/stitcher_desktop/test`: **94 passed, 1 skipped [Chromium], 0 failed** — verified in `-r expanded` output that both the **real Firefox 161 W3C WebDriver BiDi** loopback capture (no `--no-sandbox`) and **real `/usr/bin/tesseract`** OCR test executed and passed, alongside the deterministic loopback CDP WebSocket suite. (The 1 skipped test is the real Chromium binary loopback test because Chromium is not installed on this workstation.)
+    - `packages/stitcher_android/test`: **20/20 PASS** (including all 43 `AndroidMediaErrorCode` wire names and idempotent non-throwing `LiveCaptureHandle.cancel()`).
+    - `packages/stitcher_ios/test`: **5/5 PASS** (lazy project allocation, `Uuid.isValidUUID`, structured `{assets, skipped}`, index/temp/share/mockup wiring).
+    - `packages/stitcher_widgets/test`: **13/13 PASS**.
+- **Linux real-engine integration journeys (`flutter build linux --debug`, active Wayland/XWayland `-d linux`)**:
+  - **8/8 PASS**: `app_journey_test.dart` (`1/1`), `export_formats_journey_test.dart` (`6/6`: PNG, JPEG, lossless WebP, PDF, sliced PNG, real-engine procedural device-mockup preview + export PNG), `video_recording_journey_test.dart` (`1/1`: SDR/PQ/HLG).
+- **Android host gate (`apps/stitcher/android/run_host_gate.sh both`, `CARGOKIT_OFFLINE=1`)**:
+  - `:app:testDebugUnitTest` + `:app:lintDebug`: **BUILD SUCCESSFUL** across all 4 Rust ABIs on toolchain `1.96.0`.
+- **Packaging, fixtures, receipts & 9-report targeted LCOV coverage**:
+  - `python3 -m unittest discover -s packaging/tests -p 'test_*.py'`: **47/47 OK (1 skipped [OpenCV])** (including `test_windows_target.py`, expanded `test_ios_target.py`, `test_artifact_content_policy.py`, `test_coverage_contract.py`, `test_sbom_provenance.py`). Python `cv2` is absent on this post-migration workstation, so `packaging/run_opencv_reference.py` emits a typed `unavailable` receipt locally (historical `passed` NCC 1.0 receipt recorded on `2026-08-15`).
+  - `python3 -m unittest discover -s fixtures -p 'test_*.py'`: **9/9 OK**.
+  - `verify_release_version.py --self-consistent`, `validate_feature_contract.py`, `validate_distribution.py 0.1.0`, `validate_signing_policy.py`, `verify_signed_tag_test.sh`: ALL PASS.
+  - `python3 packaging/validate_coverage.py`: **PASS (`0` errors across all 9 LCOV reports)** — `apps/stitcher/coverage/{app,android,desktop,ios,platform_api,widgets}.lcov.info` and `target/coverage/{rust_core_render,rust_bridge,rust_cli}.lcov` (notably `video.rs` 99.63%, `annotations.rs` 97.33%, `tiled_canvas.rs` 91.29%, `inpaint.rs` 87.03%, `mockup.rs` 90.17%, `advanced_tools_screen.dart` 89.99%/66.67%, `advanced_services.dart` 86.19%/64.69%, `wayland_screen_cast.dart` 84.24%/75.32%, `web_capture_bidi.dart` 81.88%/53.45%, `stitcher_ios.dart` 90.16%/82.35%, `stitcher_widgets.dart` 93.93%/92.11%).
+
+### Historical Local Baseline Evidence (2026-08-15 to 2026-12-03)
+
+Retained for audit lineage (not presented as final release-candidate evidence):
+
+- Local Android API 34 x86_64 emulator host drivers (`d3f47e5` / `e0ce7a7`): permission-denial UX, full MediaStore discovery/project/export/reopen/`ACTION_SEND`/`ACTION_SEND_MULTIPLE` journey, and native SDR recording staging (9 frames + cleanup) with typed `video_decode_failed` limitations for PQ/HLG on that system image.
+- Local warmed release-mode CLI benchmark (`2026-08-15`, 2 warm-ups, 7 measured passes, 5 cancel probes, `CARGO_BUILD_JOBS=1 RAYON_NUM_THREADS=1`): schema-2 distributions across 6 categories, 8,680 KiB peak RSS, 2,193.048 ms total median / 2,216.901 ms p95, and 0.0956 ms cancellation median / 0.1089 ms p95 (host-local advisory evidence).
+- `python3 packaging/run_android_memory_evidence.py`: schema-1 typed `physical_device_unavailable` receipt (`reason: no_connected_device`); no emulator was booted and no physical-device memory measurement is claimed.
+- Historical `2026-08-15` `run_opencv_reference.py` run with OpenCV installed passed with ~48.12 px phase-correlation offsets and NCC `1.0`.
+- Historical `2026-08-15` release-shaped Linux tar consumer smoke with `target/release/stitch-cli` and `xz -6` peaked at ~98 MiB RSS (vs ~692 MiB under `-9e`).
 
 ## Open Exceptions
 
-- No hosted Quality gates run currently validates the `codex/phase-9-release-hardening` candidate.
-- No signed release candidate, tag, or published release exists.
-- Windows runner and Android release-signing evidence remain pending.
-- Local Android API 34 permission-denial and full MediaStore/project/export/
-  reopen/share-intent journeys passed at `d3f47e5`; this is source-level
-  evidence, not signed-artifact or hosted final-SHA evidence.
-- No physical Android device has yet supplied long-output or recording memory
-  measurements; the pinned adb probe previously reported `no_connected_device`.
-  The emulator result is a bounded smoke/journey result only.
-- Expanded Phase 8 code gaps are now implemented and locally verified
-  (2026-12-03):
-  - Android `MediaProjectionForegroundService` (`foregroundServiceType="mediaProjection"`,
-    non-exported) acquires `MediaProjection` strictly after `startForeground()`,
-    with `AndroidManifest.xml`, `verify_android_package.py`, `validate_distribution.py`,
-    and `AndroidScreenCaptureTest` aligned and passing `run_host_gate.sh both`
-    (`:app:testDebugUnitTest` + `:app:lintDebug`, `BUILD SUCCESSFUL`).
-  - Desktop live capture replaces the invalid `ffmpeg -f pipewire -i 0`
-    Wayland command with `xdg-desktop-portal` (`org.freedesktop.portal.ScreenCast`)
-    D-Bus negotiation + PipeWire GStreamer (`gst-launch-1.0 -e pipewiresrc`)
-    capture, and adds graceful `'q\n'` stdin finalization + `gdigrab`/`ddagrab`
-    handling on Windows.
-  - Rust `stitch_render::mockup` implements real Lanczos3 + rounded-corner SDF
-    + linear-light device-frame compositing across all 3 embedded mockups,
-    exposed through FRB (`export_project_mockup`), `stitch-cli mockup`, and
-    interactive Tools export with fit-mode selection.
-  - `AdvancedToolsScreen` wires live-capture video and web-capture PNG handoffs
-    directly into `ManualImportScreen` (via `LocalVideoStagingService` on
-    desktop and Android) with safe temporary-file ownership transfer.
-  - Desktop Cloud Sync and Plugin Catalog are wired through runtime-configurable
-    HTTPS + session-only bearer-token services and Tools configuration dialogs
-    (persisting only non-secret endpoint URLs; tokens stay strictly in memory
-    and are redacted in `toString()`).
-  - `apps/stitcher/ios/` Flutter Runner target + `packages/stitcher_ios/ios/stitcher_ios.podspec`
-    + static validation tests (`packaging/tests/test_ios_target.py`) are added
-    and verified locally.
-  - Full local verification pass (2026-12-03): Rust `cargo fmt`,
-    `cargo clippy -D warnings`, all 298 Rust tests across all 5 crates,
-    `stitch-cli benchmark fixtures/ --json` (after excluding non-benchmark
-    `codecs`/`color-reference`/`opencv-reference` fixture dirs), `flutter analyze`
-    (0 issues), full Flutter app suite + all 5 package suites (70/70 desktop,
-    20/20 android, 3/3 iOS, 8/8 platform_api, 6/6 widgets), Linux debug build +
-    all 3 real-engine Linux integration journeys (`app_journey_test.dart`,
-    `video_recording_journey_test.dart`, `export_formats_journey_test.dart`),
-    41 packaging tests + 9 fixture tests + signed-tag shell tests, regenerated
-    `target/release-evidence/` receipts (`cargokit-offline-receipt.json: passed`,
-    `store-validation-receipt.json: passed`, `fdroid-network-restricted-receipt.json: unavailable`),
-    and all 6 Dart/Rust LCOV reports passing `packaging/validate_coverage.py`.
-  - Remaining external/hardware items that cannot be executed locally on this
-    Linux workstation: physical Android API 34 live-capture/profiling, native
-    Windows/macOS/iOS execution, a live Chromium binary for the real CDP
-    loopback test (Chromium is not installed on this host), hosted CI/release
-    signing, and store publication.
+- **Hosted CI account block**: Read-only GitHub API inspection on `2026-12-10` confirmed that GitHub Actions on `fs10102020/stitcher` has been blocked with `owner invocation blocked` since `2026-08-08` (with stuck queued Release run `#31248682619`), so zero hosted `Quality gates` check runs have executed on PR #1 (`0bda82c`) or `codex/phase-9-release-hardening` (`48d34ca` / Stage 2).
+- No signed release candidate, tag, or published release exists (`RELEASE_SIGNERS` remains `status: pending`).
+- Windows native runner (journeys, `ddagrab`/`gdigrab` capture, SignTool/Sectigo HTTPS timestamping, Inno/MSIX install/upgrade), macOS/Xcode native iOS build/PHPicker run, and Android release-signing evidence remain pending.
+- Local Android API 34 permission-denial and full MediaStore/project/export/reopen/share-intent journeys passed at `d3f47e5`; this is source-level emulator evidence, not signed-artifact or hosted final-SHA evidence.
+- No physical Android device has yet supplied long-output export, recording memory, live `MediaProjection`, or hardware PQ/HLG decode measurements (`no_connected_device`).
+- Real Chromium binary loopback capture remains skipped locally (Chromium is not installed on this workstation; real Firefox 161 W3C WebDriver BiDi loopback + deterministic CDP WebSocket tests pass locally).
+- Clean-environment AppImage/Flatpak/AUR installs, a genuine network-restricted `fdroidserver` build, provider namespace ownership (Flathub, AUR, Play, Microsoft Store), and two-person publication review remain external release gates.
 
-## Hosted repository audit — 2026-08-15
+## Hosted Repository Audit — 2026-12-10 (Superseding 2026-08-15 Snapshot)
 
-The GitHub API was queried read-only for `fs10102020/stitcher`. The remote
-`main` branch is `0bda82cf468a268bb6f904cbee9bfb1c1b860863`; the local
-`audit/remediation` ref is `3f3d3be97d60f6509590f79ccf1c936596abcb0e` and its
-large implementation diff is not pushed. `main` has no branch-protection
-record, no rulesets, no environments, no remote `.github/CODEOWNERS`, and no
-check runs or statuses. Secret scanning and push protection are enabled;
-Dependabot security updates are disabled. These facts keep the governance
-items open; they do not turn the local baseline into a pass.
-
-The historical hosted-failure review also found a remaining local release
-defect: the Windows installer/MSIX scripts and release workflow still allow or
-default to an HTTP timestamp URL. The fix and its hosted verification are
-now applied locally: both scripts are HTTPS-only, release fallback is HTTPS,
-the Windows smoke path passes an explicit HTTPS URL, and the 34-test packaging
-suite includes a regression check. Hosted SignTool/certificate/timestamp
-verification is intentionally not claimed here because this candidate is not
-pushed. A historical failed log exposed a signing password; its value is
-omitted, and any required credential rotation remains an owner-controlled
-security action.
+- **Branch publication state**: The earlier `2026-08-15` snapshot noted `audit/remediation` (`3f3d3be`) as unpushed; that branch was merged into `main` (`0bda82c`, PR #1), and `codex/phase-9-release-hardening` was pushed to `origin` (`f1c57b0` and `48d34ca`, with Stage 2 remediation ready for commit/push).
+- **Governance & security baseline (verified read-only `2026-12-10`)**: `main` remains unprotected (`404` on branch protection), no rulesets or named GitHub Environments (`android-signing`, `windows-signing`, `release-publish`) exist, remote `.github/CODEOWNERS` is not yet merged to `main`, Dependabot security updates are disabled, and Private Vulnerability Reporting activation is unverified externally. Secret scanning and push protection are enabled.
+- **CI/workflow & Windows timestamping**: Stage 2 remediated the deterministic CI/packaging bugs discovered during the `2026-12-10` audit (switched Windows default TSA from DigiCert to `https://timestamp.sectigo.com` with strict HTTPS-only enforcement, dropped unused `image/avif` to fix the `NCSA` SBOM violation, synced `release.yml` to all 6 Android permissions, fixed Flatpak/AppImage/Windows extraction & dry-run `osslsigncode -CAfile` paths, upgraded all SHA-pinned Actions to Node-24 releases, and wired `stitcher_ios` + 9 LCOV reports into `checks.yml`). Hosted execution of these workflows remains blocked until the owner clears GitHub Actions `owner invocation blocked`.
+- **Historical credential audit**: An expired `2026-08-08` failed Windows run log exposed a signing password value (never repeated in this repository or ledger). Owner-led verification and revocation/rotation remain required before any production signing attempt.

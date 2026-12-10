@@ -29,20 +29,20 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # v1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_VERSION }}
           components: rustfmt, clippy
 
-      - name: Install FFmpeg fixture tools
+      - name: Install AppStream and FFmpeg fixture tools
         run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends ffmpeg
+          sudo apt-get install --yes --no-install-recommends appstream ffmpeg
 
       - name: Cache Cargo
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.4.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -55,6 +55,7 @@ jobs:
 
       - name: Check distribution recipes and release-control helpers
         run: |
+          python3 packaging/validate_feature_contract.py
           python3 packaging/validate_distribution.py
           python3 packaging/validate_signing_policy.py
           python3 -m unittest discover -s packaging/tests -p 'test_*.py'
@@ -94,6 +95,7 @@ jobs:
         run: |
           cargo run --locked --bin stitch-cli -- --help
           cargo run --locked --bin stitch-cli -- inspect --help
+          cargo run --locked --bin stitch-cli -- mockup --help
 
       - name: Verify deterministic fixture correctness
         run: cargo run --locked --bin stitch-cli -- benchmark fixtures/ --json
@@ -115,15 +117,15 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.19.0
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
 
-      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # v1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_VERSION }}
 
@@ -152,8 +154,14 @@ jobs:
             --coverage-package=stitcher_desktop \
             --coverage-path coverage/desktop.lcov.info ../../packages/stitcher_desktop/test
           flutter test --coverage --branch-coverage --concurrency=1 \
+            --coverage-package=stitcher_ios \
+            --coverage-path coverage/ios.lcov.info ../../packages/stitcher_ios/test
+          flutter test --coverage --branch-coverage --concurrency=1 \
             --coverage-package=stitcher_platform_api \
             --coverage-path coverage/platform_api.lcov.info ../../packages/stitcher_platform_api/test
+          flutter test --coverage --branch-coverage --concurrency=1 \
+            --coverage-package=stitcher_widgets \
+            --coverage-path coverage/widgets.lcov.info ../../packages/stitcher_widgets/test
 
       - name: Install LLVM coverage support
         run: |
@@ -163,18 +171,21 @@ jobs:
       - name: Collect targeted Rust LCOV reports
         run: |
           mkdir -p target/coverage
-          cargo llvm-cov -p stitch_core -p stitch_render --all-features \
+          cargo llvm-cov -p stitch_core -p stitch_render -p stitch_formats --all-features \
             --lcov --output-path target/coverage/rust_core_render.lcov \
             -- --test-threads=2
           cargo llvm-cov -p stitch_bridge --all-features \
             --lcov --output-path target/coverage/rust_bridge.lcov \
+            -- --test-threads=2
+          cargo llvm-cov -p stitch_cli --all-features \
+            --lcov --output-path target/coverage/rust_cli.lcov \
             -- --test-threads=2
 
       - name: Validate targeted coverage contract
         run: python3 packaging/validate_coverage.py
 
       - name: Upload targeted coverage reports
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: targeted-coverage-${{ github.sha }}
           path: |
@@ -187,20 +198,20 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.19.0
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
 
-      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # v1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_VERSION }}
 
       - name: Cache Cargo
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.4.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -277,6 +288,7 @@ jobs:
         run: |
           flutter test ../../packages/stitcher_android/test
           flutter test ../../packages/stitcher_desktop/test
+          flutter test ../../packages/stitcher_ios/test
           flutter test ../../packages/stitcher_platform_api/test
           flutter test ../../packages/stitcher_widgets/test
 
@@ -306,30 +318,30 @@ jobs:
     env:
       GRADLE_OPTS: "-Dorg.gradle.workers.max=1 -Dorg.gradle.jvmargs=-Xmx768m"
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install pinned Android SDK components
         run: ${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
 
-      - uses: actions/setup-java@d7793b545071e98d581d3bf084a51c3213318a07 # v4.7.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "17"
           cache: gradle
 
-      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.19.0
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
 
-      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # v1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_VERSION }}
           targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
 
       - name: Cache Cargo
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.4.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -370,7 +382,7 @@ jobs:
     env:
       GRADLE_OPTS: "-Dorg.gradle.workers.max=1 -Dorg.gradle.jvmargs=-Xmx768m"
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install pinned Android SDK components
         run: |
@@ -378,25 +390,25 @@ jobs:
             "ndk;28.2.13676358" "emulator" "platform-tools" \
             "system-images;android-34;google_apis;x86_64"
 
-      - uses: actions/setup-java@d7793b545071e98d581d3bf084a51c3213318a07 # v4.7.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "17"
           cache: gradle
 
-      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.19.0
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
 
-      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # v1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_VERSION }}
           targets: x86_64-linux-android
 
       - name: Cache Cargo
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.4.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -478,7 +490,7 @@ jobs:
 
       - name: Upload Android failure diagnostics
         if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android-api34-failure-diagnostics
           path: |
@@ -495,15 +507,15 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.19.0
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
 
-      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # v1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_VERSION }}
 
@@ -512,7 +524,7 @@ jobs:
         run: choco install ffmpeg --yes --no-progress
 
       - name: Cache Cargo
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.4.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -539,6 +551,7 @@ jobs:
         run: |
           flutter test ../../packages/stitcher_android/test
           flutter test ../../packages/stitcher_desktop/test
+          flutter test ../../packages/stitcher_ios/test
           flutter test ../../packages/stitcher_platform_api/test
           flutter test ../../packages/stitcher_widgets/test
 
@@ -558,8 +571,7 @@ jobs:
         working-directory: apps/stitcher
         run: flutter test integration_test/video_recording_journey_test.dart -d windows
 
-      - name: Build the release CLI for the packaging smoke
-        working-directory: apps/stitcher
+      - name: Build the CLI for the packaging smoke
         env:
           CARGO_BUILD_JOBS: '2'
           RAYON_NUM_THREADS: '2'
@@ -624,7 +636,7 @@ jobs:
             -FlutterVersion $env:FLUTTER_VERSION `
             -CertificatePath $env:WINDOWS_SIGNING_PFX_PATH `
             -CertificatePassword $env:WINDOWS_SIGNING_PFX_PASSWORD `
-            -TimestampUrl "https://timestamp.digicert.com"
+            -TimestampUrl "https://timestamp.sectigo.com"
           packaging/windows/build_msix.ps1 `
             -BundleDir apps/stitcher/build/windows/x64/runner/Debug `
             -CliPath target/debug/stitch-cli.exe `
@@ -637,7 +649,7 @@ jobs:
             -IdentityName $env:WINDOWS_PACKAGE_IDENTITY_NAME `
             -CertificatePath $env:WINDOWS_SIGNING_PFX_PATH `
             -CertificatePassword $env:WINDOWS_SIGNING_PFX_PASSWORD `
-            -TimestampUrl "https://timestamp.digicert.com"
+            -TimestampUrl "https://timestamp.sectigo.com"
 
       - name: Verify packaging smoke artifacts
         shell: pwsh

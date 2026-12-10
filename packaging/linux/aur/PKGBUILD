@@ -29,4 +29,6 @@ package() {
     "$pkgdir/usr/share/metainfo/com.crossplatformstitch.Stitcher.metainfo.xml"
   install -Dm644 com.crossplatformstitch.Stitcher.svg \
     "$pkgdir/usr/share/icons/hicolor/scalable/apps/com.crossplatformstitch.Stitcher.svg"
+  install -Dm644 "CrossPlatformStitch/LICENSE" \
+    "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

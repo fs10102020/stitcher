@@ -63,6 +63,35 @@ void main() {
       expect(tokenField.controller?.text, isEmpty);
       expect(tokenField.obscureText, isTrue);
 
+      // Token visibility toggle reveals and re-obscures the bearer token.
+      final visibilityToggle = find.byKey(
+        const Key('tools-config-token-visibility'),
+      );
+      expect(visibilityToggle, findsOneWidget);
+      expect(tester.widget<IconButton>(visibilityToggle).tooltip, 'Show token');
+      await tester.tap(visibilityToggle);
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<TextField>(
+              find.byKey(const Key('tools-config-token-field')),
+            )
+            .obscureText,
+        isFalse,
+      );
+      expect(tester.widget<IconButton>(visibilityToggle).tooltip, 'Hide token');
+      await tester.tap(visibilityToggle);
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<TextField>(
+              find.byKey(const Key('tools-config-token-field')),
+            )
+            .obscureText,
+        isTrue,
+      );
+      expect(tester.widget<IconButton>(visibilityToggle).tooltip, 'Show token');
+
       // Empty token is rejected inline.
       await tester.tap(find.byKey(const Key('tools-config-save')));
       await tester.pumpAndSettle();

@@ -16,46 +16,64 @@ import 'package:stitcher_platform_api/stitcher_platform_api.dart';
 /// Responsive, accessibility, and pointer-kind matrix for the product layouts.
 void main() {
   group('responsive layout matrix', () {
-    testWidgets('home shell uses bottom navigation on phones and rails above', (
-      tester,
-    ) async {
-      final engine = _MatrixGateway();
-      final services = _matrixServices();
-      await _pumpHomeShell(tester, engine: engine, services: services);
-      await tester.pumpAndSettle();
-
-      for (final (width, expectsRail) in [
-        (390.0, false),
-        (800.0, false),
-        (1280.0, true),
-      ]) {
-        await tester.binding.setSurfaceSize(Size(width, 800));
+    testWidgets(
+      'home shell uses bottom navigation below expanded width and rail at expanded width',
+      (tester) async {
+        addTearDown(tester.view.reset);
+        final engine = _MatrixGateway();
+        final services = _matrixServices();
+        await _pumpHomeShell(tester, engine: engine, services: services);
         await tester.pumpAndSettle();
-        expect(
-          find.byType(NavigationRail),
-          expectsRail ? findsOneWidget : findsNothing,
-          reason:
-              'at $width the shell must ${expectsRail ? 'use' : 'hide'} the rail',
-        );
-        expect(
-          find.byType(NavigationBar),
-          expectsRail ? findsNothing : findsOneWidget,
-          reason:
-              'at $width the bottom bar must ${expectsRail ? 'hide' : 'show'}',
-        );
-      }
-      addTearDown(() => tester.binding.setSurfaceSize(null));
-    });
+
+        for (final (width, expectsRail) in [
+          (390.0, false),
+          (800.0, false),
+          (1280.0, true),
+        ]) {
+          _setLogicalSize(tester, Size(width, 800));
+          await tester.pumpAndSettle();
+          expect(
+            find.byType(NavigationRail),
+            expectsRail ? findsOneWidget : findsNothing,
+            reason:
+                'at $width the shell must ${expectsRail ? 'use' : 'hide'} the rail',
+          );
+          expect(
+            find.byType(NavigationBar),
+            expectsRail ? findsNothing : findsOneWidget,
+            reason:
+                'at $width the bottom bar must ${expectsRail ? 'hide' : 'show'}',
+          );
+          expect(
+            find.byType(FloatingActionButton),
+            expectsRail ? findsNothing : findsOneWidget,
+            reason:
+                'at $width desktop hides the redundant FAB while compact keeps it',
+          );
+          expect(
+            find.byKey(const Key('home-new-project-action')),
+            expectsRail ? findsOneWidget : findsNothing,
+            reason:
+                'at $width desktop exposes the single AppBar new-project action',
+          );
+        }
+      },
+    );
 
     testWidgets('composer keeps every primary action visible in both layouts', (
       tester,
     ) async {
+      addTearDown(tester.view.reset);
       final engine = _MatrixGateway();
       final services = _matrixServices();
       final project = _project();
 
-      for (final width in [390.0, 800.0, 1280.0]) {
-        await tester.binding.setSurfaceSize(Size(width, 800));
+      for (final (width, expanded) in [
+        (390.0, false),
+        (800.0, false),
+        (1280.0, true),
+      ]) {
+        _setLogicalSize(tester, Size(width, 800));
         await tester.pumpWidget(
           ProviderScope(
             overrides: [
@@ -81,17 +99,28 @@ void main() {
           reason: 'Annotate must be visible at $width',
         );
         expect(
+          find.byKey(const Key('composer-toolbar-crop')),
+          findsOneWidget,
+          reason: 'Crop must be visible at $width',
+        );
+        expect(
           find.byKey(const Key('composer-toolbar-export')),
           findsOneWidget,
           reason: 'Export must be visible at $width',
         );
+        expect(
+          find.byKey(const Key('composer-mode-menu')),
+          expanded ? findsNothing : findsOneWidget,
+          reason:
+              'at $width compact uses the mode menu while expanded uses the inspector',
+        );
       }
-      addTearDown(() => tester.binding.setSurfaceSize(null));
     });
 
     testWidgets('project browser switches to a grid on expanded widths', (
       tester,
     ) async {
+      addTearDown(tester.view.reset);
       final engine = _MatrixGateway();
       final services = _matrixServices();
       final repository = AppIndexRepository.disabled();
@@ -110,7 +139,7 @@ void main() {
         (800.0, false),
         (1280.0, true),
       ]) {
-        await tester.binding.setSurfaceSize(Size(width, 800));
+        _setLogicalSize(tester, Size(width, 800));
         await tester.pumpWidget(
           ProviderScope(
             overrides: [
@@ -133,7 +162,6 @@ void main() {
               'at $width the browser must ${expectsGrid ? 'use' : 'avoid'} a grid',
         );
       }
-      addTearDown(() => tester.binding.setSurfaceSize(null));
     });
   });
 
@@ -141,38 +169,42 @@ void main() {
     testWidgets('composer toolbar actions are reachable by semantics label', (
       tester,
     ) async {
+      addTearDown(tester.view.reset);
       final handle = tester.ensureSemantics();
-      await tester.binding.setSurfaceSize(const Size(1280, 800));
-      final engine = _MatrixGateway();
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            platformServicesProvider.overrideWithValue(_matrixServices()),
-            stitchEngineProvider.overrideWithValue(engine),
-          ],
-          child: MaterialApp(
-            localizationsDelegates: _delegates,
-            supportedLocales: AppLocalizations.supportedLocales,
-            home: ComposerScreen(project: _project()),
+      try {
+        _setLogicalSize(tester, const Size(1280, 800));
+        final engine = _MatrixGateway();
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              platformServicesProvider.overrideWithValue(_matrixServices()),
+              stitchEngineProvider.overrideWithValue(engine),
+            ],
+            child: MaterialApp(
+              localizationsDelegates: _delegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: ComposerScreen(project: _project()),
+            ),
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      for (final label in ['Seams', 'Annotate', 'Export']) {
-        expect(
-          find.bySemanticsLabel(label),
-          findsWidgets,
-          reason: 'toolbar action $label must expose semantics',
         );
+        await tester.pumpAndSettle();
+
+        for (final label in ['Seams', 'Annotate', 'Crop', 'Export']) {
+          expect(
+            find.bySemanticsLabel(label),
+            findsWidgets,
+            reason: 'toolbar action $label must expose semantics',
+          );
+        }
+      } finally {
+        handle.dispose();
       }
-      handle.dispose();
-      addTearDown(() => tester.binding.setSurfaceSize(null));
     });
   });
 
   group('pointer-kind matrix', () {
     testWidgets('seam canvas edits with a mouse pointer kind', (tester) async {
+      addTearDown(() => tester.binding.setSurfaceSize(null));
       final engine = _MatrixGateway();
       await tester.binding.setSurfaceSize(const Size(1200, 800));
       await tester.pumpWidget(
@@ -210,10 +242,10 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(engine.drawnSeamPoints, isNotEmpty);
-      addTearDown(() => tester.binding.setSurfaceSize(null));
     });
 
     testWidgets('seam canvas edits with a touch pointer kind', (tester) async {
+      addTearDown(() => tester.binding.setSurfaceSize(null));
       final engine = _MatrixGateway();
       await tester.binding.setSurfaceSize(const Size(1200, 800));
       await tester.pumpWidget(
@@ -250,7 +282,6 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(engine.drawnSeamPoints, isNotEmpty);
-      addTearDown(() => tester.binding.setSurfaceSize(null));
     });
   });
 }
@@ -261,6 +292,11 @@ const _delegates = [
   GlobalWidgetsLocalizations.delegate,
   GlobalCupertinoLocalizations.delegate,
 ];
+
+void _setLogicalSize(WidgetTester tester, Size size) {
+  tester.view.devicePixelRatio = 1.0;
+  tester.view.physicalSize = size;
+}
 
 ProjectSummary _project() => ProjectSummary(
   id: 'matrix-project',
@@ -316,6 +352,7 @@ class _MatrixGateway extends UnavailableStitchEngineGateway {
     String projectId, {
     int maxDimension = 4096,
     bool includeAnnotations = true,
+    int? memoryBudgetMiB,
   }) => Future<String>.error(StateError('No fixture preview'));
 
   @override
@@ -370,7 +407,7 @@ class _MatrixGateway extends UnavailableStitchEngineGateway {
   );
 
   @override
-  Future<SeamUpdateResult> updateSeam(
+  Future<ProjectDescriptor> updateSeam(
     String projectId,
     String seamId,
     SeamAdjustment adjustment,
@@ -378,13 +415,38 @@ class _MatrixGateway extends UnavailableStitchEngineGateway {
     for (final point in adjustment.seamPath ?? const []) {
       drawnSeamPoints.add(Offset(point.$1, point.$2));
     }
-    return SeamUpdateResult(
-      seamId: seamId,
-      enabled: adjustment.enabled,
-      offsetX: adjustment.offsetX,
-      offsetY: adjustment.offsetY,
-      revision: 'rev-1',
-      manualOverride: adjustment.manualOverride,
+    return ProjectDescriptor(
+      projectId: projectId,
+      projectPath: '/projects/matrix-project',
+      sourceCount: 1,
+      stitchCount: 1,
+      annotationCount: 0,
+      documentWidth: 500,
+      canvasWidth: 500,
+      documentHeight: 900,
+      canvasHeight: 900,
+      schemaVersion: '5',
+      engineVersion: 'test',
+      compositionMode: CompositionMode.smartVertical,
+      floatingControlMode: FloatingControlMode.removeRepeated,
+      joins: [
+        JoinDescriptor(
+          joinId: seamId,
+          aboveSourceId: 'source-a',
+          belowSourceId: 'source-b',
+          status: JoinStatus.accepted,
+          enabled: adjustment.enabled,
+          confidence: 0.94,
+          offsetX: 0,
+          offsetY: 300,
+          manualOffsetX: adjustment.offsetX,
+          manualOffsetY: adjustment.offsetY,
+          floatingMasks: adjustment.floatingMasks ?? const [],
+          seamOrigin: 'manual',
+          manualOverride: adjustment.manualOverride,
+        ),
+      ],
+      annotations: const [],
     );
   }
 }

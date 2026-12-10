@@ -27,6 +27,9 @@ class AppLocalizationsEs extends AppLocalizations {
   String get importImages => 'Importar imágenes';
 
   @override
+  String get homeImportShortcutTooltip => 'Importar imágenes (Ctrl+N)';
+
+  @override
   String get newProject => 'Nuevo proyecto';
 
   @override
@@ -39,11 +42,20 @@ class AppLocalizationsEs extends AppLocalizations {
   String get scanningRecentScreenshots => 'Buscando capturas recientes';
 
   @override
+  String get discoveryScanningStatus => 'Buscando capturas recientes…';
+
+  @override
   String get noRecentScreenshots => 'No se encontraron capturas recientes';
 
   @override
   String discoverySkippedTitle(int count) {
-    return 'No se pudo leer $count captura';
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'No se pudieron leer $count capturas',
+      one: 'No se pudo leer 1 captura',
+    );
+    return '$_temp0';
   }
 
   @override
@@ -53,7 +65,13 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String discoverySkippedSemantics(int count) {
-    return 'No se pudieron leer $count capturas';
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'No se pudieron leer $count capturas',
+      one: 'No se pudo leer 1 captura',
+    );
+    return '$_temp0';
   }
 
   @override
@@ -93,18 +111,18 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get onboardingAlignmentDescription =>
-      'La correlación de fase y la detección de movimiento local encuentran la mejor superposición.';
+      'La detección automática de superposición alinea el contenido desplazado y evita las barras fijas.';
 
   @override
   String get onboardingExportTitle => 'Editar y exportar';
 
   @override
   String get onboardingExportSlicedDescription =>
-      'Ajusta las uniones, añade anotaciones y exporta a PNG, JPEG, PDF o imágenes divididas.';
+      'Ajusta las uniones, añade anotaciones y exporta a PNG, JPEG, WebP, PDF o imágenes divididas.';
 
   @override
   String get onboardingExportDescription =>
-      'Ajusta las uniones, añade anotaciones y exporta a los formatos compatibles con esta plataforma.';
+      'Ajusta las uniones, añade anotaciones y exporta a los formatos compatibles con este dispositivo.';
 
   @override
   String get next => 'Siguiente';
@@ -121,6 +139,11 @@ class AppLocalizationsEs extends AppLocalizations {
   }
 
   @override
+  String onboardingPageIndicatorLabel(int page, int pageCount) {
+    return 'Ir a la página $page de $pageCount';
+  }
+
+  @override
   String get projectBrowserSettingsTooltip => 'Configuración';
 
   @override
@@ -131,11 +154,15 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get projectBrowserCreateFirstDescription =>
-      'Importa capturas, revisa su orden y deja que el motor Rust compartido las alinee.';
+      'Importa capturas, confirma su orden y Stitcher las alineará automáticamente.';
 
   @override
   String get projectBrowserEngineUnavailableTitle =>
-      'Motor de imágenes no disponible';
+      'Procesamiento de imágenes no disponible';
+
+  @override
+  String get projectBrowserEngineUnavailableMessage =>
+      'El procesamiento de imágenes no está disponible en esta compilación. Todavía puedes consultar los proyectos existentes.';
 
   @override
   String get projectBrowserProjectRecoveryFailedTitle =>
@@ -153,7 +180,7 @@ class AppLocalizationsEs extends AppLocalizations {
       'Abierto desde la copia de recuperación más reciente.';
 
   @override
-  String projectBrowserOpenProjectLabel(Object name) {
+  String projectBrowserOpenProjectLabel(String name) {
     return 'Abrir el proyecto $name';
   }
 
@@ -165,7 +192,7 @@ class AppLocalizationsEs extends AppLocalizations {
       other: '$count fuentes',
       one: '1 fuente',
     );
-    return '$_temp0 · $opened';
+    return '$_temp0, $opened';
   }
 
   @override
@@ -191,26 +218,34 @@ class AppLocalizationsEs extends AppLocalizations {
       'No se pudo eliminar el proyecto.';
 
   @override
-  String get settingsSavedTitle => 'Guardado en este dispositivo';
-
-  @override
   String get settingsSessionOnlyTitle =>
       'La configuración solo dura esta sesión';
 
   @override
-  String get settingsSavedMessage =>
-      'Drift almacena las preferencias de la aplicación, los proyectos recientes y las carpetas vigiladas. Los datos editables del proyecto permanecen en project.json.';
-
-  @override
   String get settingsSessionOnlyMessage =>
-      'El almacenamiento persistente no está disponible en esta plataforma. Los valores se restablecen al cerrar la aplicación.';
+      'El almacenamiento persistente no está disponible en este dispositivo. Las preferencias se restablecen al cerrar Stitcher.';
 
   @override
   String get settingsPersistenceProblemTitle =>
-      'Problema al guardar la configuración';
+      'No se pudo guardar la configuración';
 
   @override
   String get settingsProblemTitle => 'Problema de configuración';
+
+  @override
+  String get settingsAppearanceSection => 'Apariencia';
+
+  @override
+  String get settingsThemeTitle => 'Tema';
+
+  @override
+  String get settingsThemeSystem => 'Sistema';
+
+  @override
+  String get settingsThemeLight => 'Claro';
+
+  @override
+  String get settingsThemeDark => 'Oscuro';
 
   @override
   String get settingsStorageSection => 'Almacenamiento';
@@ -220,11 +255,11 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get settingsCopySourcesRequired =>
-      'Es obligatorio en esta plataforma para que el motor Rust reciba archivos locales portátiles.';
+      'Siempre activado en esta plataforma para que los proyectos sigan siendo editables si las imágenes originales se mueven.';
 
   @override
   String get settingsCopySourcesOptional =>
-      'Es más seguro y portátil. Puedes desactivarlo después para usar los archivos de escritorio donde están.';
+      'Mantiene los proyectos autocontenidos. Desactívalo para referenciar los archivos de escritorio en su ubicación.';
 
   @override
   String get settingsWatchedFoldersSection => 'Carpetas vigiladas';
@@ -247,7 +282,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get settingsAddWatchedFolderMessage =>
-      'El acceso se solicita mediante el selector de carpetas del sistema.';
+      'Elige una carpeta para analizar automáticamente las nuevas capturas.';
 
   @override
   String get settingsProcessingSection => 'Procesamiento';
@@ -274,7 +309,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get settingsAutomaticDiscoveryMessage =>
-      'Busca capturas recientes al iniciar o volver a primer plano.';
+      'Busca capturas recientes al iniciar o al volver a la aplicación.';
 
   @override
   String get settingsFloatingUiTitle => 'Eliminación de interfaz flotante';
@@ -295,7 +330,7 @@ class AppLocalizationsEs extends AppLocalizations {
   }
 
   @override
-  String get settingsVersion => 'Versión 0.1.0, compilación base';
+  String get settingsVersion => 'Versión 0.1.0';
 
   @override
   String get tools => 'Herramientas';
@@ -305,14 +340,14 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get advancedToolsDescription =>
-      'Usa servicios de plataforma acotados sin enviar píxeles de resolución completa a Flutter.';
+      'Captura pantallas o páginas web, extrae texto, enmarca dispositivos y gestiona sincronización o complementos opcionales.';
 
   @override
   String get advancedToolsCaptureTitle => 'Captura de pantalla en directo';
 
   @override
   String get advancedToolsCaptureMessage =>
-      'Crea una grabación acotada mediante el permiso de la plataforma.';
+      'Graba una sesión de desplazamiento mediante el diálogo de captura del sistema.';
 
   @override
   String get advancedToolsStartCapture => 'Iniciar captura';
@@ -321,7 +356,7 @@ class AppLocalizationsEs extends AppLocalizations {
   String get advancedToolsStopCapture => 'Detener y conservar la grabación';
 
   @override
-  String advancedToolsCaptureSaved(Object name) {
+  String advancedToolsCaptureSaved(String name) {
     return 'Grabación guardada: $name';
   }
 
@@ -330,44 +365,76 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get advancedToolsWebMessage =>
-      'Captura una página HTTPS en una ventana del navegador acotada.';
+      'Captura una página web HTTPS completa en una imagen.';
 
   @override
   String get advancedToolsWebUrlLabel => 'URL HTTPS';
 
   @override
+  String get advancedToolsWebUrlHint => 'https://example.com';
+
+  @override
   String get advancedToolsCapturePage => 'Capturar página';
 
   @override
-  String get advancedToolsOcrTitle => 'OCR';
+  String get advancedToolsOcrTitle => 'Reconocimiento de texto (OCR)';
 
   @override
   String get advancedToolsOcrMessage =>
-      'Lee texto y cuadros de palabras de una imagen seleccionada.';
+      'Extrae texto seleccionable de cualquier captura o imagen.';
 
   @override
-  String get advancedToolsRunOcr => 'Elegir una imagen y leer el texto';
+  String get advancedToolsOcrLanguageLabel => 'Idioma de reconocimiento';
+
+  @override
+  String get advancedToolsRunOcr => 'Elegir imagen y leer texto';
 
   @override
   String get advancedToolsOcrResult => 'Texto reconocido';
 
   @override
+  String advancedToolsOcrResultLine(String label, String text) {
+    return '$label: $text';
+  }
+
+  @override
+  String get advancedToolsOcrNoText =>
+      'No se detectó texto legible en la imagen seleccionada.';
+
+  @override
   String get advancedToolsCopyText => 'Copiar texto';
 
   @override
-  String get advancedToolsCopied => 'Texto OCR copiado';
+  String get advancedToolsCopied => 'Texto reconocido copiado';
 
   @override
   String get advancedToolsMockupsTitle => 'Marcos de dispositivos';
 
   @override
   String get advancedToolsMockupsMessage =>
-      'Coloca contenido acotado dentro de marcos de dispositivos incluidos.';
+      'Coloca el proyecto actual en marcos de teléfono, tableta, navegador o portátil.';
 
   @override
-  String advancedToolsMockupBounds(Object height, Object width) {
+  String advancedToolsMockupBounds(int width, int height) {
     return 'Área de pantalla: $width × $height';
   }
+
+  @override
+  String get advancedToolsMockupPreviewLoading => 'Generando vista previa…';
+
+  @override
+  String get advancedToolsMockupPreviewUnavailable =>
+      'Vista previa en vivo no disponible';
+
+  @override
+  String get advancedToolsMockupExporting => 'Exportando marco de dispositivo…';
+
+  @override
+  String get advancedToolsMockupCancelExport => 'Cancelar exportación';
+
+  @override
+  String get advancedToolsMockupExportCancelled =>
+      'Exportación de marco cancelada.';
 
   @override
   String get advancedToolsCloudTitle => 'Sincronización en la nube';
@@ -379,11 +446,49 @@ class AppLocalizationsEs extends AppLocalizations {
   String get advancedToolsPull => 'Descargar';
 
   @override
+  String advancedToolsCloudPushed(String revision) {
+    return 'Proyecto subido (revisión $revision).';
+  }
+
+  @override
+  String advancedToolsCloudPulled(String revision) {
+    return 'Proyecto descargado (revisión $revision).';
+  }
+
+  @override
   String get advancedToolsPluginsTitle => 'Catálogo de complementos';
 
   @override
   String advancedToolsPluginsAvailable(int count) {
-    return '$count disponibles';
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count complementos disponibles',
+      one: '1 complemento disponible',
+      zero: 'No se descubrieron complementos',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get advancedToolsPluginsInstalledTitle => 'Complementos instalados';
+
+  @override
+  String get advancedToolsPluginUninstall => 'Desinstalar';
+
+  @override
+  String advancedToolsPluginUninstallTooltip(String name) {
+    return 'Desinstalar $name';
+  }
+
+  @override
+  String advancedToolsPluginInstalled(String name) {
+    return 'Se instaló $name.';
+  }
+
+  @override
+  String advancedToolsPluginUninstalled(String name) {
+    return 'Se desinstaló $name.';
   }
 
   @override
@@ -400,7 +505,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String advancedToolsPluginPermissionsMessage(String permissions) {
-    return 'Este complemento declara estos permisos: $permissions. El artefacto se guarda en un directorio de versión aislado y Stitcher no lo ejecutará automáticamente.';
+    return 'Este complemento declara estos permisos: $permissions. Se guarda en una carpeta aislada y Stitcher no lo ejecutará automáticamente.';
   }
 
   @override
@@ -417,13 +522,17 @@ class AppLocalizationsEs extends AppLocalizations {
   String get advancedToolsOk => 'Aceptar';
 
   @override
-  String advancedToolsUnavailable(Object name) {
-    return '$name no está disponible o no está configurado en esta plataforma.';
-  }
+  String get advancedToolsShowToken => 'Mostrar token';
 
   @override
-  String advancedToolsOperationFailed(Object name, Object reason) {
-    return '$name: $reason';
+  String get advancedToolsHideToken => 'Ocultar token';
+
+  @override
+  String get advancedToolsErrorBannerTitle => 'La acción no se pudo completar';
+
+  @override
+  String advancedToolsUnavailable(String name) {
+    return '$name no está disponible o no está configurado en este dispositivo.';
   }
 
   @override
@@ -452,7 +561,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get importChooseDescription =>
-      'Puedes reordenar la selección antes de pedir al motor de imágenes que cree un proyecto.';
+      'Reordena la selección antes de crear el proyecto unido.';
 
   @override
   String get importUntitledProject => 'Unión sin título';
@@ -462,7 +571,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get importProjectNameHelper =>
-      'Se guarda en project.json después de conectar el puente Rust.';
+      'Se usa como título del proyecto guardado y nombre predeterminado al exportar.';
 
   @override
   String get importProjectUnavailableTitle =>
@@ -481,7 +590,8 @@ class AppLocalizationsEs extends AppLocalizations {
   String get importSelectImages => 'Seleccionar imágenes';
 
   @override
-  String get importPickerHint => 'PNG o JPEG mediante el selector del sistema';
+  String get importPickerHint =>
+      'PNG, JPEG o WebP mediante el selector del sistema';
 
   @override
   String get importPasteImage => 'Pegar imagen';
@@ -502,7 +612,8 @@ class AppLocalizationsEs extends AppLocalizations {
   String get importCreateProject => 'Crear proyecto';
 
   @override
-  String get importRequiresRustBridge => 'Requiere el puente Rust';
+  String get importRequiresEngine =>
+      'El procesamiento de imágenes no está disponible';
 
   @override
   String get importWorking => 'Procesando…';
@@ -519,7 +630,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get importUnavailableMessage =>
-      'La importación de imágenes no está disponible en esta plataforma.';
+      'La importación de imágenes no está disponible en este dispositivo.';
 
   @override
   String get importSelecting => 'Seleccionando imágenes…';
@@ -540,7 +651,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get importClipboardHint =>
-      'Copia una imagen PNG o JPEG e inténtalo de nuevo.';
+      'Copia una imagen PNG, JPEG o WebP e inténtalo de nuevo.';
 
   @override
   String get importClipboardFailed =>
@@ -571,7 +682,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get importDropHint =>
-      'Suelta archivos de imagen PNG o JPEG para importarlos.';
+      'Suelta archivos de imagen PNG, JPEG o WebP para importarlos.';
 
   @override
   String get importDimensionsPending =>
@@ -610,17 +721,36 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String importVideoRunsDetected(int count, int frames) {
-    return 'Se detectaron $count recorridos. Se añadió el más largo ($frames fotogramas); los cambios de dirección permanecen separados para no unir imágenes no relacionadas.';
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Se detectaron $count recorridos',
+      one: 'Se detectó 1 recorrido',
+    );
+    String _temp1 = intl.Intl.pluralLogic(
+      frames,
+      locale: localeName,
+      other: 'Se añadieron $frames fotogramas clave',
+      one: 'Se añadió 1 fotograma clave',
+    );
+    return '$_temp0. $_temp1 del recorrido más largo; los cambios de dirección permanecen separados.';
   }
 
   @override
   String importVideoKeyframesAdded(int count) {
-    return 'Se añadieron $count fotogramas que se pueden unir de la grabación.';
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other:
+          'Se añadieron $count fotogramas clave que se pueden unir de la grabación.',
+      one: 'Se añadió 1 fotograma clave que se puede unir de la grabación.',
+    );
+    return '$_temp0';
   }
 
   @override
   String importAssetMeta(String dimensions, String size) {
-    return '$dimensions · $size MB';
+    return '$dimensions, $size MB';
   }
 
   @override
@@ -645,7 +775,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get discoveryEngineUnavailable =>
-      'El motor de imágenes no está disponible para agrupar capturas.';
+      'El procesamiento de imágenes no está disponible para agrupar capturas.';
 
   @override
   String get discoveryGroupingCancelled =>
@@ -657,18 +787,15 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String discoveryEngineErrorWithDetail(String detail) {
-    return 'El motor de imágenes informó: $detail';
+    return 'El procesamiento de imágenes informó: $detail';
   }
 
   @override
   String get discoveryRetry => 'Reintentar';
 
   @override
-  String get discoveryRefresh => 'Actualizar';
-
-  @override
   String get discoveryPullToRefresh =>
-      'Desliza para actualizar o usa Nuevo proyecto para elegir imágenes manualmente.';
+      'Desliza para actualizar o elige Nuevo proyecto para seleccionar imágenes manualmente.';
 
   @override
   String get discoveryCreateProject => 'Crear proyecto';
@@ -677,27 +804,45 @@ class AppLocalizationsEs extends AppLocalizations {
   String get discoveryReview => 'Revisar';
 
   @override
-  String discoveryScreenshotLabel(int number, String name) {
-    return 'Captura $number: $name';
-  }
-
-  @override
-  String get homePlatformActionFailed =>
-      'No se pudo completar la acción de la plataforma.';
+  String get homePlatformActionFailed => 'No se pudo completar la acción.';
 
   @override
   String sharedImagesPartial(int rejected, int overflow) {
-    return 'No se pudieron importar algunas imágenes compartidas ($rejected rechazadas, $overflow superaron el límite nativo).';
+    String _temp0 = intl.Intl.pluralLogic(
+      rejected,
+      locale: localeName,
+      other: '$rejected rechazadas',
+      one: '1 rechazada',
+    );
+    String _temp1 = intl.Intl.pluralLogic(
+      overflow,
+      locale: localeName,
+      other: '$overflow sobre el límite',
+      one: '1 sobre el límite',
+    );
+    return 'No se pudieron importar algunas imágenes compartidas ($_temp0, $_temp1).';
   }
 
   @override
   String sharedImagesRejectedOnly(int count) {
-    return 'No se pudieron importar algunas imágenes compartidas ($count rechazadas).';
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count rechazadas',
+      one: '1 rechazada',
+    );
+    return 'No se pudieron importar algunas imágenes compartidas ($_temp0).';
   }
 
   @override
   String sharedImagesOverflowOnly(int count) {
-    return 'No se pudieron importar algunas imágenes compartidas ($count superaron el límite nativo).';
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count sobre el límite',
+      one: '1 sobre el límite',
+    );
+    return 'No se pudieron importar algunas imágenes compartidas ($_temp0).';
   }
 
   @override
@@ -730,11 +875,13 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String commonPixelsSemantics(int value) {
-    final intl.NumberFormat valueNumberFormat =
-        intl.NumberFormat.decimalPattern(localeName);
-    final String valueString = valueNumberFormat.format(value);
-
-    return '$valueString píxeles';
+    String _temp0 = intl.Intl.pluralLogic(
+      value,
+      locale: localeName,
+      other: '$value píxeles',
+      one: '1 píxel',
+    );
+    return '$_temp0';
   }
 
   @override
@@ -789,16 +936,22 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String composerOperationFailedWithDetail(String detail) {
-    return 'El motor de imágenes informó: $detail';
+    return 'El procesamiento de imágenes informó: $detail';
   }
 
   @override
   String composerPlatformActionFailedWithDetail(String detail) {
-    return 'El servicio de la plataforma informó: $detail';
+    return 'Error en la acción: $detail';
   }
 
   @override
   String get composerFileMenu => 'Archivo';
+
+  @override
+  String get composerEditMenu => 'Editar';
+
+  @override
+  String get composerViewMenu => 'Ver';
 
   @override
   String get composerSaveAsMenu => 'Guardar como…';
@@ -808,6 +961,18 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get composerCloseProjectMenu => 'Cerrar proyecto';
+
+  @override
+  String get composerZoomIn => 'Acercar';
+
+  @override
+  String get composerZoomOut => 'Alejar';
+
+  @override
+  String get composerZoomReset => 'Tamaño real (100%)';
+
+  @override
+  String get composerZoomFit => 'Ajustar a la vista';
 
   @override
   String get composerCompositionLayoutTooltip =>
@@ -909,7 +1074,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get composerInspectAndReorderSources =>
-      'Toca para revisar y reordenar el proyecto guardado.';
+      'Toca para revisar y reordenar las fuentes.';
 
   @override
   String get composerOrderEditableAfterCreation =>
@@ -941,30 +1106,24 @@ class AppLocalizationsEs extends AppLocalizations {
   String get composerPreviewSemantics => 'Vista previa del documento unido';
 
   @override
-  String get composerCollapsePreviewTooltip => 'Contraer vista previa';
-
-  @override
-  String get composerExpandPreviewTooltip => 'Ampliar vista previa';
-
-  @override
   String composerZoom(int value) {
-    return 'Zoom $value%';
+    return '$value%';
   }
 
   @override
   String get composerCreateForPreview =>
-      'Crea esta selección revisada para generar una vista previa limitada.';
+      'Crea este proyecto para generar una vista previa unida.';
 
   @override
   String get composerPreviewUnavailableTitle => 'Vista previa no disponible';
 
   @override
   String get composerRenderingPreviewSemantics =>
-      'Generando vista previa limitada';
+      'Generando vista previa del documento';
 
   @override
   String get composerPreviewRenderFailed =>
-      'No se pudo generar la vista previa limitada.';
+      'No se pudo generar la vista previa del documento.';
 
   @override
   String get composerPreviewFailedTitle => 'Error en la vista previa';
@@ -989,14 +1148,14 @@ class AppLocalizationsEs extends AppLocalizations {
   String get composerEditCrop => 'Editar recorte';
 
   @override
-  String get composerEngineStatusTitle => 'Estado del motor';
+  String get composerEngineStatusTitle => 'Estado de procesamiento';
 
   @override
-  String get composerEngineReady => 'Motor de imágenes listo.';
+  String get composerEngineReady => 'Procesamiento de imágenes listo.';
 
   @override
   String get composerEngineUnavailable =>
-      'El motor de imágenes no está disponible.';
+      'El procesamiento de imágenes no está disponible.';
 
   @override
   String get composerJoinAnalysisTitle => 'Análisis de uniones';
@@ -1076,7 +1235,7 @@ class AppLocalizationsEs extends AppLocalizations {
   String get composerExport => 'Exportar';
 
   @override
-  String get composerCropBoundsShortcut => 'Límites de recorte';
+  String get composerCropShortcut => 'Ctrl+3';
 
   @override
   String get composerSeamsShortcut => 'Ctrl+1';
@@ -1089,7 +1248,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String composerToolbarTooltip(String label, String shortcut) {
-    return '$label · $shortcut';
+    return '$label ($shortcut)';
   }
 
   @override
@@ -1116,7 +1275,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get exportPreviewLoadFailed =>
-      'No se pudo cargar la vista previa limitada.';
+      'No se pudo cargar la vista previa de exportación.';
 
   @override
   String get exportCreateProjectBeforeExporting =>
@@ -1124,7 +1283,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get exportReviewedSelectionNotProject =>
-      'Una selección revisada no es un proyecto editable. Conecta el puente Rust y crea primero el proyecto.';
+      'Crea el proyecto a partir de esta selección antes de exportar.';
 
   @override
   String get exportProblemTitle => 'Problema de exportación';
@@ -1194,11 +1353,10 @@ class AppLocalizationsEs extends AppLocalizations {
       'El archivo de vista previa no está disponible.';
 
   @override
-  String get exportRenderingPreview => 'Generando vista previa limitada…';
+  String get exportRenderingPreview => 'Generando vista previa…';
 
   @override
-  String get exportBoundedPreviewUnavailable =>
-      'Vista previa limitada no disponible';
+  String get exportPreviewUnavailable => 'Vista previa no disponible';
 
   @override
   String get exportPreviewTitle => 'Vista previa';
@@ -1214,6 +1372,9 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get exportFormatJpeg => 'JPEG';
+
+  @override
+  String get exportFormatWebp => 'WebP';
 
   @override
   String get exportFormatPdf => 'PDF';
@@ -1232,6 +1393,23 @@ class AppLocalizationsEs extends AppLocalizations {
   @override
   String exportJpegDimensionLimitMessage(int width, int height) {
     return 'JPEG admite como máximo 65 535 píxeles por lado, y este proyecto mide $width × $height px. Elige otro formato o reduce la escala de la exportación.';
+  }
+
+  @override
+  String get exportWebpDescription =>
+      'WebP sin pérdida mantiene el texto nítido con archivos más pequeños.';
+
+  @override
+  String get exportWebpDimensionLimitTitle => 'Demasiado grande para WebP';
+
+  @override
+  String exportWebpDimensionLimitMessage(int width, int height) {
+    return 'WebP admite como máximo 16 383 píxeles por lado y este proyecto mide $width × $height px. Elige otro formato o reduce la escala.';
+  }
+
+  @override
+  String exportWebpScaledTo(int dimension) {
+    return 'Dimensión de exportación fijada a $dimension px para cumplir el límite de WebP.';
   }
 
   @override
@@ -1254,14 +1432,14 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get exportSlicedPngDescription =>
-      'Los resultados largos se dividirán en imágenes PNG fáciles de visualizar.';
+      'Los resultados largos se dividen en imágenes PNG fáciles de visualizar.';
 
   @override
   String get exportMaximumDimensionLabel => 'Dimensión máxima de salida';
 
   @override
   String get exportMaximumDimensionHelper =>
-      'Conserva el tamaño original salvo que necesites limitar la exportación.';
+      'Conserva el tamaño original salvo que necesites reducir la escala.';
 
   @override
   String get exportOriginalDimensions => 'Dimensiones originales';
@@ -1274,7 +1452,7 @@ class AppLocalizationsEs extends AppLocalizations {
       'Se usa para la salida PNG dividida y también limita la altura de página del PDF.';
 
   @override
-  String get exportEngineDefault => 'Valor predeterminado del motor';
+  String get exportEngineDefault => 'Automático';
 
   @override
   String exportMemoryBudgetFromSettings(int memory) {
@@ -1286,7 +1464,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get exportWhiteBackgroundDescription =>
-      'Blanco (valor predeterminado del motor; el puente no permite cambiarlo).';
+      'Relleno de lienzo blanco sólido.';
 
   @override
   String get exportIncludeBorders => 'Incluir bordes';
@@ -1296,7 +1474,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get exportFlattenAnnotationsDescription =>
-      'Renderiza las anotaciones en los píxeles de salida.';
+      'Renderiza las anotaciones directamente en la imagen exportada.';
 
   @override
   String get exportPhaseIdle => 'Inactiva';
@@ -1333,17 +1511,17 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String exportEngineErrorWithDetail(String detail) {
-    return 'El motor de imágenes informó: $detail';
+    return 'Error de exportación: $detail';
   }
 
   @override
   String exportDestinationErrorWithDetail(String detail) {
-    return 'El destino de exportación informó: $detail';
+    return 'Error de destino: $detail';
   }
 
   @override
   String get exportDestinationUnavailable =>
-      'Los destinos de exportación no están disponibles en este dispositivo; elige imágenes o un destino compatible.';
+      'Los destinos de exportación no están disponibles en este dispositivo.';
 
   @override
   String get commonAccept => 'Aceptar';
@@ -1384,23 +1562,23 @@ class AppLocalizationsEs extends AppLocalizations {
       'Analiza un proyecto para crear uniones.';
 
   @override
-  String seamEditorJoinDropdownItem(Object number, Object status) {
-    return 'Unión $number · $status';
+  String seamEditorJoinDropdownItem(int number, String status) {
+    return 'Unión $number ($status)';
   }
 
   @override
   String seamEditorConfidenceEnabled(String confidence) {
-    return 'Confianza $confidence% · activada';
+    return 'Confianza $confidence% (activada)';
   }
 
   @override
   String seamEditorConfidenceDisabled(String confidence) {
-    return 'Confianza $confidence% · desactivada';
+    return 'Confianza $confidence% (desactivada)';
   }
 
   @override
   String seamEditorPairCropLabel(int width, int height, int x, int y) {
-    return 'Recorte del par $width×$height · origen ($x, $y)';
+    return 'Recorte del par $width×$height, origen ($x, $y)';
   }
 
   @override
@@ -1410,15 +1588,15 @@ class AppLocalizationsEs extends AppLocalizations {
   String get seamEditorSeamPath => 'Trazado de unión';
 
   @override
-  String get seamEditorSeamLoading => 'Cargando geometría de unión local…';
+  String get seamEditorSeamLoading => 'Cargando geometría de unión…';
 
   @override
   String get seamEditorSeamDrawGuide =>
-      'Dibuja desde cualquier punto de la superposición. El editor extiende la polilínea exactamente hasta ambos bordes horizontales.';
+      'Dibuja en cualquier punto de la superposición. La unión se extiende automáticamente a ambos bordes horizontales.';
 
   @override
   String get seamEditorSeamPathDisabled =>
-      'Esta superposición es más ancha que la vista previa limitada; la edición del trazado está desactivada para este recorte.';
+      'Esta superposición es más ancha que el recorte de vista previa; la edición del trazado no está disponible para esta unión.';
 
   @override
   String get seamEditorStopEditingSeam => 'Dejar de editar unión';
@@ -1431,6 +1609,10 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get seamEditorPixelNudge => 'Ajuste por píxeles';
+
+  @override
+  String get seamEditorNudgeHint =>
+      'Usa las flechas para ajustar 1 px o Mayús + flechas para 10 px.';
 
   @override
   String seamEditorOffsetLabel(String x, String y) {
@@ -1480,6 +1662,9 @@ class AppLocalizationsEs extends AppLocalizations {
   }
 
   @override
+  String get seamEditorUndoMaskTooltip => 'Deshacer cambio de máscara (Ctrl+Z)';
+
+  @override
   String get seamEditorClearAll => 'Limpiar todo';
 
   @override
@@ -1493,7 +1678,7 @@ class AppLocalizationsEs extends AppLocalizations {
     int width,
     int height,
   ) {
-    return '$type ($x,$y) ${width}x$height';
+    return '$type ($x, $y) $width×$height';
   }
 
   @override
@@ -1501,7 +1686,13 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String seamEditorNudgeBy(String label, int amount) {
-    return '$label de $amount';
+    String _temp0 = intl.Intl.pluralLogic(
+      amount,
+      locale: localeName,
+      other: '$amount píxeles',
+      one: '1 píxel',
+    );
+    return '$label $_temp0';
   }
 
   @override
@@ -1518,7 +1709,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get seamEditorNoticePreviewUpdated =>
-      'Vista previa del par seleccionado actualizada.';
+      'Vista previa de unión actualizada.';
 
   @override
   String get seamEditorNoticeJoinAccepted => 'Unión aceptada.';
@@ -1561,7 +1752,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get seamEditorEnableRejectedMessage =>
-      'El motor rechazó esta alineación. Activarla es una anulación manual y puede producir una unión incorrecta.';
+      'La alineación automática rechazó este par. Activarla es una anulación manual y puede producir una unión desalineada.';
 
   @override
   String get seamEditorEnableRejectedButton => 'Activar unión rechazada';
@@ -1592,10 +1783,25 @@ class AppLocalizationsEs extends AppLocalizations {
   String get annotationUndo => 'Deshacer';
 
   @override
+  String get annotationUndoShortcut => 'Deshacer (Ctrl+Z)';
+
+  @override
   String get annotationRedo => 'Rehacer';
 
   @override
+  String get annotationRedoShortcut => 'Rehacer (Ctrl+Mayús+Z)';
+
+  @override
   String get annotationSave => 'Guardar anotaciones';
+
+  @override
+  String get annotationSaveShortcut => 'Guardar anotaciones (Ctrl+S)';
+
+  @override
+  String get annotationDelete => 'Eliminar anotación seleccionada';
+
+  @override
+  String get annotationZoomResetTooltip => 'Restablecer zoom';
 
   @override
   String get annotationSaveSuccess => 'Anotaciones guardadas en el proyecto.';
@@ -1605,7 +1811,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get annotationImageOverlayUnavailable =>
-      'Las superposiciones de imagen no están disponibles en esta plataforma.';
+      'Las superposiciones de imagen no están disponibles en este dispositivo.';
 
   @override
   String get annotationImageOverlayCopyFailed =>
@@ -1624,7 +1830,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get annotationCanvasCreateFirstHint =>
-      'Revisa y crea el proyecto antes de editar la geometría de anotación limitada.';
+      'Crea el proyecto antes de añadir anotaciones.';
 
   @override
   String get annotationPreviewUnavailable =>
@@ -1632,7 +1838,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get annotationPreviewLoadFailed =>
-      'No se pudo cargar la vista previa del proyecto. La geometría de anotación sigue siendo editable.';
+      'No se pudo cargar la vista previa del proyecto. Las anotaciones siguen siendo editables.';
 
   @override
   String get annotationPreviewLoadError =>
@@ -1756,7 +1962,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String annotationProjectAsset(String path) {
-    return 'Recurso del proyecto: $path';
+    return 'Recurso de superposición: $path';
   }
 
   @override
@@ -1784,38 +1990,18 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get annotationDragCreateHint =>
-      'Arrastra sobre la vista previa limitada para crear. Selecciona una anotación para arrastrarla o tira de su esquina para redimensionar.';
+      'Arrastra sobre el lienzo para crear. Elige Seleccionar para mover, redimensionar o desplazar y hacer zoom.';
 
   @override
   String get annotationLoadProjectHint =>
-      'Carga un proyecto creado para editar la geometría de anotación.';
+      'Abre un proyecto guardado para editar anotaciones.';
 
   @override
   String get annotationGeometryHelp =>
-      'La geometría se almacena en píxeles del documento y Rust la renderiza de forma autoritativa.';
+      'Las anotaciones se guardan a resolución completa del documento para la exportación.';
 
   @override
   String get annotationPropertiesToggle => 'Propiedades de anotación';
-
-  @override
-  String get annotationImageUnsupportedFormat =>
-      'Las superposiciones admiten recursos PNG, JPEG y WebP. AVIF requiere un decodificador disponible.';
-
-  @override
-  String get annotationImageNoLongerAvailable =>
-      'La imagen seleccionada ya no está disponible.';
-
-  @override
-  String get annotationProjectDirectoryUnavailable =>
-      'El directorio del proyecto no está disponible.';
-
-  @override
-  String get annotationAssetDirectoryEscapes =>
-      'El directorio de recursos de anotación se sale del proyecto.';
-
-  @override
-  String get annotationCopiedAssetEscapes =>
-      'El recurso de anotación copiado se sale del proyecto.';
 
   @override
   String get discoveryNoConfidentSequences =>
@@ -1823,7 +2009,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get discoveryNoConfidentSequencesMessage =>
-      'Rust dejó estas capturas sin agrupar para que las imágenes no relacionadas nunca se combinen automáticamente.';
+      'Estas capturas se dejaron sin agrupar para que las imágenes no relacionadas nunca se combinen automáticamente.';
 
   @override
   String get discoverySuggestedSequences => 'Secuencias sugeridas';
@@ -1834,7 +2020,13 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String discoverySequenceCardTitle(int number, int count) {
-    return 'Secuencia $number · $count capturas';
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count capturas',
+      one: '1 captura',
+    );
+    return 'Secuencia $number ($_temp0)';
   }
 
   @override
@@ -1849,12 +2041,12 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String discoveryNeedsManualReview(int count) {
-    return 'Necesita revisión manual · $count';
+    return 'Necesita revisión manual ($count)';
   }
 
   @override
   String get discoveryUngroupedDescription =>
-      'Estas imágenes eran ambiguas o no estaban relacionadas. Se excluyen de todos los proyectos automáticos.';
+      'Estas imágenes eran ambiguas o no estaban relacionadas y se excluyeron de las secuencias automáticas.';
 
   @override
   String get discoveryReviewManually => 'Revisar manualmente';
@@ -1869,7 +2061,13 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String discoverySequenceSemantics(int number, int count, int confidence) {
-    return 'Secuencia $number, $count capturas, $confidence por ciento de confianza';
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count capturas',
+      one: '1 captura',
+    );
+    return 'Secuencia $number, $_temp0, $confidence por ciento de confianza';
   }
 
   @override
@@ -1890,7 +2088,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get projectBrowserIndexStatusFailedMessage =>
-      'No se pudo restaurar el índice de proyectos recientes.';
+      'No se pudo restaurar la lista de proyectos recientes.';
 
   @override
   String get projectBrowserIndexStatusRebuildingTitle =>
@@ -1898,7 +2096,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get projectBrowserIndexStatusRebuildingMessage =>
-      'El índice auxiliar se está recreando desde las carpetas de proyecto portátiles. Los datos del proyecto no se modifican.';
+      'Actualizando la lista de proyectos recientes desde las carpetas guardadas. Los archivos del proyecto no se modifican.';
 
   @override
   String get projectBrowserIndexStatusLoadingTitle =>
@@ -1906,7 +2104,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get projectBrowserIndexStatusLoadingMessage =>
-      'Comprobando el índice de la aplicación antes de restaurar los proyectos.';
+      'Comprobando proyectos guardados…';
 
   @override
   String get dropImagesToImport => 'Suelta imágenes para importar';
@@ -1919,7 +2117,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get importVideoStagingUnavailable =>
-      'La preparación de grabaciones no está disponible en esta plataforma. Instala las herramientas multimedia o selecciona capturas manualmente.';
+      'La importación de grabaciones no está disponible en esta plataforma. Instala las herramientas multimedia necesarias o selecciona capturas manualmente.';
 
   @override
   String get importVideoDirectStagingUnsupported =>
@@ -1927,7 +2125,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get importVideoBackendUnavailable =>
-      'La importación de vídeo en escritorio requiere FFmpeg y FFprobe. Instala ambas herramientas o configura STITCHER_FFMPEG y STITCHER_FFPROBE.';
+      'La importación de vídeo en escritorio requiere FFmpeg y FFprobe. Instala ambas herramientas o define STITCHER_FFMPEG y STITCHER_FFPROBE.';
 
   @override
   String get importVideoSourceMissing =>
@@ -1947,15 +2145,15 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get advancedToolsMockupOpenProjectHint =>
-      'Abre o crea un proyecto para exportar un marco de dispositivo.';
+      'Abre o crea un proyecto para previsualizar y exportar un marco de dispositivo.';
 
   @override
   String get advancedToolsMockupRequiresEngine =>
-      'Conecta el motor de imágenes Rust para exportar un marco de dispositivo.';
+      'El procesamiento de imágenes no está disponible para exportar marcos.';
 
   @override
   String get advancedToolsMockupDestinationUnavailable =>
-      'La selección de destino para exportar archivos no está disponible en esta plataforma.';
+      'La selección de destino para exportar archivos no está disponible en este dispositivo.';
 
   @override
   String advancedToolsMockupExported(int width, int height, String path) {
@@ -2008,7 +2206,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get advancedToolsPluginsConfigDescription =>
-      'Introduce la URL JSON del catálogo de complementos y un token de portador de sesión.';
+      'Introduce la URL del catálogo de complementos y un token de portador de sesión.';
 
   @override
   String advancedToolsConfiguredEndpoint(String endpoint) {

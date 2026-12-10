@@ -27,6 +27,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get importImages => 'Import images';
 
   @override
+  String get homeImportShortcutTooltip => 'Import images (Ctrl+N)';
+
+  @override
   String get newProject => 'New project';
 
   @override
@@ -39,11 +42,20 @@ class AppLocalizationsEn extends AppLocalizations {
   String get scanningRecentScreenshots => 'Scanning recent screenshots';
 
   @override
+  String get discoveryScanningStatus => 'Scanning recent screenshots…';
+
+  @override
   String get noRecentScreenshots => 'No recent screenshots found';
 
   @override
   String discoverySkippedTitle(int count) {
-    return '$count screenshot could not be read';
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count screenshots could not be read',
+      one: '1 screenshot could not be read',
+    );
+    return '$_temp0';
   }
 
   @override
@@ -53,7 +65,13 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String discoverySkippedSemantics(int count) {
-    return '$count screenshots could not be read';
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count screenshots could not be read',
+      one: '1 screenshot could not be read',
+    );
+    return '$_temp0';
   }
 
   @override
@@ -85,25 +103,25 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get onboardingStitchDescription =>
-      'Automatically combine scrolling screenshots into one seamless image.';
+      'Combine scrolling screenshots automatically into a single continuous image.';
 
   @override
   String get onboardingAlignmentTitle => 'Smart Alignment';
 
   @override
   String get onboardingAlignmentDescription =>
-      'Phase correlation and local motion detection find the best overlap.';
+      'Automatic overlap matching aligns scrolling content and keeps fixed bars out of the way.';
 
   @override
   String get onboardingExportTitle => 'Edit & Export';
 
   @override
   String get onboardingExportSlicedDescription =>
-      'Adjust seams, add annotations, and export to PNG, JPEG, PDF, or sliced images.';
+      'Fine-tune seams, add annotations, and export to PNG, JPEG, WebP, PDF, or sliced images.';
 
   @override
   String get onboardingExportDescription =>
-      'Adjust seams, add annotations, and export to the formats supported by this platform.';
+      'Fine-tune seams, add annotations, and export to the formats supported on this device.';
 
   @override
   String get next => 'Next';
@@ -120,6 +138,11 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String onboardingPageIndicatorLabel(int page, int pageCount) {
+    return 'Go to page $page of $pageCount';
+  }
+
+  @override
   String get projectBrowserSettingsTooltip => 'Settings';
 
   @override
@@ -130,10 +153,15 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get projectBrowserCreateFirstDescription =>
-      'Import screenshots, review their order, then let the shared Rust engine align them.';
+      'Import screenshots, confirm their order, and Stitcher will align them automatically.';
 
   @override
-  String get projectBrowserEngineUnavailableTitle => 'Image engine unavailable';
+  String get projectBrowserEngineUnavailableTitle =>
+      'Image processing unavailable';
+
+  @override
+  String get projectBrowserEngineUnavailableMessage =>
+      'Image processing is unavailable in this build. You can still browse existing projects.';
 
   @override
   String get projectBrowserProjectRecoveryFailedTitle =>
@@ -151,7 +179,7 @@ class AppLocalizationsEn extends AppLocalizations {
       'Opened from the latest recovery copy.';
 
   @override
-  String projectBrowserOpenProjectLabel(Object name) {
+  String projectBrowserOpenProjectLabel(String name) {
     return 'Open project $name';
   }
 
@@ -163,7 +191,7 @@ class AppLocalizationsEn extends AppLocalizations {
       other: '$count sources',
       one: '1 source',
     );
-    return '$_temp0 · $opened';
+    return '$_temp0, $opened';
   }
 
   @override
@@ -188,24 +216,32 @@ class AppLocalizationsEn extends AppLocalizations {
       'The project could not be deleted.';
 
   @override
-  String get settingsSavedTitle => 'Saved on this device';
-
-  @override
   String get settingsSessionOnlyTitle => 'Settings are session-only';
 
   @override
-  String get settingsSavedMessage =>
-      'Drift stores app preferences, recent projects, and watched folders. Editable project data remains in project.json.';
-
-  @override
   String get settingsSessionOnlyMessage =>
-      'Persistent storage is unavailable on this platform. Values reset when the application closes.';
+      'Persistent storage is unavailable on this device. Preferences reset when Stitcher closes.';
 
   @override
-  String get settingsPersistenceProblemTitle => 'Settings persistence problem';
+  String get settingsPersistenceProblemTitle => 'Settings could not be saved';
 
   @override
   String get settingsProblemTitle => 'Settings problem';
+
+  @override
+  String get settingsAppearanceSection => 'Appearance';
+
+  @override
+  String get settingsThemeTitle => 'Theme';
+
+  @override
+  String get settingsThemeSystem => 'System';
+
+  @override
+  String get settingsThemeLight => 'Light';
+
+  @override
+  String get settingsThemeDark => 'Dark';
 
   @override
   String get settingsStorageSection => 'Storage';
@@ -215,11 +251,11 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsCopySourcesRequired =>
-      'Required on this platform so the Rust engine receives portable local files.';
+      'Always enabled on this platform so projects remain editable if original images move.';
 
   @override
   String get settingsCopySourcesOptional =>
-      'Safer and portable. Turn off later to reference desktop files in place.';
+      'Keeps projects self-contained. Turn off to reference desktop files in place.';
 
   @override
   String get settingsWatchedFoldersSection => 'Watched folders';
@@ -242,7 +278,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsAddWatchedFolderMessage =>
-      'Access is requested through the system folder picker.';
+      'Choose a folder to scan automatically for new screenshots.';
 
   @override
   String get settingsProcessingSection => 'Processing';
@@ -252,7 +288,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String settingsMemoryBudgetMessage(int memory) {
-    return '$memory MiB maximum working set target';
+    return '$memory MiB maximum working memory target';
   }
 
   @override
@@ -269,7 +305,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsAutomaticDiscoveryMessage =>
-      'Check recent screenshots on launch or foreground.';
+      'Check recent screenshots on launch or when returning to the app.';
 
   @override
   String get settingsFloatingUiTitle => 'Floating UI removal';
@@ -290,7 +326,7 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get settingsVersion => 'Version 0.1.0 foundation build';
+  String get settingsVersion => 'Version 0.1.0';
 
   @override
   String get tools => 'Tools';
@@ -300,14 +336,14 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get advancedToolsDescription =>
-      'Use bounded platform services without sending full-resolution pixels through Flutter.';
+      'Capture screens or web pages, extract text, frame mockups, and manage optional sync or plugins.';
 
   @override
   String get advancedToolsCaptureTitle => 'Live screen capture';
 
   @override
   String get advancedToolsCaptureMessage =>
-      'Capture a bounded recording through the platform permission flow.';
+      'Record a scrolling screen session using the system capture prompt.';
 
   @override
   String get advancedToolsStartCapture => 'Start capture';
@@ -316,7 +352,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get advancedToolsStopCapture => 'Stop and keep recording';
 
   @override
-  String advancedToolsCaptureSaved(Object name) {
+  String advancedToolsCaptureSaved(String name) {
     return 'Recording saved: $name';
   }
 
@@ -325,60 +361,129 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get advancedToolsWebMessage =>
-      'Capture an HTTPS page in a bounded browser viewport.';
+      'Capture a full scrolling HTTPS web page into an image.';
 
   @override
   String get advancedToolsWebUrlLabel => 'HTTPS URL';
 
   @override
+  String get advancedToolsWebUrlHint => 'https://example.com';
+
+  @override
   String get advancedToolsCapturePage => 'Capture page';
 
   @override
-  String get advancedToolsOcrTitle => 'OCR';
+  String get advancedToolsOcrTitle => 'Text recognition (OCR)';
 
   @override
   String get advancedToolsOcrMessage =>
-      'Read text and word boxes from a selected image.';
+      'Extract selectable text from any screenshot or image.';
 
   @override
-  String get advancedToolsRunOcr => 'Choose an image and read text';
+  String get advancedToolsOcrLanguageLabel => 'Recognition language';
+
+  @override
+  String get advancedToolsRunOcr => 'Choose image and read text';
 
   @override
   String get advancedToolsOcrResult => 'Recognized text';
 
   @override
+  String advancedToolsOcrResultLine(String label, String text) {
+    return '$label: $text';
+  }
+
+  @override
+  String get advancedToolsOcrNoText =>
+      'No readable text was detected in the selected image.';
+
+  @override
   String get advancedToolsCopyText => 'Copy text';
 
   @override
-  String get advancedToolsCopied => 'OCR text copied';
+  String get advancedToolsCopied => 'Recognized text copied';
 
   @override
   String get advancedToolsMockupsTitle => 'Device mockups';
 
   @override
   String get advancedToolsMockupsMessage =>
-      'Place bounded content inside checked-in device frames.';
+      'Frame your current project inside phone, tablet, browser, or laptop mockups.';
 
   @override
-  String advancedToolsMockupBounds(Object height, Object width) {
+  String advancedToolsMockupBounds(int width, int height) {
     return 'Screen area: $width × $height';
   }
+
+  @override
+  String get advancedToolsMockupPreviewLoading => 'Rendering preview…';
+
+  @override
+  String get advancedToolsMockupPreviewUnavailable =>
+      'Live preview unavailable';
+
+  @override
+  String get advancedToolsMockupExporting => 'Exporting device mockup…';
+
+  @override
+  String get advancedToolsMockupCancelExport => 'Cancel export';
+
+  @override
+  String get advancedToolsMockupExportCancelled => 'Mockup export cancelled.';
 
   @override
   String get advancedToolsCloudTitle => 'Cloud synchronization';
 
   @override
-  String get advancedToolsPush => 'Push';
+  String get advancedToolsPush => 'Upload';
 
   @override
-  String get advancedToolsPull => 'Pull';
+  String get advancedToolsPull => 'Download';
+
+  @override
+  String advancedToolsCloudPushed(String revision) {
+    return 'Project uploaded (revision $revision).';
+  }
+
+  @override
+  String advancedToolsCloudPulled(String revision) {
+    return 'Project downloaded (revision $revision).';
+  }
 
   @override
   String get advancedToolsPluginsTitle => 'Plugin catalog';
 
   @override
   String advancedToolsPluginsAvailable(int count) {
-    return '$count available';
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count plugins available',
+      one: '1 plugin available',
+      zero: 'No plugins discovered',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get advancedToolsPluginsInstalledTitle => 'Installed plugins';
+
+  @override
+  String get advancedToolsPluginUninstall => 'Uninstall';
+
+  @override
+  String advancedToolsPluginUninstallTooltip(String name) {
+    return 'Uninstall $name';
+  }
+
+  @override
+  String advancedToolsPluginInstalled(String name) {
+    return 'Installed $name.';
+  }
+
+  @override
+  String advancedToolsPluginUninstalled(String name) {
+    return 'Uninstalled $name.';
   }
 
   @override
@@ -394,7 +499,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String advancedToolsPluginPermissionsMessage(String permissions) {
-    return 'This plugin declares these permissions: $permissions. The artifact is stored in an isolated version directory and Stitcher will not run it automatically.';
+    return 'This plugin declares these permissions: $permissions. It is stored in an isolated folder and Stitcher will not run it automatically.';
   }
 
   @override
@@ -411,13 +516,17 @@ class AppLocalizationsEn extends AppLocalizations {
   String get advancedToolsOk => 'OK';
 
   @override
-  String advancedToolsUnavailable(Object name) {
-    return '$name is unavailable or not configured on this platform.';
-  }
+  String get advancedToolsShowToken => 'Show token';
 
   @override
-  String advancedToolsOperationFailed(Object name, Object reason) {
-    return '$name failed: $reason';
+  String get advancedToolsHideToken => 'Hide token';
+
+  @override
+  String get advancedToolsErrorBannerTitle => 'Tool action failed';
+
+  @override
+  String advancedToolsUnavailable(String name) {
+    return '$name is unavailable or not configured on this device.';
   }
 
   @override
@@ -444,7 +553,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get importChooseDescription =>
-      'You can reorder the selection before asking the image engine to create a project.';
+      'Reorder your selection before creating the stitched project.';
 
   @override
   String get importUntitledProject => 'Untitled stitch';
@@ -454,7 +563,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get importProjectNameHelper =>
-      'Stored in project.json after the Rust bridge is connected.';
+      'Used as the saved project title and default export filename.';
 
   @override
   String get importProjectUnavailableTitle => 'Project creation unavailable';
@@ -472,7 +581,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get importSelectImages => 'Select images';
 
   @override
-  String get importPickerHint => 'PNG or JPEG from the system picker';
+  String get importPickerHint => 'PNG, JPEG, or WebP from the system picker';
 
   @override
   String get importPasteImage => 'Paste image';
@@ -493,7 +602,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get importCreateProject => 'Create project';
 
   @override
-  String get importRequiresRustBridge => 'Requires the Rust bridge';
+  String get importRequiresEngine => 'Image processing is unavailable';
 
   @override
   String get importWorking => 'Working…';
@@ -511,7 +620,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get importUnavailableMessage =>
-      'Image import is not available on this platform.';
+      'Image import is not available on this device.';
 
   @override
   String get importSelecting => 'Selecting images…';
@@ -529,7 +638,8 @@ class AppLocalizationsEn extends AppLocalizations {
   String get importClipboardMissing => 'No image found on the clipboard';
 
   @override
-  String get importClipboardHint => 'Copy a PNG or JPEG image, then try again.';
+  String get importClipboardHint =>
+      'Copy a PNG, JPEG, or WebP image, then try again.';
 
   @override
   String get importClipboardFailed => 'Clipboard import failed';
@@ -558,7 +668,8 @@ class AppLocalizationsEn extends AppLocalizations {
       'The import operation could not be completed.';
 
   @override
-  String get importDropHint => 'Drop PNG or JPEG image files to import them.';
+  String get importDropHint =>
+      'Drop PNG, JPEG, or WebP image files to import them.';
 
   @override
   String get importDimensionsPending => 'Dimensions read during analysis';
@@ -594,17 +705,35 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String importVideoRunsDetected(int count, int frames) {
-    return 'Detected $count scroll runs. Added the longest run ($frames keyframes); direction changes remain separate so unrelated frames are not stitched.';
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Detected $count scroll runs',
+      one: 'Detected 1 scroll run',
+    );
+    String _temp1 = intl.Intl.pluralLogic(
+      frames,
+      locale: localeName,
+      other: 'Added $frames keyframes',
+      one: 'Added 1 keyframe',
+    );
+    return '$_temp0. $_temp1 from the longest run; direction changes remain separate.';
   }
 
   @override
   String importVideoKeyframesAdded(int count) {
-    return 'Added $count stitchable keyframes from the recording.';
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Added $count stitchable keyframes from the recording.',
+      one: 'Added 1 stitchable keyframe from the recording.',
+    );
+    return '$_temp0';
   }
 
   @override
   String importAssetMeta(String dimensions, String size) {
-    return '$dimensions · $size MB';
+    return '$dimensions, $size MB';
   }
 
   @override
@@ -628,7 +757,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get discoveryEngineUnavailable =>
-      'The image engine is unavailable for screenshot grouping.';
+      'Image processing is unavailable for screenshot grouping.';
 
   @override
   String get discoveryGroupingCancelled => 'Screenshot grouping was cancelled.';
@@ -639,18 +768,15 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String discoveryEngineErrorWithDetail(String detail) {
-    return 'The image engine reported: $detail';
+    return 'Image processing reported: $detail';
   }
 
   @override
   String get discoveryRetry => 'Retry';
 
   @override
-  String get discoveryRefresh => 'Refresh';
-
-  @override
   String get discoveryPullToRefresh =>
-      'Pull to refresh or use New project to choose images manually.';
+      'Pull to refresh or choose New project to pick images manually.';
 
   @override
   String get discoveryCreateProject => 'Create project';
@@ -659,27 +785,45 @@ class AppLocalizationsEn extends AppLocalizations {
   String get discoveryReview => 'Review';
 
   @override
-  String discoveryScreenshotLabel(int number, String name) {
-    return 'Screenshot $number: $name';
-  }
-
-  @override
-  String get homePlatformActionFailed =>
-      'The platform action could not be completed.';
+  String get homePlatformActionFailed => 'The action could not be completed.';
 
   @override
   String sharedImagesPartial(int rejected, int overflow) {
-    return 'Some shared images could not be imported ($rejected rejected, $overflow over the native limit).';
+    String _temp0 = intl.Intl.pluralLogic(
+      rejected,
+      locale: localeName,
+      other: '$rejected rejected',
+      one: '1 rejected',
+    );
+    String _temp1 = intl.Intl.pluralLogic(
+      overflow,
+      locale: localeName,
+      other: '$overflow over the limit',
+      one: '1 over the limit',
+    );
+    return 'Some shared images could not be imported ($_temp0, $_temp1).';
   }
 
   @override
   String sharedImagesRejectedOnly(int count) {
-    return 'Some shared images could not be imported ($count rejected).';
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count rejected',
+      one: '1 rejected',
+    );
+    return 'Some shared images could not be imported ($_temp0).';
   }
 
   @override
   String sharedImagesOverflowOnly(int count) {
-    return 'Some shared images could not be imported ($count over the native limit).';
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count over the limit',
+      one: '1 over the limit',
+    );
+    return 'Some shared images could not be imported ($_temp0).';
   }
 
   @override
@@ -712,11 +856,13 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String commonPixelsSemantics(int value) {
-    final intl.NumberFormat valueNumberFormat =
-        intl.NumberFormat.decimalPattern(localeName);
-    final String valueString = valueNumberFormat.format(value);
-
-    return '$valueString pixels';
+    String _temp0 = intl.Intl.pluralLogic(
+      value,
+      locale: localeName,
+      other: '$value pixels',
+      one: '1 pixel',
+    );
+    return '$_temp0';
   }
 
   @override
@@ -771,16 +917,22 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String composerOperationFailedWithDetail(String detail) {
-    return 'The image engine reported: $detail';
+    return 'Image processing reported: $detail';
   }
 
   @override
   String composerPlatformActionFailedWithDetail(String detail) {
-    return 'The platform service reported: $detail';
+    return 'Action failed: $detail';
   }
 
   @override
   String get composerFileMenu => 'File';
+
+  @override
+  String get composerEditMenu => 'Edit';
+
+  @override
+  String get composerViewMenu => 'View';
 
   @override
   String get composerSaveAsMenu => 'Save As…';
@@ -790,6 +942,18 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get composerCloseProjectMenu => 'Close Project';
+
+  @override
+  String get composerZoomIn => 'Zoom in';
+
+  @override
+  String get composerZoomOut => 'Zoom out';
+
+  @override
+  String get composerZoomReset => 'Actual size (100%)';
+
+  @override
+  String get composerZoomFit => 'Fit to view';
 
   @override
   String get composerCompositionLayoutTooltip => 'Composition layout';
@@ -886,7 +1050,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get composerInspectAndReorderSources =>
-      'Tap to inspect and reorder the saved project.';
+      'Tap to inspect and reorder sources.';
 
   @override
   String get composerOrderEditableAfterCreation =>
@@ -918,29 +1082,23 @@ class AppLocalizationsEn extends AppLocalizations {
   String get composerPreviewSemantics => 'Stitched document preview';
 
   @override
-  String get composerCollapsePreviewTooltip => 'Collapse preview';
-
-  @override
-  String get composerExpandPreviewTooltip => 'Expand preview';
-
-  @override
   String composerZoom(int value) {
-    return 'Zoom $value%';
+    return '$value%';
   }
 
   @override
   String get composerCreateForPreview =>
-      'Create this reviewed selection to render a bounded preview.';
+      'Create this project to render a stitched preview.';
 
   @override
   String get composerPreviewUnavailableTitle => 'Preview unavailable';
 
   @override
-  String get composerRenderingPreviewSemantics => 'Rendering bounded preview';
+  String get composerRenderingPreviewSemantics => 'Rendering document preview';
 
   @override
   String get composerPreviewRenderFailed =>
-      'The bounded preview could not be rendered.';
+      'The document preview could not be rendered.';
 
   @override
   String get composerPreviewFailedTitle => 'Preview failed';
@@ -965,13 +1123,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get composerEditCrop => 'Edit crop';
 
   @override
-  String get composerEngineStatusTitle => 'Engine status';
+  String get composerEngineStatusTitle => 'Processing status';
 
   @override
-  String get composerEngineReady => 'Image engine ready.';
+  String get composerEngineReady => 'Image processing ready.';
 
   @override
-  String get composerEngineUnavailable => 'The image engine is unavailable.';
+  String get composerEngineUnavailable => 'Image processing is unavailable.';
 
   @override
   String get composerJoinAnalysisTitle => 'Join analysis';
@@ -1050,7 +1208,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get composerExport => 'Export';
 
   @override
-  String get composerCropBoundsShortcut => 'Crop bounds';
+  String get composerCropShortcut => 'Ctrl+3';
 
   @override
   String get composerSeamsShortcut => 'Ctrl+1';
@@ -1063,7 +1221,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String composerToolbarTooltip(String label, String shortcut) {
-    return '$label · $shortcut';
+    return '$label ($shortcut)';
   }
 
   @override
@@ -1090,7 +1248,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get exportPreviewLoadFailed =>
-      'The bounded preview could not be loaded.';
+      'The export preview could not be loaded.';
 
   @override
   String get exportCreateProjectBeforeExporting =>
@@ -1098,7 +1256,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get exportReviewedSelectionNotProject =>
-      'A reviewed selection is not an editable project. Connect the Rust bridge and create the project first.';
+      'Create the project from this selection before exporting.';
 
   @override
   String get exportProblemTitle => 'Export problem';
@@ -1165,10 +1323,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get exportPreviewFileUnavailable => 'Preview file unavailable.';
 
   @override
-  String get exportRenderingPreview => 'Rendering bounded preview…';
+  String get exportRenderingPreview => 'Rendering preview…';
 
   @override
-  String get exportBoundedPreviewUnavailable => 'Bounded preview unavailable';
+  String get exportPreviewUnavailable => 'Preview unavailable';
 
   @override
   String get exportPreviewTitle => 'Preview';
@@ -1186,6 +1344,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get exportFormatJpeg => 'JPEG';
 
   @override
+  String get exportFormatWebp => 'WebP';
+
+  @override
   String get exportFormatPdf => 'PDF';
 
   @override
@@ -1197,11 +1358,28 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get exportJpegDimensionLimitTitle => 'Too wide for JPEG';
+  String get exportJpegDimensionLimitTitle => 'Too large for JPEG';
 
   @override
   String exportJpegDimensionLimitMessage(int width, int height) {
-    return 'JPEG supports at most 65,535 pixels per side, and this project is $width × $height px. Choose a different format or scale the export down.';
+    return 'JPEG supports at most 65,535 pixels per side, and this project is $width × $height px. Choose another format or scale the export down.';
+  }
+
+  @override
+  String get exportWebpDescription =>
+      'Lossless WebP keeps screenshot text crisp with smaller file sizes.';
+
+  @override
+  String get exportWebpDimensionLimitTitle => 'Too large for WebP';
+
+  @override
+  String exportWebpDimensionLimitMessage(int width, int height) {
+    return 'WebP supports at most 16,383 pixels per side, and this project is $width × $height px. Choose another format or scale the export down.';
+  }
+
+  @override
+  String exportWebpScaledTo(int dimension) {
+    return 'Export dimension set to $dimension px to fit WebP limits.';
   }
 
   @override
@@ -1215,7 +1393,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String exportJpegScaledTo(int dimension) {
-    return 'Export dimension set to $dimension px so the JPEG limit is satisfied.';
+    return 'Export dimension set to $dimension px to fit JPEG limits.';
   }
 
   @override
@@ -1224,14 +1402,14 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get exportSlicedPngDescription =>
-      'Long results will be split into viewer-friendly PNG slices.';
+      'Long results are split into viewer-friendly PNG slices.';
 
   @override
   String get exportMaximumDimensionLabel => 'Maximum output dimension';
 
   @override
   String get exportMaximumDimensionHelper =>
-      'Leave at original size unless a bounded export is needed.';
+      'Leave at original size unless you want to scale the output down.';
 
   @override
   String get exportOriginalDimensions => 'Original dimensions';
@@ -1244,7 +1422,7 @@ class AppLocalizationsEn extends AppLocalizations {
       'Used for sliced PNG output; also limits PDF page height.';
 
   @override
-  String get exportEngineDefault => 'Engine default';
+  String get exportEngineDefault => 'Automatic';
 
   @override
   String exportMemoryBudgetFromSettings(int memory) {
@@ -1255,8 +1433,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get exportBackgroundTitle => 'Background';
 
   @override
-  String get exportWhiteBackgroundDescription =>
-      'White (engine default; no bridge override is available).';
+  String get exportWhiteBackgroundDescription => 'Solid white canvas fill.';
 
   @override
   String get exportIncludeBorders => 'Include borders';
@@ -1266,7 +1443,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get exportFlattenAnnotationsDescription =>
-      'Render annotations into the output pixels.';
+      'Render annotations directly into the exported image.';
 
   @override
   String get exportPhaseIdle => 'Idle';
@@ -1303,17 +1480,17 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String exportEngineErrorWithDetail(String detail) {
-    return 'The image engine reported: $detail';
+    return 'Export error: $detail';
   }
 
   @override
   String exportDestinationErrorWithDetail(String detail) {
-    return 'The export destination reported: $detail';
+    return 'Destination error: $detail';
   }
 
   @override
   String get exportDestinationUnavailable =>
-      'Export destinations are unavailable on this device; choose images or a destination that supports saving.';
+      'Export destinations are unavailable on this device.';
 
   @override
   String get commonAccept => 'Accept';
@@ -1353,23 +1530,23 @@ class AppLocalizationsEn extends AppLocalizations {
       'Analyze a project to create joins.';
 
   @override
-  String seamEditorJoinDropdownItem(Object number, Object status) {
-    return 'Join $number · $status';
+  String seamEditorJoinDropdownItem(int number, String status) {
+    return 'Join $number ($status)';
   }
 
   @override
   String seamEditorConfidenceEnabled(String confidence) {
-    return 'Confidence $confidence% · enabled';
+    return 'Confidence $confidence% (enabled)';
   }
 
   @override
   String seamEditorConfidenceDisabled(String confidence) {
-    return 'Confidence $confidence% · disabled';
+    return 'Confidence $confidence% (disabled)';
   }
 
   @override
   String seamEditorPairCropLabel(int width, int height, int x, int y) {
-    return 'Pair crop $width×$height · source ($x, $y)';
+    return 'Pair crop $width×$height, origin ($x, $y)';
   }
 
   @override
@@ -1379,15 +1556,15 @@ class AppLocalizationsEn extends AppLocalizations {
   String get seamEditorSeamPath => 'Seam path';
 
   @override
-  String get seamEditorSeamLoading => 'Loading source-local seam geometry…';
+  String get seamEditorSeamLoading => 'Loading seam geometry…';
 
   @override
   String get seamEditorSeamDrawGuide =>
-      'Draw from anywhere in the overlap. The editor extends the polyline exactly to both horizontal edges.';
+      'Draw anywhere across the overlap. The seam extends automatically to both horizontal edges.';
 
   @override
   String get seamEditorSeamPathDisabled =>
-      'This overlap is wider than the bounded preview; path editing is disabled for this crop.';
+      'This overlap is wider than the preview crop; path editing is unavailable for this join.';
 
   @override
   String get seamEditorStopEditingSeam => 'Stop editing seam';
@@ -1396,10 +1573,14 @@ class AppLocalizationsEn extends AppLocalizations {
   String get seamEditorEditSeamPath => 'Edit seam path';
 
   @override
-  String get seamEditorResetToAutomatic => 'Reset to Automatic';
+  String get seamEditorResetToAutomatic => 'Reset to automatic';
 
   @override
   String get seamEditorPixelNudge => 'Pixel nudge';
+
+  @override
+  String get seamEditorNudgeHint =>
+      'Use arrow keys to nudge by 1 px, or Shift + arrow keys for 10 px.';
 
   @override
   String seamEditorOffsetLabel(String x, String y) {
@@ -1449,6 +1630,9 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get seamEditorUndoMaskTooltip => 'Undo mask edit (Ctrl+Z)';
+
+  @override
   String get seamEditorClearAll => 'Clear all';
 
   @override
@@ -1462,7 +1646,7 @@ class AppLocalizationsEn extends AppLocalizations {
     int width,
     int height,
   ) {
-    return '$type ($x,$y) ${width}x$height';
+    return '$type ($x, $y) $width×$height';
   }
 
   @override
@@ -1470,7 +1654,13 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String seamEditorNudgeBy(String label, int amount) {
-    return '$label by $amount';
+    String _temp0 = intl.Intl.pluralLogic(
+      amount,
+      locale: localeName,
+      other: '$amount pixels',
+      one: '1 pixel',
+    );
+    return '$label by $_temp0';
   }
 
   @override
@@ -1486,7 +1676,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get seamEditorNudgeRight => 'Nudge right';
 
   @override
-  String get seamEditorNoticePreviewUpdated => 'Selected-pair preview updated.';
+  String get seamEditorNoticePreviewUpdated => 'Seam preview updated.';
 
   @override
   String get seamEditorNoticeJoinAccepted => 'Join accepted.';
@@ -1527,7 +1717,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get seamEditorEnableRejectedMessage =>
-      'The engine rejected this alignment. Enabling it is a manual override and may produce an incorrect stitch.';
+      'Automatic alignment rejected this pair. Enabling it is a manual override and may produce a misaligned stitch.';
 
   @override
   String get seamEditorEnableRejectedButton => 'Enable rejected join';
@@ -1557,10 +1747,25 @@ class AppLocalizationsEn extends AppLocalizations {
   String get annotationUndo => 'Undo';
 
   @override
+  String get annotationUndoShortcut => 'Undo (Ctrl+Z)';
+
+  @override
   String get annotationRedo => 'Redo';
 
   @override
+  String get annotationRedoShortcut => 'Redo (Ctrl+Shift+Z)';
+
+  @override
   String get annotationSave => 'Save annotations';
+
+  @override
+  String get annotationSaveShortcut => 'Save annotations (Ctrl+S)';
+
+  @override
+  String get annotationDelete => 'Delete selected annotation';
+
+  @override
+  String get annotationZoomResetTooltip => 'Reset zoom';
 
   @override
   String get annotationSaveSuccess => 'Annotations saved to the project.';
@@ -1570,7 +1775,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get annotationImageOverlayUnavailable =>
-      'Image overlays are unavailable on this platform.';
+      'Image overlays are unavailable on this device.';
 
   @override
   String get annotationImageOverlayCopyFailed =>
@@ -1589,14 +1794,14 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get annotationCanvasCreateFirstHint =>
-      'Review and create the project before editing bounded annotation geometry.';
+      'Create the project before adding annotations.';
 
   @override
   String get annotationPreviewUnavailable => 'Preview image unavailable';
 
   @override
   String get annotationPreviewLoadFailed =>
-      'The project preview could not be loaded. Annotation geometry remains editable.';
+      'The project preview could not be loaded. Annotations remain editable.';
 
   @override
   String get annotationPreviewLoadError =>
@@ -1719,7 +1924,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String annotationProjectAsset(String path) {
-    return 'Project asset: $path';
+    return 'Overlay asset: $path';
   }
 
   @override
@@ -1746,56 +1951,42 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get annotationDragCreateHint =>
-      'Drag on the bounded preview to create. Select an annotation to drag it or pull its corner handle to resize.';
+      'Drag on the canvas to create. Choose Select to move, resize, or pan and zoom.';
 
   @override
   String get annotationLoadProjectHint =>
-      'Load a created project to edit annotation geometry.';
+      'Open a saved project to edit annotations.';
 
   @override
   String get annotationGeometryHelp =>
-      'Geometry is stored in document pixels and rendered authoritatively by Rust.';
+      'Annotations are saved at full document resolution for export.';
 
   @override
   String get annotationPropertiesToggle => 'Annotation properties';
-
-  @override
-  String get annotationImageUnsupportedFormat =>
-      'Image overlays support PNG, JPEG, and WebP project assets. AVIF requires an available decoder.';
-
-  @override
-  String get annotationImageNoLongerAvailable =>
-      'The selected image is no longer available.';
-
-  @override
-  String get annotationProjectDirectoryUnavailable =>
-      'The project directory is unavailable.';
-
-  @override
-  String get annotationAssetDirectoryEscapes =>
-      'The annotation asset directory escapes the project.';
-
-  @override
-  String get annotationCopiedAssetEscapes =>
-      'The copied annotation asset escapes the project.';
 
   @override
   String get discoveryNoConfidentSequences => 'No confident sequences found';
 
   @override
   String get discoveryNoConfidentSequencesMessage =>
-      'Rust left these screenshots ungrouped so unrelated images are never combined automatically.';
+      'These screenshots were left ungrouped so unrelated images are never combined automatically.';
 
   @override
   String get discoverySuggestedSequences => 'Suggested sequences';
 
   @override
   String get discoverySuggestedSequencesHint =>
-      'Select one visually ordered sequence to create or review.';
+      'Select a visually ordered sequence to create or review.';
 
   @override
   String discoverySequenceCardTitle(int number, int count) {
-    return 'Sequence $number · $count screenshots';
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count screenshots',
+      one: '1 screenshot',
+    );
+    return 'Sequence $number ($_temp0)';
   }
 
   @override
@@ -1810,12 +2001,12 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String discoveryNeedsManualReview(int count) {
-    return 'Needs manual review · $count';
+    return 'Needs manual review ($count)';
   }
 
   @override
   String get discoveryUngroupedDescription =>
-      'These images were ambiguous or unrelated. They are excluded from every automatic project.';
+      'These images were ambiguous or unrelated and were excluded from automatic sequences.';
 
   @override
   String get discoveryReviewManually => 'Review manually';
@@ -1830,7 +2021,13 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String discoverySequenceSemantics(int number, int count, int confidence) {
-    return 'Sequence $number, $count screenshots, $confidence percent confidence';
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count screenshots',
+      one: '1 screenshot',
+    );
+    return 'Sequence $number, $_temp0, $confidence percent confidence';
   }
 
   @override
@@ -1851,7 +2048,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get projectBrowserIndexStatusFailedMessage =>
-      'The recent-project index could not be restored.';
+      'The recent-project list could not be restored.';
 
   @override
   String get projectBrowserIndexStatusRebuildingTitle =>
@@ -1859,14 +2056,14 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get projectBrowserIndexStatusRebuildingMessage =>
-      'The auxiliary index is being recreated from portable project folders. Project data remains unchanged.';
+      'Refreshing the recent-project list from saved project folders. Project files remain unchanged.';
 
   @override
   String get projectBrowserIndexStatusLoadingTitle => 'Loading recent projects';
 
   @override
   String get projectBrowserIndexStatusLoadingMessage =>
-      'Checking the application index before projects are restored.';
+      'Checking saved projects…';
 
   @override
   String get dropImagesToImport => 'Drop images to import';
@@ -1879,7 +2076,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get importVideoStagingUnavailable =>
-      'Recording staging is unavailable on this platform. Install the media tools or select screenshots manually.';
+      'Recording import is unavailable on this platform. Install the required media tools or select screenshots manually.';
 
   @override
   String get importVideoDirectStagingUnsupported =>
@@ -1887,7 +2084,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get importVideoBackendUnavailable =>
-      'Desktop video import requires FFmpeg and FFprobe. Install both tools or configure STITCHER_FFMPEG and STITCHER_FFPROBE.';
+      'Desktop video import requires FFmpeg and FFprobe. Install both tools or set STITCHER_FFMPEG and STITCHER_FFPROBE.';
 
   @override
   String get importVideoSourceMissing =>
@@ -1907,15 +2104,15 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get advancedToolsMockupOpenProjectHint =>
-      'Open or create a project to export a device mockup.';
+      'Open or create a project to preview and export a device mockup.';
 
   @override
   String get advancedToolsMockupRequiresEngine =>
-      'Connect the Rust image engine to export a device mockup.';
+      'Image processing is unavailable for mockup export.';
 
   @override
   String get advancedToolsMockupDestinationUnavailable =>
-      'File export destination selection is unavailable on this platform.';
+      'File export destination selection is unavailable on this device.';
 
   @override
   String advancedToolsMockupExported(int width, int height, String path) {
@@ -1940,7 +2137,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get advancedToolsCloudNeedsProjectHint =>
-      'Open or create a project to push or pull sync data.';
+      'Open or create a project to upload or download sync data.';
 
   @override
   String get advancedToolsCloudEndpointLabel => 'HTTPS sync endpoint URL';
@@ -1964,7 +2161,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get advancedToolsPluginsConfigDescription =>
-      'Enter your plugin catalog JSON URL and a session bearer token.';
+      'Enter your plugin catalog URL and a session bearer token.';
 
   @override
   String advancedToolsConfiguredEndpoint(String endpoint) {

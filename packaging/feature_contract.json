@@ -14,7 +14,9 @@
       "implementationFiles": [
         "packages/stitcher_platform_api/lib/advanced_services.dart",
         "packages/stitcher_desktop/lib/advanced_services.dart",
-        "packages/stitcher_android/lib/stitcher_android.dart"
+        "packages/stitcher_desktop/lib/wayland_screen_cast.dart",
+        "packages/stitcher_android/lib/stitcher_android.dart",
+        "apps/stitcher/android/app/src/main/kotlin/com/stitcher/stitcher/AndroidScreenCapture.kt"
       ]
     },
     "canCaptureWebPages": {
@@ -54,7 +56,9 @@
       "interface": "DeviceMockupCatalogService",
       "implementationFiles": [
         "packages/stitcher_platform_api/lib/advanced_services.dart",
-        "packages/stitcher_desktop/lib/advanced_services.dart"
+        "packages/stitcher_platform_api/lib/mockup_catalog.dart",
+        "packages/stitcher_desktop/lib/advanced_services.dart",
+        "crates/stitch_render/src/mockup.rs"
       ]
     }
   }

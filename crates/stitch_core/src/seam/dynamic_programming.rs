@@ -19,24 +19,24 @@ pub fn find_seam(diff_map: &[Vec<f64>]) -> Vec<(f64, f64)> {
 
     let mut previous_cost: Vec<f64> = diff_map.iter().map(|row| row[0]).collect();
     let mut current_cost = vec![0.0; height];
-    // For each column and destination row, retain the previous-column row.
-    let mut predecessor = vec![0usize; width.saturating_mul(height)];
+    // Store step delta (`-1`, `0`, `+1`) as i8 (8x smaller than Vec<usize>).
+    let mut predecessor = vec![0i8; width.saturating_mul(height)];
 
-    for x in 1..width {
-        for y in 0..height {
-            let mut best_row = y;
+    for (x, pred_col) in predecessor.chunks_exact_mut(height).enumerate().skip(1) {
+        for (y, (cur, pred)) in current_cost.iter_mut().zip(pred_col.iter_mut()).enumerate() {
+            let mut best_delta = 0i8;
             let mut best_cost = previous_cost[y];
             if y > 0 && previous_cost[y - 1] < best_cost {
-                best_row = y - 1;
+                best_delta = -1;
                 best_cost = previous_cost[y - 1];
             }
             if y + 1 < height && previous_cost[y + 1] < best_cost {
-                best_row = y + 1;
+                best_delta = 1;
                 best_cost = previous_cost[y + 1];
             }
 
-            current_cost[y] = diff_map[y][x] + best_cost;
-            predecessor[x * height + y] = best_row;
+            *cur = diff_map[y][x] + best_cost;
+            *pred = best_delta;
         }
         std::mem::swap(&mut previous_cost, &mut current_cost);
     }
@@ -51,10 +51,85 @@ pub fn find_seam(diff_map: &[Vec<f64>]) -> Vec<(f64, f64)> {
 
     let mut seam = vec![(0.0, 0.0); width];
     let mut row = best_final_row;
-    for x in (0..width).rev() {
-        seam[x] = (x as f64, row as f64);
+    for (x, slot) in seam.iter_mut().enumerate().rev() {
+        *slot = (x as f64, row as f64);
         if x > 0 {
-            row = predecessor[x * height + row];
+            let delta = predecessor[x * height + row];
+            row = (row as isize + isize::from(delta)) as usize;
+        }
+    }
+    seam
+}
+
+/// Find a low-cost horizontal seam through a flat row-major `f32` cost buffer
+/// (`costs[y * width + x]`) with an optional `diagonal_penalty` discouraging
+/// unnecessary stair-stepping across flat or noisy regions.
+///
+/// Uses `Vec<i8>` predecessor deltas (`-1`, `0`, `+1`) so peak DP memory is
+/// bounded to ~1 byte per overlap pixel beyond the caller's cost buffer.
+pub fn find_seam_flat_f32(
+    costs: &[f32],
+    width: usize,
+    height: usize,
+    diagonal_penalty: f32,
+) -> Vec<(f64, f64)> {
+    let Some(total) = width.checked_mul(height) else {
+        return Vec::new();
+    };
+    if width == 0
+        || height == 0
+        || costs.len() != total
+        || !diagonal_penalty.is_finite()
+        || diagonal_penalty < 0.0
+        || costs.iter().any(|value| !value.is_finite())
+    {
+        return Vec::new();
+    }
+
+    let mut previous_cost: Vec<f32> = (0..height).map(|y| costs[y * width]).collect();
+    let mut current_cost = vec![0.0_f32; height];
+    let mut predecessor = vec![0i8; total];
+
+    for (x, pred_col) in predecessor.chunks_exact_mut(height).enumerate().skip(1) {
+        for (y, (cur, pred)) in current_cost.iter_mut().zip(pred_col.iter_mut()).enumerate() {
+            let mut best_delta = 0i8;
+            let mut best_cost = previous_cost[y];
+            if y > 0 {
+                let up_cost = previous_cost[y - 1] + diagonal_penalty;
+                if up_cost < best_cost {
+                    best_delta = -1;
+                    best_cost = up_cost;
+                }
+            }
+            if y + 1 < height {
+                let down_cost = previous_cost[y + 1] + diagonal_penalty;
+                if down_cost < best_cost {
+                    best_delta = 1;
+                    best_cost = down_cost;
+                }
+            }
+
+            *cur = costs[y * width + x] + best_cost;
+            *pred = best_delta;
+        }
+        std::mem::swap(&mut previous_cost, &mut current_cost);
+    }
+
+    let Some((best_final_row, _)) = previous_cost
+        .iter()
+        .enumerate()
+        .min_by(|left, right| left.1.total_cmp(right.1))
+    else {
+        return Vec::new();
+    };
+
+    let mut seam = vec![(0.0, 0.0); width];
+    let mut row = best_final_row;
+    for (x, slot) in seam.iter_mut().enumerate().rev() {
+        *slot = (x as f64, row as f64);
+        if x > 0 {
+            let delta = predecessor[x * height + row];
+            row = (row as isize + isize::from(delta)) as usize;
         }
     }
     seam
@@ -136,5 +211,26 @@ mod tests {
         let smoothed = smooth_seam(&seam, 3);
         assert_eq!(smoothed[1], (1.0, 2.0));
         assert_eq!(smooth_seam(&seam, 0), seam);
+    }
+
+    #[test]
+    fn flat_f32_seam_diagonal_penalty_discourages_unnecessary_wiggle() {
+        let width = 16;
+        let height = 6;
+        let mut costs = vec![1.0_f32; width * height];
+        // Tiny 0.2 dips alternating between row 2 and row 3 should be ignored
+        // when diagonal_penalty is 0.75, yielding a straight horizontal seam.
+        for x in 0..width {
+            let row = if (x & 1) == 0 { 2 } else { 3 };
+            costs[row * width + x] = 0.8;
+        }
+        let seam = find_seam_flat_f32(&costs, width, height, 0.75);
+        assert_eq!(seam.len(), width);
+        let first_y = seam[0].1;
+        assert!(
+            seam.iter()
+                .all(|&(_, y)| (y - first_y).abs() < f64::EPSILON),
+            "diagonal penalty must suppress micro-zigzags: {seam:?}"
+        );
     }
 }

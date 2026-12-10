@@ -8,14 +8,18 @@ import 'package:stitcher_domain/stitcher_domain.dart';
 import 'package:stitcher_platform_api/stitcher_platform_api.dart';
 import 'package:stitcher_widgets/stitcher_widgets.dart';
 
+import '../../application/operation_consumer.dart';
 import '../../application/providers.dart';
+import '../../design/tokens.dart';
 import '../../design/widgets/app_scaffold.dart';
 
 final exportFormatProvider = StateProvider.autoDispose<ExportFormat>((ref) {
   return ExportFormat.png;
 });
 
-final exportQualityProvider = StateProvider.autoDispose<double>((ref) => 95);
+final exportQualityProvider = StateProvider.autoDispose<double>(
+  (ref) => defaultJpegQuality.toDouble(),
+);
 final includeBordersProvider = StateProvider.autoDispose<bool>((ref) => false);
 final flattenAnnotationsProvider = StateProvider.autoDispose<bool>(
   (ref) => true,
@@ -26,6 +30,12 @@ final exportSliceHeightProvider = StateProvider.autoDispose<int>((ref) => 0);
 /// Largest offered scaled-export dimension that stays below the JPEG
 /// 65 535-pixel axis cap, used by the dimension-limit recommendation.
 const _jpegSafeMaxDimension = 16384;
+
+/// Largest offered scaled-export dimension that stays below the WebP
+/// 16 383-pixel axis cap, used by the WebP dimension-limit recommendation.
+const _webpSafeMaxDimension = 8192;
+const _webpAxisLimit = 16383;
+const _jpegAxisLimit = 65535;
 
 final exportControllerProvider =
     StateNotifierProvider<ExportController, ExportUiState>((ref) {
@@ -83,9 +93,9 @@ class ExportUiState {
 
 class ExportController extends StateNotifier<ExportUiState> {
   final ProcessingOperationController _operations;
+  OperationConsumer<OperationStatus>? _consumer;
   bool _running = false;
   bool _cancelRequested = false;
-  bool _cancelSent = false;
 
   ExportController([ProcessingOperationController? operations])
     : _operations = operations ?? ProcessingOperationController(),
@@ -115,11 +125,11 @@ class ExportController extends StateNotifier<ExportUiState> {
     if (_running || _operations.isBusy) return;
     _running = true;
     _cancelRequested = false;
-    _cancelSent = false;
     _operations.reset();
     state = ExportUiState(projectId: project.id, busy: true);
     String? slicedDirectory;
     var slicedFinalized = false;
+    OperationStatus? lastStatus;
     try {
       final String? destination;
       if (format == ExportFormat.slicedPng) {
@@ -167,30 +177,40 @@ class ExportController extends StateNotifier<ExportUiState> {
         ),
       );
       OperationStatus? engineSuccess;
-      await for (final update in engine.exportProject(
-        project.id,
-        destination: destination,
-        format: format,
-        options: options,
-      )) {
-        if (update.phase == OperationPhase.succeeded) {
-          engineSuccess = update;
-        } else {
-          _updateOperation(update);
-        }
-        if (_cancelRequested &&
-            !_cancelSent &&
-            update.canCancel &&
-            update.operationId != null) {
-          _cancelSent = true;
-          await engine.cancelOperation(update.operationId!);
-        }
+      final consumer = OperationConsumer<OperationStatus>(
+        stream: engine.exportProject(
+          project.id,
+          destination: destination,
+          format: format,
+          options: options,
+        ),
+        cancelOperation: engine.cancelOperation,
+        statusOf: (update) => update,
+        onValue: (update) {
+          if (update.phase == OperationPhase.succeeded) {
+            engineSuccess = update;
+          }
+        },
+        onStatus: (update) {
+          lastStatus = update;
+          // Hold back `succeeded` until platform finalization finishes.
+          if (update.phase != OperationPhase.succeeded) {
+            _updateOperation(update);
+          }
+        },
+        incompleteCode: 'export_incomplete',
+        incompleteMessage: 'The export operation ended without a result.',
+        commitWins: true,
+      );
+      _consumer = consumer;
+      if (_cancelRequested) {
+        unawaited(consumer.cancel().catchError((Object _) {}));
       }
-      // Do not override an engine-emitted success with cancellation status.
-      // Rust guarantees that a succeeded terminal event means the output is
-      // durable. A late cancel-request cannot undo the commit.
-      if (engineSuccess == null) {
-        if (_cancelRequested) {
+      try {
+        await consumer.future;
+      } on StitchEngineException catch (error) {
+        if (error.code == 'operation_cancelled' ||
+            error.code == 'operationCancelled') {
           _updateOperation(
             OperationStatus(
               phase: OperationPhase.cancelled,
@@ -200,21 +220,13 @@ class ExportController extends StateNotifier<ExportUiState> {
           state = state.copyWith(busy: false);
           return;
         }
-        if (state.operation.phase != OperationPhase.failed &&
-            state.operation.phase != OperationPhase.cancelled) {
-          throw StateError('The export operation ended without a result.');
-        }
-        // Surface the terminal failure (including its wire code) so the
-        // banner and format recommendations can react to it.
-        final failureCode = state.operation.failureCode;
-        state = state.copyWith(
-          errorMessage: state.operation.message.isEmpty
-              ? strings.exportDestinationNotReplaced
-              : state.operation.message,
-          errorCode: failureCode,
-          busy: false,
-        );
-        return;
+        rethrow;
+      } finally {
+        if (identical(_consumer, consumer)) _consumer = null;
+      }
+
+      if (engineSuccess == null) {
+        throw StateError('The export operation ended without a result.');
       }
 
       if (format == ExportFormat.slicedPng) {
@@ -222,7 +234,7 @@ class ExportController extends StateNotifier<ExportUiState> {
         final receipt = await slicedDestinationService!
             .finalizeSlicedEngineOutput(destination);
         slicedFinalized = true;
-        _updateOperation(engineSuccess);
+        _updateOperation(engineSuccess!);
         state = state.copyWith(
           destination: receipt.collectionReference,
           slicedReceipt: receipt,
@@ -238,7 +250,7 @@ class ExportController extends StateNotifier<ExportUiState> {
             destination,
           );
         }
-        _updateOperation(engineSuccess);
+        _updateOperation(engineSuccess!);
         state = state.copyWith(
           destination: durableDestination,
           busy: false,
@@ -273,18 +285,21 @@ class ExportController extends StateNotifier<ExportUiState> {
         finalizing: false,
       );
     } on StitchEngineException catch (error) {
+      final failureCode = lastStatus?.phase == OperationPhase.failed
+          ? lastStatus!.failureCode
+          : error.code;
       _updateOperation(
         OperationStatus(
           phase: OperationPhase.failed,
           message: strings.exportFailed,
-          failureCode: error.code,
+          failureCode: failureCode,
         ),
       );
       state = state.copyWith(
         errorMessage: error.message.isEmpty
             ? strings.exportDestinationNotReplaced
             : error.message,
-        errorCode: error.code,
+        errorCode: failureCode,
         busy: false,
         finalizing: false,
       );
@@ -313,7 +328,6 @@ class ExportController extends StateNotifier<ExportUiState> {
       }
       _running = false;
       _cancelRequested = false;
-      _cancelSent = false;
     }
   }
 
@@ -330,16 +344,24 @@ class ExportController extends StateNotifier<ExportUiState> {
 
   Future<void> cancel(StitchEngineGateway engine) async {
     _cancelRequested = true;
-    final operation = state.operation;
-    final operationId = operation.operationId;
-    if (!operation.canCancel ||
-        operationId == null ||
-        state.finalizing ||
-        _cancelSent) {
+    if (state.finalizing) return;
+    final consumer = _consumer;
+    if (consumer != null) {
+      try {
+        await consumer.cancel();
+      } on Object {
+        // Best-effort cancellation; terminal commit-wins stream decides state.
+      }
       return;
     }
-    _cancelSent = true;
-    await engine.cancelOperation(operationId);
+    final operation = state.operation;
+    final operationId = operation.operationId;
+    if (!operation.canCancel || operationId == null) return;
+    try {
+      await engine.cancelOperation(operationId);
+    } on Object {
+      // Best-effort cancellation.
+    }
   }
 }
 
@@ -483,7 +505,7 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
   @override
   void dispose() {
     _presetNameController.dispose();
-    unawaited(_controller.cancel(_engine));
+    unawaited(_controller.cancel(_engine).catchError((Object _) {}));
     super.dispose();
   }
 
@@ -506,6 +528,7 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
     final strings = AppLocalizations.of(context);
     final project = widget.project;
     final engine = ref.read(stitchEngineProvider);
+    final memoryBudgetMiB = ref.read(memoryBudgetMiBProvider);
     if (project == null || engine.availability != EngineAvailability.ready) {
       if (!mounted) return;
       setState(() {
@@ -523,6 +546,7 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
       final path = await engine.requestPreviewPath(
         project.id,
         maxDimension: 4096,
+        memoryBudgetMiB: memoryBudgetMiB,
       );
       if (!mounted) return;
       setState(() {
@@ -693,7 +717,7 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
         services.supports(PlatformCapability.canExportSlicedImages)
         ? ExportFormat.values
         : ExportFormat.values
-              .where((format) => format != ExportFormat.slicedPng)
+              .where((item) => item != ExportFormat.slicedPng)
               .toList(growable: false);
     final hasDestinationService = format == ExportFormat.slicedPng
         ? services.slicedExportDestinationService != null
@@ -715,11 +739,21 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
     final resultPath = exportState.slicedReceipt == null
         ? exportState.destination
         : exportState.slicedReceipt!.sliceReferences.first;
+    final docWidth =
+        _descriptor?.canvasWidth ?? _descriptor?.documentWidth ?? 0;
+    final docHeight =
+        _descriptor?.canvasHeight ?? _descriptor?.documentHeight ?? 0;
     final jpegLimitExceeded =
         exportState.errorCode == 'jpegDimensionLimit' ||
         (format == ExportFormat.jpeg &&
-            ((_descriptor?.documentWidth ?? 0) > 65535 ||
-                (_descriptor?.documentHeight ?? 0) > 65535));
+            (maxDimension == 0 || maxDimension > _jpegAxisLimit) &&
+            (docWidth > _jpegAxisLimit || docHeight > _jpegAxisLimit));
+    final webpLimitExceeded =
+        !jpegLimitExceeded &&
+        (exportState.errorCode == 'webpDimensionLimit' ||
+            (format == ExportFormat.webp &&
+                (maxDimension == 0 || maxDimension > _webpAxisLimit) &&
+                (docWidth > _webpAxisLimit || docHeight > _webpAxisLimit)));
 
     Future<void> runPlatformAction(Future<void> Function() action) async {
       try {
@@ -819,6 +853,7 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
                             () => strings.composerEngineUnavailable,
                           ),
                     icon: Icons.download_for_offline_outlined,
+                    liveRegion: false,
                   ),
                   const SizedBox(height: 16),
                 ],
@@ -832,10 +867,30 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
                   ),
                   const SizedBox(height: 16),
                 ],
-                if (jpegLimitExceeded)
-                  _JpegDimensionRecommendations(
-                    width: _descriptor?.documentWidth,
-                    height: _descriptor?.documentHeight,
+                if (jpegLimitExceeded || webpLimitExceeded) ...[
+                  _DimensionLimitRecommendations(
+                    key: Key(
+                      webpLimitExceeded
+                          ? 'export-webp-limit-card'
+                          : 'export-jpeg-limit-card',
+                    ),
+                    title: webpLimitExceeded
+                        ? strings.exportWebpDimensionLimitTitle
+                        : strings.exportJpegDimensionLimitTitle,
+                    message: _descriptor == null
+                        ? null
+                        : webpLimitExceeded
+                        ? strings.exportWebpDimensionLimitMessage(
+                            docWidth,
+                            docHeight,
+                          )
+                        : strings.exportJpegDimensionLimitMessage(
+                            docWidth,
+                            docHeight,
+                          ),
+                    canSlice: services.supports(
+                      PlatformCapability.canExportSlicedImages,
+                    ),
                     onSwitchToSlices: () {
                       ref.read(exportFormatProvider.notifier).state =
                           ExportFormat.slicedPng;
@@ -847,19 +902,25 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
                       _persistExportSettings();
                     },
                     onScaleDown: () {
+                      final safeDimension = webpLimitExceeded
+                          ? _webpSafeMaxDimension
+                          : _jpegSafeMaxDimension;
                       ref.read(exportMaxDimensionProvider.notifier).state =
-                          _jpegSafeMaxDimension;
+                          safeDimension;
                       _persistExportSettings();
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(
                           content: Text(
-                            strings.exportJpegScaledTo(_jpegSafeMaxDimension),
+                            webpLimitExceeded
+                                ? strings.exportWebpScaledTo(safeDimension)
+                                : strings.exportJpegScaledTo(safeDimension),
                           ),
                         ),
                       );
                     },
                   ),
-                if (jpegLimitExceeded) const SizedBox(height: 16),
+                  const SizedBox(height: 16),
+                ],
                 if (expanded)
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -875,7 +936,7 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
                   exportOptions,
                 ],
                 const SizedBox(height: 20),
-                if (operation.phase != OperationPhase.idle)
+                if (operation.phase != OperationPhase.idle) ...[
                   _OperationProgress(
                     status: operation,
                     onCancel: operation.canCancel && !exportState.finalizing
@@ -886,8 +947,8 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
                           }
                         : null,
                   ),
-                if (operation.phase != OperationPhase.idle)
                   const SizedBox(height: 16),
+                ],
                 Wrap(
                   alignment: WrapAlignment.end,
                   spacing: 12,
@@ -1027,7 +1088,7 @@ class _ExportPreview extends StatelessWidget {
       content = PreviewMessage.withRetry(
         message: loading
             ? strings.exportRenderingPreview
-            : error ?? strings.exportBoundedPreviewUnavailable,
+            : error ?? strings.exportPreviewUnavailable,
         loading: loading,
         retryLabel: strings.commonRetry,
         onRetry: onRetry,
@@ -1039,19 +1100,25 @@ class _ExportPreview extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              strings.exportPreviewTitle,
-              style: Theme.of(context).textTheme.titleMedium,
+            Semantics(
+              header: true,
+              child: Text(
+                strings.exportPreviewTitle,
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
             ),
             const SizedBox(height: 12),
             AspectRatio(
               aspectRatio: 4 / 3,
               child: DecoratedBox(
                 decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.surfaceContainerLowest,
                   border: Border.all(
-                    color: Theme.of(context).colorScheme.outlineVariant,
+                    color: Theme.of(context).colorScheme.outline,
                   ),
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: BorderRadius.circular(
+                    StitcherTokens.radiusControl,
+                  ),
                 ),
                 child: content,
               ),
@@ -1083,20 +1150,26 @@ class _ExportPresetsBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final strings = AppLocalizations.of(context);
+    final colors = Theme.of(context).colorScheme;
     final selected = presets
         .where((preset) => preset.id == selectedPresetId)
         .firstOrNull;
     return Material(
-      color: Theme.of(context).colorScheme.surfaceContainerLow,
-      borderRadius: BorderRadius.circular(12),
+      color: colors.surfaceContainer,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(StitcherTokens.radiusPanel),
+        side: BorderSide(color: colors.outline),
+      ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
         child: Row(
           children: [
-            Icon(
-              Icons.bookmark_outline,
-              size: 18,
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ExcludeSemantics(
+              child: Icon(
+                Icons.bookmark_outline,
+                size: 18,
+                color: colors.onSurfaceVariant,
+              ),
             ),
             const SizedBox(width: 8),
             Expanded(
@@ -1187,9 +1260,12 @@ class _ExportOptions extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(
-              strings.exportFormatTitle,
-              style: Theme.of(context).textTheme.titleMedium,
+            Semantics(
+              header: true,
+              child: Text(
+                strings.exportFormatTitle,
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
             ),
             const SizedBox(height: 12),
             if (compact)
@@ -1217,6 +1293,7 @@ class _ExportOptions extends StatelessWidget {
             else
               SegmentedButton<ExportFormat>(
                 key: const Key('export-format-segments'),
+                showSelectedIcon: false,
                 segments: [
                   for (final option in supportedFormats)
                     ButtonSegment(
@@ -1230,7 +1307,12 @@ class _ExportOptions extends StatelessWidget {
               ),
             if (format == ExportFormat.jpeg) ...[
               const SizedBox(height: 20),
-              Text(strings.exportJpegQuality(quality.round())),
+              Text(
+                strings.exportJpegQuality(quality.round()),
+                style: StitcherTypography.tabular(
+                  Theme.of(context).textTheme.bodyMedium,
+                ),
+              ),
               Slider(
                 key: const Key('export-jpeg-quality'),
                 value: quality,
@@ -1241,14 +1323,16 @@ class _ExportOptions extends StatelessWidget {
                 onChanged: onQualityChanged,
               ),
             ],
-            if (format == ExportFormat.pdf ||
+            if (format == ExportFormat.webp ||
+                format == ExportFormat.pdf ||
                 format == ExportFormat.slicedPng) ...[
               const SizedBox(height: 16),
-              Text(
-                format == ExportFormat.pdf
-                    ? strings.exportPdfDescription
-                    : strings.exportSlicedPngDescription,
-              ),
+              Text(switch (format) {
+                ExportFormat.webp => strings.exportWebpDescription,
+                ExportFormat.pdf => strings.exportPdfDescription,
+                ExportFormat.slicedPng => strings.exportSlicedPngDescription,
+                _ => '',
+              }),
             ],
             const SizedBox(height: 16),
             DropdownButtonFormField<int>(
@@ -1337,16 +1421,19 @@ class _ExportOptions extends StatelessWidget {
   }
 }
 
-class _JpegDimensionRecommendations extends StatelessWidget {
-  final int? width;
-  final int? height;
+class _DimensionLimitRecommendations extends StatelessWidget {
+  final String title;
+  final String? message;
+  final bool canSlice;
   final VoidCallback onSwitchToSlices;
   final VoidCallback onSwitchToPdf;
   final VoidCallback onScaleDown;
 
-  const _JpegDimensionRecommendations({
-    this.width,
-    this.height,
+  const _DimensionLimitRecommendations({
+    super.key,
+    required this.title,
+    required this.message,
+    required this.canSlice,
     required this.onSwitchToSlices,
     required this.onSwitchToPdf,
     required this.onScaleDown,
@@ -1357,7 +1444,11 @@ class _JpegDimensionRecommendations extends StatelessWidget {
     final strings = AppLocalizations.of(context);
     final colors = Theme.of(context).colorScheme;
     return Card(
-      color: colors.errorContainer.withValues(alpha: 0.35),
+      color: colors.errorContainer,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(StitcherTokens.radiusPanel),
+        side: BorderSide(color: colors.error),
+      ),
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
@@ -1365,29 +1456,38 @@ class _JpegDimensionRecommendations extends StatelessWidget {
           children: [
             Row(
               children: [
-                Icon(Icons.photo_size_select_large, color: colors.error),
+                ExcludeSemantics(
+                  child: Icon(
+                    Icons.photo_size_select_large,
+                    color: colors.onErrorContainer,
+                  ),
+                ),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    strings.exportJpegDimensionLimitTitle,
-                    style: Theme.of(context).textTheme.titleMedium,
+                    title,
+                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      color: colors.onErrorContainer,
+                    ),
                   ),
                 ),
               ],
             ),
-            const SizedBox(height: 8),
-            if (width != null && height != null)
-              Text(strings.exportJpegDimensionLimitMessage(width!, height!)),
+            if (message != null) ...[
+              const SizedBox(height: 8),
+              Text(message!, style: TextStyle(color: colors.onErrorContainer)),
+            ],
             const SizedBox(height: 12),
             Wrap(
               spacing: 8,
               runSpacing: 8,
               children: [
-                ActionChip(
-                  avatar: const Icon(Icons.grid_view, size: 18),
-                  label: Text(strings.exportJpegRecommendSlices),
-                  onPressed: onSwitchToSlices,
-                ),
+                if (canSlice)
+                  ActionChip(
+                    avatar: const Icon(Icons.grid_view, size: 18),
+                    label: Text(strings.exportJpegRecommendSlices),
+                    onPressed: onSwitchToSlices,
+                  ),
                 ActionChip(
                   avatar: const Icon(Icons.picture_as_pdf, size: 18),
                   label: Text(strings.exportJpegRecommendPdf),
@@ -1422,8 +1522,8 @@ class _OperationProgress extends StatelessWidget {
         status.phase == OperationPhase.cancelled;
     return Semantics(
       key: Key('export-operation:${status.phase.name}'),
+      container: true,
       liveRegion: true,
-      label: _localizedOperationMessage(strings, status.phase),
       value: status.progress == null
           ? null
           : strings.commonPercentSemantics((status.progress! * 100).round()),
@@ -1441,10 +1541,12 @@ class _OperationProgress extends StatelessWidget {
                     if (terminal)
                       Row(
                         children: [
-                          Icon(
-                            status.phase == OperationPhase.succeeded
-                                ? Icons.check_circle_outline
-                                : Icons.info_outline,
+                          ExcludeSemantics(
+                            child: Icon(
+                              status.phase == OperationPhase.succeeded
+                                  ? Icons.check_circle_outline
+                                  : Icons.info_outline,
+                            ),
                           ),
                           const SizedBox(width: 8),
                           Text(_localizedOperationPhase(strings, status.phase)),
@@ -1456,7 +1558,10 @@ class _OperationProgress extends StatelessWidget {
                           begin: 0,
                           end: status.progress?.clamp(0, 1).toDouble() ?? 0,
                         ),
-                        duration: const Duration(milliseconds: 260),
+                        duration: StitcherMotion.duration(
+                          context,
+                          StitcherMotion.standard,
+                        ),
                         curve: Curves.easeOutCubic,
                         builder: (context, value, child) =>
                             LinearProgressIndicator(
@@ -1485,6 +1590,7 @@ String _formatLabel(AppLocalizations strings, ExportFormat format) =>
     switch (format) {
       ExportFormat.png => strings.exportFormatPng,
       ExportFormat.jpeg => strings.exportFormatJpeg,
+      ExportFormat.webp => strings.exportFormatWebp,
       ExportFormat.pdf => strings.exportFormatPdf,
       ExportFormat.slicedPng => strings.exportFormatSlicedPng,
     };
@@ -1516,6 +1622,7 @@ String _localizedOperationPhase(
 String _extension(ExportFormat format) => switch (format) {
   ExportFormat.png => 'png',
   ExportFormat.jpeg => 'jpg',
+  ExportFormat.webp => 'webp',
   ExportFormat.pdf => 'pdf',
   ExportFormat.slicedPng => 'png',
 };

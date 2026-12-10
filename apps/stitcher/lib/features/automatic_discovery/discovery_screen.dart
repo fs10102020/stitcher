@@ -9,6 +9,7 @@ import 'package:stitcher_platform_api/stitcher_platform_api.dart';
 import 'package:stitcher_widgets/stitcher_widgets.dart';
 
 import '../../application/providers.dart';
+import '../../design/tokens.dart';
 import '../../design/widgets/app_scaffold.dart';
 import '../composer/composer_screen.dart';
 import '../manual_import/manual_import_screen.dart';
@@ -41,12 +42,34 @@ class RecentScreenshotDiscovery {
 
 final recentScreenshotsProvider =
     FutureProvider.autoDispose<RecentScreenshotDiscovery>((ref) async {
+      var disposed = false;
+      String? activeOperationId;
+      var terminal = false;
+      StreamSubscription<GroupingOperationUpdate>? subscription;
+      final engine = ref.watch(stitchEngineProvider);
+      ref.onDispose(() {
+        disposed = true;
+        unawaited(subscription?.cancel());
+        final operationId = activeOperationId;
+        if (operationId != null && !terminal) {
+          unawaited(
+            engine.cancelOperation(operationId).catchError((Object _) {}),
+          );
+        }
+      });
+
       // The revision changes both when the configured folders change and when
       // a watcher reports filesystem activity. Keeping it as a dependency
       // makes active discovery views refresh without feature-level listeners.
       ref.watch(watchedFoldersProvider.select((folders) => folders.revision));
       final watchedFolders = ref.read(watchedFoldersProvider.notifier);
       await watchedFolders.ready;
+      if (disposed) {
+        return const RecentScreenshotDiscovery(
+          assets: [],
+          grouping: ScreenshotGroupingResult.empty(),
+        );
+      }
       final services = ref.watch(platformServicesProvider);
       final discovery = services.mediaDiscoveryService;
       if (!services.supports(PlatformCapability.canDiscoverScreenshots) ||
@@ -61,6 +84,12 @@ final recentScreenshotsProvider =
         limit: 40,
         additionalFolders: ref.read(watchedFoldersProvider).watchedFolders,
       );
+      if (disposed) {
+        return const RecentScreenshotDiscovery(
+          assets: [],
+          grouping: ScreenshotGroupingResult.empty(),
+        );
+      }
       final assets = result.assets;
       if (assets.isEmpty) {
         return RecentScreenshotDiscovery(
@@ -70,21 +99,7 @@ final recentScreenshotsProvider =
         );
       }
 
-      final engine = ref.watch(stitchEngineProvider);
-      String? activeOperationId;
-      var terminal = false;
       final groupingCompleter = Completer<ScreenshotGroupingResult>();
-      late final StreamSubscription<GroupingOperationUpdate> subscription;
-      ref.onDispose(() {
-        unawaited(subscription.cancel());
-        final operationId = activeOperationId;
-        if (operationId != null && !terminal) {
-          unawaited(
-            engine.cancelOperation(operationId).catchError((Object _) {}),
-          );
-        }
-      });
-
       subscription = engine
           .groupAssets([
             for (final asset in assets)
@@ -102,7 +117,7 @@ final recentScreenshotsProvider =
           ])
           .listen(
             (update) {
-              if (groupingCompleter.isCompleted) return;
+              if (groupingCompleter.isCompleted || disposed) return;
               activeOperationId =
                   update.status.operationId ?? activeOperationId;
               switch (update.status.phase) {
@@ -117,7 +132,7 @@ final recentScreenshotsProvider =
                       recoverable: true,
                     ),
                   );
-                  unawaited(subscription.cancel());
+                  unawaited(subscription?.cancel());
                   return;
                 case OperationPhase.cancelled:
                   terminal = true;
@@ -128,12 +143,12 @@ final recentScreenshotsProvider =
                       recoverable: true,
                     ),
                   );
-                  unawaited(subscription.cancel());
+                  unawaited(subscription?.cancel());
                   return;
                 case OperationPhase.succeeded:
                   terminal = true;
-                  final result = update.result;
-                  if (result == null) {
+                  final grouped = update.result;
+                  if (grouped == null) {
                     groupingCompleter.completeError(
                       const StitchEngineException(
                         code: 'grouping_result_missing',
@@ -142,9 +157,9 @@ final recentScreenshotsProvider =
                       ),
                     );
                   } else {
-                    groupingCompleter.complete(result);
+                    groupingCompleter.complete(grouped);
                   }
-                  unawaited(subscription.cancel());
+                  unawaited(subscription?.cancel());
                   return;
                 case OperationPhase.idle:
                 case OperationPhase.queued:
@@ -251,15 +266,15 @@ class _LoadingDiscovery extends StatelessWidget {
   Widget build(BuildContext context) {
     final strings = AppLocalizations.of(context);
     return Semantics(
+      container: true,
       liveRegion: true,
-      label: strings.scanningRecentScreenshots,
       child: Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             const CircularProgressIndicator(),
             const SizedBox(height: 16),
-            Text('${strings.scanningRecentScreenshots}…'),
+            Text(strings.discoveryScanningStatus),
           ],
         ),
       ),
@@ -327,41 +342,17 @@ class _DiscoverySkippedBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final strings = AppLocalizations.of(context);
-    final colors = Theme.of(context).colorScheme;
     final first = skipped.first;
-    return Semantics(
-      container: true,
-      liveRegion: true,
-      label: strings.discoverySkippedSemantics(skipped.length),
-      child: Card(
-        color: colors.errorContainer.withValues(alpha: 0.45),
-        margin: const EdgeInsets.only(bottom: 12),
-        child: Padding(
-          padding: const EdgeInsets.all(12),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Icon(Icons.warning_amber_outlined, color: colors.error),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      strings.discoverySkippedTitle(skipped.length),
-                      style: Theme.of(context).textTheme.titleSmall,
-                    ),
-                    const SizedBox(height: 4),
-                    Text(strings.discoverySkippedDetail(
-                      first.displayName ?? first.reference,
-                      _localizedSkippedCode(strings, first.code),
-                    )),
-                  ],
-                ),
-              ),
-            ],
-          ),
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: StatusBanner(
+        title: strings.discoverySkippedTitle(skipped.length),
+        message: strings.discoverySkippedDetail(
+          first.displayName ?? first.reference,
+          _localizedSkippedCode(strings, first.code),
         ),
+        icon: Icons.warning_amber_outlined,
+        isError: true,
       ),
     );
   }
@@ -369,8 +360,8 @@ class _DiscoverySkippedBanner extends StatelessWidget {
 
 String _localizedSkippedCode(AppLocalizations strings, String code) =>
     switch (code) {
-      'unsupported_media_type' || 'unsupported_image_data' =>
-        strings.discoverySkippedUnsupportedFormat,
+      'unsupported_media_type' ||
+      'unsupported_image_data' => strings.discoverySkippedUnsupportedFormat,
       'media_too_large' => strings.discoverySkippedTooLarge,
       _ => strings.discoverySkippedUnreadable,
     };
@@ -413,22 +404,26 @@ class _DiscoveryResultsState extends State<_DiscoveryResults> {
         onRefresh: widget.onRefresh,
         child: ListView(
           physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsetsDirectional.fromSTEB(16, 12, 16, 24),
           children: [
-            if (discovery.skipped.isNotEmpty) ...[
-              const SizedBox(height: 12),
+            if (discovery.skipped.isNotEmpty)
               _DiscoverySkippedBanner(skipped: discovery.skipped),
-            ],
             const SizedBox(height: 96),
-            Icon(
-              Icons.photo_library_outlined,
-              size: 64,
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ExcludeSemantics(
+              child: Icon(
+                Icons.photo_library_outlined,
+                size: 64,
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
             ),
             const SizedBox(height: 16),
-            Text(
-              strings.noRecentScreenshots,
-              textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.titleLarge,
+            Semantics(
+              header: true,
+              child: Text(
+                strings.noRecentScreenshots,
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
             ),
             const SizedBox(height: 8),
             Text(strings.discoveryPullToRefresh, textAlign: TextAlign.center),
@@ -445,84 +440,93 @@ class _DiscoveryResultsState extends State<_DiscoveryResults> {
 
     return RefreshIndicator(
       onRefresh: widget.onRefresh,
-      child: ListView(
-        key: const ValueKey('discovery-grouped-results'),
-        physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-        children: [
-          if (discovery.skipped.isNotEmpty) ...[_DiscoverySkippedBanner(
-            skipped: discovery.skipped,
-          )],
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Text(
-                strings.recentScreenshotCount(assets.length),
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-              if (groups.isNotEmpty) ...[
-                OutlinedButton.icon(
-                  key: const ValueKey('discovery-create-selected'),
-                  onPressed: () => widget.onCreate(selectedAssets),
-                  icon: const Icon(Icons.auto_fix_high),
-                  label: Text(strings.discoveryCreateProject),
+      child: ConstrainedContent(
+        maxWidth: StitcherBreakpoints.maxContentWidth,
+        padding: EdgeInsets.zero,
+        child: ListView(
+          key: const ValueKey('discovery-grouped-results'),
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsetsDirectional.fromSTEB(16, 12, 16, 24),
+          children: [
+            if (discovery.skipped.isNotEmpty)
+              _DiscoverySkippedBanner(skipped: discovery.skipped),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(
+                  strings.recentScreenshotCount(assets.length),
+                  style: Theme.of(context).textTheme.titleMedium,
                 ),
-                FilledButton.icon(
-                  key: const ValueKey('discovery-review-selected'),
-                  onPressed: () => widget.onReview(selectedAssets),
-                  icon: const Icon(Icons.preview_outlined),
-                  label: Text(strings.discoveryReview),
-                ),
+                if (groups.isNotEmpty) ...[
+                  OutlinedButton.icon(
+                    key: const ValueKey('discovery-create-selected'),
+                    onPressed: () => widget.onCreate(selectedAssets),
+                    icon: const Icon(Icons.layers_outlined),
+                    label: Text(strings.discoveryCreateProject),
+                  ),
+                  FilledButton.icon(
+                    key: const ValueKey('discovery-review-selected'),
+                    onPressed: () => widget.onReview(selectedAssets),
+                    icon: const Icon(Icons.preview_outlined),
+                    label: Text(strings.discoveryReview),
+                  ),
+                ],
               ],
-            ],
-          ),
-          const SizedBox(height: 12),
-          if (groups.isEmpty)
-            StatusBanner(
-              title: strings.discoveryNoConfidentSequences,
-              message: strings.discoveryNoConfidentSequencesMessage,
-              icon: Icons.rule_folder_outlined,
-            )
-          else ...[
-            if (groups.first.confidence >= 0.5)
+            ),
+            const SizedBox(height: 12),
+            if (groups.isEmpty)
               StatusBanner(
-                title: strings.discoveryAutomaticSuggestionTitle,
-                message: strings.discoveryAutomaticSuggestionMessage,
-                icon: Icons.auto_awesome_outlined,
+                title: strings.discoveryNoConfidentSequences,
+                message: strings.discoveryNoConfidentSequencesMessage,
+                icon: Icons.rule_folder_outlined,
+                liveRegion: false,
+              )
+            else ...[
+              if (groups.first.confidence >= 0.5) ...[
+                StatusBanner(
+                  title: strings.discoveryAutomaticSuggestionTitle,
+                  message: strings.discoveryAutomaticSuggestionMessage,
+                  icon: Icons.view_agenda_outlined,
+                  liveRegion: false,
+                ),
+                const SizedBox(height: 12),
+              ],
+              Semantics(
+                header: true,
+                child: Text(
+                  strings.discoverySuggestedSequences,
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
               ),
-            if (groups.first.confidence >= 0.5) const SizedBox(height: 12),
-            Text(
-              strings.discoverySuggestedSequences,
-              style: Theme.of(context).textTheme.titleLarge,
-            ),
-            const SizedBox(height: 4),
-            Text(
-              strings.discoverySuggestedSequencesHint,
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              const SizedBox(height: 4),
+              Text(
+                strings.discoverySuggestedSequencesHint,
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
               ),
-            ),
-            const SizedBox(height: 8),
-            for (var index = 0; index < groups.length; index++)
-              _ScreenshotGroupCard(
-                key: ValueKey('discovery-group-card-$index'),
-                groupNumber: index + 1,
-                confidence: groups[index].confidence,
-                assets: discovery.assetsFor(groups[index]),
-                selected: index == _selectedGroup,
-                onSelected: () => setState(() => _selectedGroup = index),
+              const SizedBox(height: 8),
+              for (var index = 0; index < groups.length; index++)
+                _ScreenshotGroupCard(
+                  key: ValueKey('discovery-group-card-$index'),
+                  groupNumber: index + 1,
+                  confidence: groups[index].confidence,
+                  assets: discovery.assetsFor(groups[index]),
+                  selected: index == _selectedGroup,
+                  onSelected: () => setState(() => _selectedGroup = index),
+                ),
+            ],
+            if (ungrouped.isNotEmpty) ...[
+              const SizedBox(height: 16),
+              _UngroupedAssetsCard(
+                assets: ungrouped,
+                onReview: () => widget.onCreate(ungrouped),
               ),
+            ],
           ],
-          if (ungrouped.isNotEmpty) ...[
-            const SizedBox(height: 16),
-            _UngroupedAssetsCard(
-              assets: ungrouped,
-              onReview: () => widget.onCreate(ungrouped),
-            ),
-          ],
-        ],
+        ),
       ),
     );
   }
@@ -548,6 +552,9 @@ class _ScreenshotGroupCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final strings = AppLocalizations.of(context);
     final colorScheme = Theme.of(context).colorScheme;
+    final foreground = selected
+        ? colorScheme.onSecondaryContainer
+        : colorScheme.onSurface;
     return Semantics(
       container: true,
       button: true,
@@ -569,11 +576,13 @@ class _ScreenshotGroupCard extends StatelessWidget {
               children: [
                 Row(
                   children: [
-                    Icon(
-                      selected
-                          ? Icons.radio_button_checked
-                          : Icons.radio_button_unchecked,
-                      color: selected ? colorScheme.primary : null,
+                    ExcludeSemantics(
+                      child: Icon(
+                        selected
+                            ? Icons.radio_button_checked
+                            : Icons.radio_button_unchecked,
+                        color: selected ? colorScheme.primary : foreground,
+                      ),
                     ),
                     const SizedBox(width: 8),
                     Expanded(
@@ -582,12 +591,19 @@ class _ScreenshotGroupCard extends StatelessWidget {
                           groupNumber,
                           assets.length,
                         ),
-                        style: Theme.of(context).textTheme.titleMedium,
+                        style: Theme.of(
+                          context,
+                        ).textTheme.titleMedium?.copyWith(color: foreground),
                       ),
                     ),
                     Text(
                       strings.discoveryConfidenceLabel(
                         (confidence * 100).round(),
+                      ),
+                      style: StitcherTypography.tabular(
+                        Theme.of(
+                          context,
+                        ).textTheme.labelMedium?.copyWith(color: foreground),
                       ),
                     ),
                   ],
@@ -600,10 +616,12 @@ class _ScreenshotGroupCard extends StatelessWidget {
                     itemCount: assets.length,
                     separatorBuilder: (_, _) => Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 6),
-                      child: Icon(
-                        Icons.arrow_forward,
-                        size: 18,
-                        color: colorScheme.onSurfaceVariant,
+                      child: ExcludeSemantics(
+                        child: Icon(
+                          Icons.arrow_forward,
+                          size: 18,
+                          color: foreground,
+                        ),
                       ),
                     ),
                     itemBuilder: (context, index) => _OrderedAssetTile(
@@ -654,14 +672,14 @@ class _OrderedAssetTile extends StatelessWidget {
                       cacheWidth: 192,
                     ),
                   ),
-                  Positioned(
-                    left: 4,
+                  PositionedDirectional(
+                    start: 4,
                     top: 4,
                     child: CircleAvatar(
                       radius: 12,
                       child: Text(
-                        '$order',
-                        style: const TextStyle(fontSize: 11),
+                        strings.commonNumber(order),
+                        style: Theme.of(context).textTheme.labelSmall,
                       ),
                     ),
                   ),
@@ -690,7 +708,7 @@ class _DiscoveryThumbnail extends ConsumerWidget {
   const _DiscoveryThumbnail({
     required this.sourcePath,
     required this.cacheWidth,
-    this.borderRadius = 8,
+    this.borderRadius = StitcherTokens.radiusControl,
   });
 
   @override
@@ -724,7 +742,9 @@ Widget _discoveryThumbnailPlaceholder(
     color: Theme.of(context).colorScheme.surfaceContainerHighest,
     child: Center(
       child: failed
-          ? const Icon(Icons.image_not_supported_outlined)
+          ? const ExcludeSemantics(
+              child: Icon(Icons.image_not_supported_outlined),
+            )
           : const SizedBox.square(
               dimension: 18,
               child: CircularProgressIndicator(strokeWidth: 2),
@@ -748,7 +768,7 @@ class _UngroupedAssetTile extends StatelessWidget {
         child: _DiscoveryThumbnail(
           sourcePath: asset.localPath,
           cacheWidth: 96,
-          borderRadius: 6,
+          borderRadius: StitcherTokens.radiusControl,
         ),
       ),
       title: Text(asset.displayName),
@@ -775,9 +795,12 @@ class _UngroupedAssetsCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              strings.discoveryNeedsManualReview(assets.length),
-              style: Theme.of(context).textTheme.titleMedium,
+            Semantics(
+              header: true,
+              child: Text(
+                strings.discoveryNeedsManualReview(assets.length),
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
             ),
             const SizedBox(height: 4),
             Text(

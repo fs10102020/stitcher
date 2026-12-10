@@ -54,23 +54,23 @@ String? queryWindowsKnownFolderPath(String folderId) {
         guidBuffer[index] = guid[index];
       }
       final result = lookup(guidBuffer, 0, nullptr, pathPointer);
-      if (result != 0) return null;
-      final path = pathPointer.value == nullptr
-          ? null
-          : _readUtf16(pathPointer.value);
-      if (pathPointer.value != nullptr) {
-        try {
-          DynamicLibrary.open('ole32.dll')
-              .lookupFunction<Void Function(Pointer<Void>), void Function(Pointer<Void>)>(
-                    'CoTaskMemFree',
-                  )(
-            pathPointer.value.cast<Void>(),
-          );
-        } catch (_) {
-          // Best-effort release; the OS reclaims leaked process memory.
+      final rawPointer = pathPointer.value;
+      try {
+        if (result != 0 || rawPointer == nullptr) return null;
+        return _readUtf16(rawPointer);
+      } finally {
+        if (rawPointer != nullptr) {
+          try {
+            DynamicLibrary.open('ole32.dll')
+                .lookupFunction<
+                  Void Function(Pointer<Void>),
+                  void Function(Pointer<Void>)
+                >('CoTaskMemFree')(rawPointer.cast<Void>());
+          } catch (_) {
+            // Best-effort release; the OS reclaims leaked process memory.
+          }
         }
       }
-      return path;
     } finally {
       calloc.free(guidBuffer);
       calloc.free(pathPointer);

@@ -29,6 +29,7 @@ internal data class MediaStoreRow(
     val capturedAtEpochMillis: Long?,
     val width: Int?,
     val height: Int?,
+    val orientationDegrees: Int? = null,
     val bucketName: String?,
     val relativePath: String?,
 )
@@ -56,6 +57,7 @@ internal class AndroidMediaStore(private val context: Context) {
                 add(MediaStore.Images.Media.DATE_ADDED)
                 add(MediaStore.Images.Media.WIDTH)
                 add(MediaStore.Images.Media.HEIGHT)
+                add(MediaStore.Images.Media.ORIENTATION)
                 add(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     add(MediaStore.Images.Media.RELATIVE_PATH)
@@ -147,6 +149,7 @@ internal class AndroidMediaStore(private val context: Context) {
                         capturedAtEpochMillis = dateTaken ?: dateAdded,
                         width = it.int(MediaStore.Images.Media.WIDTH),
                         height = it.int(MediaStore.Images.Media.HEIGHT),
+                        orientationDegrees = it.int(MediaStore.Images.Media.ORIENTATION),
                         bucketName = bucketName,
                         relativePath = relativePath,
                     )
@@ -176,7 +179,7 @@ internal class AndroidMediaStore(private val context: Context) {
                 ScreenshotClassifier.canonicalExportMimeType(requestedMimeType)
                     ?: throw HostBridgeException(
                         code = AndroidMediaErrorCode.UNSUPPORTED_MEDIA_TYPE,
-                        message = "Android exports support PNG, JPEG, and PDF files.",
+                        message = "Android exports support PNG, JPEG, WebP, and PDF files.",
                         details = mapOf("mimeType" to requestedMimeType),
                     )
             }

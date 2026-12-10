@@ -1,13 +1,13 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:stitcher/l10n/app_localizations.dart';
 
+import '../design/theme.dart';
 import '../features/onboarding/onboarding_screen.dart';
 import 'home_shell.dart';
 import 'project_index_bootstrap.dart';
 import 'providers.dart';
-import 'theme.dart';
 
 class StitcherApp extends ConsumerWidget {
   const StitcherApp({super.key});
@@ -22,6 +22,7 @@ class StitcherApp extends ConsumerWidget {
     ref.watch(watchedFoldersProvider.select((state) => state.loaded));
     final indexBootstrap = ref.watch(appIndexBootstrapProvider);
     final settings = ref.watch(appSettingsProvider);
+    final themeMode = ref.watch(themeModeProvider);
     final home = !settings.loaded
         ? const _StartupLoading()
         : settings.onboardingCompleted ||
@@ -40,7 +41,7 @@ class StitcherApp extends ConsumerWidget {
       supportedLocales: AppLocalizations.supportedLocales,
       theme: AppTheme.light,
       darkTheme: AppTheme.dark,
-      themeMode: ThemeMode.system,
+      themeMode: themeMode,
       home: home,
     );
   }

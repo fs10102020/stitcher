@@ -10,8 +10,8 @@ use stitch_core::{Annotation, AnnotationType};
 
 use crate::error::RenderError;
 use tiny_skia::{
-    ColorU8, FilterQuality, Paint, Path as TinyPath, PathBuilder, Pixmap, PixmapPaint, Rect,
-    Stroke, Transform,
+    ColorU8, FilterQuality, Paint, Path as TinyPath, PathBuilder, Pixmap, PixmapPaint,
+    PremultipliedColorU8, Rect, Stroke, Transform,
 };
 
 const NOTO_SANS: &[u8] = include_bytes!("../../../assets/fonts/NotoSans-Regular.ttf");
@@ -108,23 +108,38 @@ impl AnnotationAssetCache {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn reserve_scratch(
         &mut self,
         bytes: usize,
+    ) -> Result<Option<ByteBudgetReservation>, RenderError> {
+        self.reserve_scratch_with_evictor(bytes, &mut || false)
+    }
+
+    pub(crate) fn reserve_scratch_with_evictor(
+        &mut self,
+        bytes: usize,
+        evict_external: &mut dyn FnMut() -> bool,
+    ) -> Result<Option<ByteBudgetReservation>, RenderError> {
+        self.reserve_scratch_keeping(bytes, None, evict_external)
+    }
+
+    fn reserve_scratch_keeping(
+        &mut self,
+        bytes: usize,
+        protected: Option<&Path>,
+        evict_external: &mut dyn FnMut() -> bool,
     ) -> Result<Option<ByteBudgetReservation>, RenderError> {
         let Some(budget) = self.budget.clone() else {
             return Ok(None);
         };
         while !self.budget_has_room(bytes) {
-            let Some(oldest) = self
-                .images
-                .iter()
-                .min_by_key(|(_, (_, _, last_used))| *last_used)
-                .map(|(key, _)| key.clone())
-            else {
+            if self.evict_oldest_except(protected) {
+                continue;
+            }
+            if !evict_external() {
                 break;
-            };
-            let _ = self.remove(&oldest);
+            }
         }
         reserve_shared_budget(&budget, bytes)
             .map(Some)
@@ -133,6 +148,34 @@ impl AnnotationAssetCache {
                     "annotation scratch storage requires {bytes} bytes in the shared render budget"
                 ))
             })
+    }
+
+    pub(crate) fn evict_oldest(&mut self) -> bool {
+        self.evict_oldest_except(None)
+    }
+
+    fn evict_oldest_except(&mut self, protected: Option<&Path>) -> bool {
+        let Some(oldest) = self
+            .images
+            .iter()
+            .filter(|(key, _)| protected != Some(key.as_path()))
+            .min_by_key(|(_, (_, _, last_used))| *last_used)
+            .map(|(key, _)| key.clone())
+        else {
+            return false;
+        };
+        self.remove(&oldest).is_some()
+    }
+
+    fn contains(&self, path: &Path) -> bool {
+        self.images.contains_key(path)
+    }
+
+    fn touch(&mut self, path: &Path) {
+        if let Some(entry) = self.images.get_mut(path) {
+            self.clock = self.clock.wrapping_add(1);
+            entry.2 = self.clock;
+        }
     }
 
     fn remove(&mut self, path: &Path) -> Option<(RgbaImage, usize, u64)> {
@@ -155,7 +198,12 @@ impl AnnotationAssetCache {
             .is_none_or(|limit| budget.used.saturating_add(additional) <= limit)
     }
 
-    fn insert(&mut self, path: PathBuf, image: RgbaImage) -> Result<(), RgbaImage> {
+    fn insert_with_evictor(
+        &mut self,
+        path: PathBuf,
+        image: RgbaImage,
+        evict_external: &mut dyn FnMut() -> bool,
+    ) -> Result<(), RgbaImage> {
         let bytes = usize::try_from(image.width())
             .ok()
             .and_then(|width| {
@@ -168,18 +216,15 @@ impl AnnotationAssetCache {
         if self.images.contains_key(&path) {
             let _ = self.remove(&path);
         }
-        // Evict local assets before asking the shared ledger for room. Source
-        // assets use the same ledger, so this never creates a second budget.
+        // Evict local assets first, then ask any co-tenant cache (such as
+        // `SourceCache`) sharing the ledger to evict before failing closed.
         while !self.budget_has_room(bytes) {
-            let Some(oldest) = self
-                .images
-                .iter()
-                .min_by_key(|(_, (_, _, last_used))| *last_used)
-                .map(|(key, _)| key.clone())
-            else {
+            if self.evict_oldest() {
+                continue;
+            }
+            if !evict_external() {
                 break;
-            };
-            let _ = self.remove(&oldest);
+            }
         }
         if let Some(budget) = &self.budget {
             let mut budget = budget.borrow_mut();
@@ -240,6 +285,35 @@ pub(crate) fn render_annotations_with_assets_at(
     cache: &mut AnnotationAssetCache,
     document_origin: (f64, f64),
 ) -> Result<(), RenderError> {
+    render_annotations_with_assets_at_cancellable(
+        canvas,
+        annotations,
+        scale,
+        asset_root,
+        cache,
+        document_origin,
+        &mut || false,
+        &mut || false,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "annotation rendering keeps origin, shared cache eviction, and cancellation explicit"
+)]
+pub(crate) fn render_annotations_with_assets_at_cancellable(
+    canvas: &mut RgbaImage,
+    annotations: &[Annotation],
+    scale: f64,
+    asset_root: Option<&Path>,
+    cache: &mut AnnotationAssetCache,
+    document_origin: (f64, f64),
+    evict_external: &mut dyn FnMut() -> bool,
+    is_cancelled: &mut dyn FnMut() -> bool,
+) -> Result<(), RenderError> {
+    if is_cancelled() {
+        return Err(RenderError::Cancelled);
+    }
     if canvas.width() == 0 || canvas.height() == 0 || !scale.is_finite() || scale <= 0.0 {
         return Ok(());
     }
@@ -257,7 +331,7 @@ pub(crate) fn render_annotations_with_assets_at(
         .ok_or_else(|| {
             RenderError::invalid("annotation canvas memory estimate overflows this platform")
         })?;
-    let _pixmap_reservation = cache.reserve_scratch(pixmap_bytes)?;
+    let _pixmap_reservation = cache.reserve_scratch_with_evictor(pixmap_bytes, evict_external)?;
     let Some(mut pixmap) = Pixmap::new(canvas.width(), canvas.height()) else {
         return Err(RenderError::invalid(
             "annotation canvas dimensions are unsupported",
@@ -269,6 +343,9 @@ pub(crate) fn render_annotations_with_assets_at(
     visible.sort_by_key(|entry| entry.z_order);
 
     for annotation in visible {
+        if is_cancelled() {
+            return Err(RenderError::Cancelled);
+        }
         let transform = annotation_transform(annotation, scale);
         match annotation.annotation_type {
             AnnotationType::Rectangle => {
@@ -347,6 +424,7 @@ pub(crate) fn render_annotations_with_assets_at(
                             .round()
                             .max(1.0) as u32,
                         cache,
+                        evict_external,
                     )?,
                     AnnotationType::PixelateRegion => {
                         apply_pixelate(
@@ -366,14 +444,37 @@ pub(crate) fn render_annotations_with_assets_at(
                 let Some(rect) = annotation_rect(annotation, scale) else {
                     continue;
                 };
-                apply_content_aware_fill(&mut pixmap, rect);
+                crate::inpaint::inpaint_pixmap_region(
+                    &mut pixmap,
+                    rect,
+                    annotation.style.opacity,
+                    &mut |bytes| cache.reserve_scratch_with_evictor(bytes, evict_external),
+                    is_cancelled,
+                )?;
             }
-            AnnotationType::Text => render_text(&mut pixmap, annotation, scale)?,
+            AnnotationType::Text => {
+                render_text(&mut pixmap, annotation, scale, cache, evict_external)?;
+            }
             AnnotationType::ImageOverlay => {
-                render_image_overlay(&mut pixmap, annotation, scale, asset_root, cache, false)?;
+                render_image_overlay(
+                    &mut pixmap,
+                    annotation,
+                    scale,
+                    asset_root,
+                    cache,
+                    evict_external,
+                    false,
+                )?;
             }
             AnnotationType::Watermark => {
-                render_watermark(&mut pixmap, annotation, scale, asset_root, cache)?;
+                render_watermark(
+                    &mut pixmap,
+                    annotation,
+                    scale,
+                    asset_root,
+                    cache,
+                    evict_external,
+                )?;
             }
         }
     }
@@ -437,10 +538,114 @@ fn font_chain() -> Result<&'static [FaceEntry], RenderError> {
     }
 }
 
+fn has_nonzero_rotation(annotation: &Annotation) -> bool {
+    annotation.geometry.rotation.is_finite() && annotation.geometry.rotation != 0.0
+}
+
+fn rotated_text_layer_bounds(
+    pixmap: &Pixmap,
+    annotation: &Annotation,
+    scale: f64,
+    clip: Rect,
+) -> Option<(i32, i32, u32, u32)> {
+    let center = (
+        (annotation.geometry.x + annotation.geometry.width / 2.0) * scale,
+        (annotation.geometry.y + annotation.geometry.height / 2.0) * scale,
+    );
+    let inv_angle = -annotation.geometry.rotation.to_radians();
+    let w = f64::from(pixmap.width());
+    let h = f64::from(pixmap.height());
+    let corners = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)];
+    let mut vis_min_x = f64::INFINITY;
+    let mut vis_min_y = f64::INFINITY;
+    let mut vis_max_x = f64::NEG_INFINITY;
+    let mut vis_max_y = f64::NEG_INFINITY;
+    for corner in corners {
+        let mapped = rotate_point(corner, center, inv_angle);
+        vis_min_x = vis_min_x.min(mapped.0);
+        vis_min_y = vis_min_y.min(mapped.1);
+        vis_max_x = vis_max_x.max(mapped.0);
+        vis_max_y = vis_max_y.max(mapped.1);
+    }
+
+    // Pad clip by 1 px so SpreadMode::Pad on tiny-skia draw_pixmap always
+    // samples transparent edges outside clip instead of smearing glyph strokes.
+    let clip_left = (f64::from(clip.left()).floor() as i64).saturating_sub(1);
+    let clip_top = (f64::from(clip.top()).floor() as i64).saturating_sub(1);
+    let clip_right = (f64::from(clip.right()).ceil() as i64).saturating_add(1);
+    let clip_bottom = (f64::from(clip.bottom()).ceil() as i64).saturating_add(1);
+
+    let left = clip_left.max((vis_min_x.floor() as i64).saturating_sub(2));
+    let top = clip_top.max((vis_min_y.floor() as i64).saturating_sub(2));
+    let right = clip_right.min((vis_max_x.ceil() as i64).saturating_add(2));
+    let bottom = clip_bottom.min((vis_max_y.ceil() as i64).saturating_add(2));
+
+    if left >= right || top >= bottom {
+        return None;
+    }
+    let layer_x = i32::try_from(left).ok()?;
+    let layer_y = i32::try_from(top).ok()?;
+    let layer_w = u32::try_from(right - left).ok()?;
+    let layer_h = u32::try_from(bottom - top).ok()?;
+    Some((layer_x, layer_y, layer_w, layer_h))
+}
+
+fn render_rotated_text_via_layer<F>(
+    pixmap: &mut Pixmap,
+    annotation: &Annotation,
+    scale: f64,
+    clip: Rect,
+    cache: &mut AnnotationAssetCache,
+    evict_external: &mut dyn FnMut() -> bool,
+    draw: F,
+) -> Result<(), RenderError>
+where
+    F: FnOnce(&mut Pixmap, (i32, i32)) -> Result<(), RenderError>,
+{
+    let Some((layer_x, layer_y, layer_w, layer_h)) =
+        rotated_text_layer_bounds(pixmap, annotation, scale, clip)
+    else {
+        return Ok(());
+    };
+    let layer_bytes = usize::try_from(layer_w)
+        .ok()
+        .and_then(|width| {
+            usize::try_from(layer_h)
+                .ok()
+                .and_then(|height| width.checked_mul(height))
+        })
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or_else(|| {
+            RenderError::invalid("rotated text layer memory estimate overflows this platform")
+        })?;
+    let _reservation = cache.reserve_scratch_with_evictor(layer_bytes, evict_external)?;
+    let Some(mut layer) = Pixmap::new(layer_w, layer_h) else {
+        return Err(RenderError::invalid(
+            "rotated text layer dimensions are unsupported",
+        ));
+    };
+    draw(&mut layer, (layer_x, layer_y))?;
+    let paint = PixmapPaint {
+        quality: FilterQuality::Bilinear,
+        ..PixmapPaint::default()
+    };
+    pixmap.draw_pixmap(
+        layer_x,
+        layer_y,
+        layer.as_ref(),
+        &paint,
+        annotation_transform(annotation, scale),
+        None,
+    );
+    Ok(())
+}
+
 fn render_text(
     pixmap: &mut Pixmap,
     annotation: &Annotation,
     scale: f64,
+    cache: &mut AnnotationAssetCache,
+    evict_external: &mut dyn FnMut() -> bool,
 ) -> Result<(), RenderError> {
     let Some(text) = annotation.text.as_deref().filter(|text| !text.is_empty()) else {
         return Ok(());
@@ -448,6 +653,27 @@ fn render_text(
     let Some(clip) = annotation_rect(annotation, scale) else {
         return Ok(());
     };
+    if has_nonzero_rotation(annotation) {
+        return render_rotated_text_via_layer(
+            pixmap,
+            annotation,
+            scale,
+            clip,
+            cache,
+            evict_external,
+            |layer, offset| {
+                draw_shaped_text(
+                    layer,
+                    annotation,
+                    scale,
+                    text,
+                    (clip.left(), clip.top()),
+                    clip,
+                    offset,
+                )
+            },
+        );
+    }
     draw_shaped_text(
         pixmap,
         annotation,
@@ -455,6 +681,7 @@ fn render_text(
         text,
         (clip.left(), clip.top()),
         clip,
+        (0, 0),
     )
 }
 
@@ -463,8 +690,9 @@ fn draw_shaped_text(
     annotation: &Annotation,
     scale: f64,
     text: &str,
-    mut origin: (f32, f32),
+    origin: (f32, f32),
     clip: Rect,
+    target_offset: (i32, i32),
 ) -> Result<(), RenderError> {
     let chain = font_chain()?;
     let primary = &chain[0];
@@ -482,6 +710,7 @@ fn draw_shaped_text(
     let alpha = opacity(annotation, f64::from(color[3]) / 255.0);
 
     for (line_index, line) in text.lines().enumerate() {
+        let mut cursor_x = origin.0;
         let baseline = origin.1 + ascent + line_index as f32 * line_height;
         if baseline - ascent >= clip.bottom() {
             break;
@@ -509,10 +738,9 @@ fn draw_shaped_text(
                 &characters[run_start..run_end],
                 font_size,
                 clip,
-                annotation,
-                scale,
+                target_offset,
                 baseline,
-                &mut origin.0,
+                &mut cursor_x,
                 alpha,
                 color,
             );
@@ -532,8 +760,7 @@ fn draw_shaped_run(
     run: &[char],
     font_size: f32,
     clip: Rect,
-    annotation: &Annotation,
-    scale: f64,
+    target_offset: (i32, i32),
     baseline: f32,
     cursor_x: &mut f32,
     alpha: u8,
@@ -566,8 +793,8 @@ fn draw_shaped_run(
                 {
                     return;
                 }
-                let (target_x, target_y) =
-                    rotate_annotation_pixel(annotation, scale, source_x, source_y);
+                let target_x = source_x - target_offset.0;
+                let target_y = source_y - target_offset.1;
                 let coverage_alpha = (f32::from(alpha) * coverage).round() as u8;
                 blend_pixmap_pixel(
                     pixmap,
@@ -583,21 +810,6 @@ fn draw_shaped_run(
             break;
         }
     }
-}
-
-fn rotate_annotation_pixel(annotation: &Annotation, scale: f64, x: i32, y: i32) -> (i32, i32) {
-    if !annotation.geometry.rotation.is_finite() || annotation.geometry.rotation == 0.0 {
-        return (x, y);
-    }
-    let center_x = ((annotation.geometry.x + annotation.geometry.width / 2.0) * scale) as f32;
-    let center_y = ((annotation.geometry.y + annotation.geometry.height / 2.0) * scale) as f32;
-    let angle = (annotation.geometry.rotation as f32).to_radians();
-    let dx = x as f32 - center_x;
-    let dy = y as f32 - center_y;
-    (
-        (center_x + dx * angle.cos() - dy * angle.sin()).round() as i32,
-        (center_y + dx * angle.sin() + dy * angle.cos()).round() as i32,
-    )
 }
 
 fn blend_pixmap_pixel(pixmap: &mut Pixmap, x: i32, y: i32, source: Rgba<u8>) {
@@ -630,92 +842,13 @@ fn blend_pixmap_pixel(pixmap: &mut Pixmap, x: i32, y: i32, source: Rgba<u8>) {
         ColorU8::from_rgba(output[0], output[1], output[2], output[3]).premultiply();
 }
 
-/// Fills a protected rectangle from its surrounding pixels without allocating
-/// a second canvas or consulting a network/model service. This is deliberately
-/// deterministic: the four boundary samples are linearly interpolated in
-/// premultiplied RGBA space and averaged. It is a useful offline removal tool,
-/// not a claim of semantic object understanding.
-fn apply_content_aware_fill(pixmap: &mut Pixmap, rect: Rect) {
-    let width = pixmap.width();
-    let height = pixmap.height();
-    if width == 0 || height == 0 {
-        return;
-    }
-    let left = (rect.left().floor() as i64).clamp(0, i64::from(width)) as u32;
-    let top = (rect.top().floor() as i64).clamp(0, i64::from(height)) as u32;
-    let right = (rect.right().ceil() as i64).clamp(0, i64::from(width)) as u32;
-    let bottom = (rect.bottom().ceil() as i64).clamp(0, i64::from(height)) as u32;
-    if left >= right || top >= bottom {
-        return;
-    }
-
-    let mix = |above: [u8; 4], below: [u8; 4], ratio: f32| {
-        let ratio = ratio.clamp(0.0, 1.0);
-        std::array::from_fn(|index| {
-            (f32::from(above[index]) * (1.0 - ratio) + f32::from(below[index]) * ratio).round()
-                as u8
-        })
-    };
-    let average = |values: &[[u8; 4]]| {
-        std::array::from_fn(|index| {
-            (values
-                .iter()
-                .map(|value| u64::from(value[index]))
-                .sum::<u64>()
-                / values.len() as u64) as u8
-        })
-    };
-
-    for y in top..bottom {
-        for x in left..right {
-            let horizontal = if left > 0 && right < width {
-                let ratio = (x - left + 1) as f32 / (right - left + 1) as f32;
-                Some(mix(
-                    pixmap_rgba(pixmap, left - 1, y),
-                    pixmap_rgba(pixmap, right, y),
-                    ratio,
-                ))
-            } else {
-                None
-            };
-            let vertical = if top > 0 && bottom < height {
-                let ratio = (y - top + 1) as f32 / (bottom - top + 1) as f32;
-                Some(mix(
-                    pixmap_rgba(pixmap, x, top - 1),
-                    pixmap_rgba(pixmap, x, bottom),
-                    ratio,
-                ))
-            } else {
-                None
-            };
-            let replacement = match (horizontal, vertical) {
-                (Some(horizontal), Some(vertical)) => average(&[horizontal, vertical]),
-                (Some(horizontal), None) => horizontal,
-                (None, Some(vertical)) => vertical,
-                (None, None) => pixmap_rgba(pixmap, left.saturating_sub(1), top.saturating_sub(1)),
-            };
-            pixmap.pixels_mut()[(y * width + x) as usize] = ColorU8::from_rgba(
-                replacement[0],
-                replacement[1],
-                replacement[2],
-                replacement[3],
-            )
-            .premultiply();
-        }
-    }
-}
-
-fn pixmap_rgba(pixmap: &Pixmap, x: u32, y: u32) -> [u8; 4] {
-    let color = pixmap.pixels()[(y * pixmap.width() + x) as usize].demultiply();
-    [color.red(), color.green(), color.blue(), color.alpha()]
-}
-
 fn render_image_overlay(
     pixmap: &mut Pixmap,
     annotation: &Annotation,
     scale: f64,
     asset_root: Option<&Path>,
     cache: &mut AnnotationAssetCache,
+    evict_external: &mut dyn FnMut() -> bool,
     watermark: bool,
 ) -> Result<(), RenderError> {
     let raw_path = annotation.text.as_deref().ok_or_else(|| {
@@ -726,26 +859,38 @@ fn render_image_overlay(
     let Some(rect) = annotation_rect(annotation, scale) else {
         return Ok(());
     };
-    if let Some(image) = cache.get(&path) {
-        return draw_image_overlay(pixmap, annotation, scale, rect, image, watermark);
-    }
-    let decoded = stitch_formats::decode_image(&path)
-        .map_err(|error| RenderError::SourceDecodeFailed {
-            path: path.display().to_string(),
-            detail: error.to_string(),
-        })?
-        .into_rgba8();
-    let image = match cache.insert(path.clone(), decoded) {
-        Ok(()) => cache
-            .get(&path)
-            .ok_or_else(|| RenderError::invalid("inserted annotation asset must be retrievable"))?,
-        Err(_) => {
+    if cache.contains(&path) {
+        cache.touch(&path);
+    } else {
+        let decoded = stitch_formats::decode_image(&path)
+            .map_err(|error| RenderError::SourceDecodeFailed {
+                path: path.display().to_string(),
+                detail: error.to_string(),
+            })?
+            .into_rgba8();
+        if cache
+            .insert_with_evictor(path.clone(), decoded, evict_external)
+            .is_err()
+        {
             return Err(RenderError::MemoryBudgetExceeded(format!(
                 "image annotation exceeds the shared render budget: {}",
                 path.display()
-            )))
+            )));
         }
-    };
+    }
+    let width = rect.width().round().max(1.0) as u32;
+    let height = rect.height().round().max(1.0) as u32;
+    let overlay_bytes = usize::try_from(width)
+        .ok()
+        .and_then(|w| usize::try_from(height).ok().and_then(|h| w.checked_mul(h)))
+        .and_then(|pixels| pixels.checked_mul(8))
+        .ok_or_else(|| {
+            RenderError::invalid("image annotation scratch memory estimate overflows this platform")
+        })?;
+    let _scratch = cache.reserve_scratch_keeping(overlay_bytes, Some(&path), evict_external)?;
+    let image = cache
+        .get(&path)
+        .ok_or_else(|| RenderError::invalid("inserted annotation asset must be retrievable"))?;
     draw_image_overlay(pixmap, annotation, scale, rect, image, watermark)
 }
 
@@ -793,12 +938,21 @@ fn render_watermark(
     scale: f64,
     asset_root: Option<&Path>,
     cache: &mut AnnotationAssetCache,
+    evict_external: &mut dyn FnMut() -> bool,
 ) -> Result<(), RenderError> {
     let Some(text) = annotation.text.as_deref().filter(|text| !text.is_empty()) else {
         return Ok(());
     };
     if text.starts_with("image:") {
-        return render_image_overlay(pixmap, annotation, scale, asset_root, cache, true);
+        return render_image_overlay(
+            pixmap,
+            annotation,
+            scale,
+            asset_root,
+            cache,
+            evict_external,
+            true,
+        );
     }
     let Some(clip) = annotation_rect(annotation, scale) else {
         return Ok(());
@@ -806,23 +960,37 @@ fn render_watermark(
     let font_size = annotation.style.font_size.unwrap_or(24.0).max(1.0) * scale;
     let horizontal_step = (font_size * (text.chars().count().max(1) as f64 * 0.7 + 2.0)) as f32;
     let vertical_step = (font_size * 3.0) as f32;
-    let mut row = 0usize;
-    let mut y = clip.top();
-    while y < clip.bottom() {
-        let mut x = clip.left()
-            - if row.is_multiple_of(2) {
-                0.0
-            } else {
-                horizontal_step / 2.0
-            };
-        while x < clip.right() {
-            draw_shaped_text(pixmap, annotation, scale, text, (x, y), clip)?;
-            x += horizontal_step.max(1.0);
+    let tile_into = |target: &mut Pixmap, target_offset: (i32, i32)| -> Result<(), RenderError> {
+        let mut row = 0usize;
+        let mut y = clip.top();
+        while y < clip.bottom() {
+            let mut x = clip.left()
+                - if row.is_multiple_of(2) {
+                    0.0
+                } else {
+                    horizontal_step / 2.0
+                };
+            while x < clip.right() {
+                draw_shaped_text(target, annotation, scale, text, (x, y), clip, target_offset)?;
+                x += horizontal_step.max(1.0);
+            }
+            y += vertical_step.max(1.0);
+            row += 1;
         }
-        y += vertical_step.max(1.0);
-        row += 1;
+        Ok(())
+    };
+    if has_nonzero_rotation(annotation) {
+        return render_rotated_text_via_layer(
+            pixmap,
+            annotation,
+            scale,
+            clip,
+            cache,
+            evict_external,
+            tile_into,
+        );
     }
-    Ok(())
+    tile_into(pixmap, (0, 0))
 }
 
 fn resolve_asset_path(asset_root: Option<&Path>, raw_path: &str) -> Result<PathBuf, RenderError> {
@@ -965,7 +1133,7 @@ pub(crate) fn annotation_stripe_padding(annotation: &Annotation, scale: f64) -> 
         .fold(0.0, f64::max);
     let effect_padding = match annotation.annotation_type {
         AnnotationType::BlurRegion => {
-            (annotation.style.blur_radius.max(0.0) * scale)
+            2.0 * (annotation.style.blur_radius.max(0.0) * scale)
                 .round()
                 .max(1.0)
                 / scale
@@ -975,6 +1143,10 @@ pub(crate) fn annotation_stripe_padding(annotation: &Annotation, scale: f64) -> 
                 .round()
                 .max(1.0)
                 / scale
+        }
+        AnnotationType::GenerativeRemoval => {
+            f64::from(crate::inpaint::INPAINT_CONTEXT_RADIUS) / scale
+                + annotation.geometry.height.max(0.0)
         }
         _ => 0.0,
     };
@@ -1225,15 +1397,15 @@ fn clipped_bounds(rect: Rect, width: u32, height: u32) -> (u32, u32, u32, u32) {
     (left, top, right, bottom)
 }
 
-/// Blurs the region plus a halo of `radius` document pixels around it. The
-/// kernel samples the original pixels (clamped only by the pixmap bounds), so
-/// content outside the region contributes to pixels inside it and the blur
-/// visibly extends beyond the region edge.
+/// Blurs the region plus a halo of `radius` document pixels around it using an
+/// `O(W * H)` separable sliding-window sum in premultiplied RGBA space so large
+/// radii stay linear-time and translucent edges do not darken into black halos.
 fn apply_box_blur(
     pixmap: &mut Pixmap,
     rect: Rect,
     radius: u32,
     cache: &mut AnnotationAssetCache,
+    evict_external: &mut dyn FnMut() -> bool,
 ) -> Result<(), RenderError> {
     let width = pixmap.width();
     let height = pixmap.height();
@@ -1251,67 +1423,104 @@ fn apply_box_blur(
         return Ok(());
     }
 
-    // Keep scratch storage to the blur halo instead of copying the whole
-    // canvas. Two one-dimensional passes avoid the square-kernel cost.
-    let expanded_left = left.saturating_sub(radius);
+    // Only rows in `expanded_top..expanded_bottom` and columns in `left..right`
+    // are read by the vertical pass, minimizing scratch memory.
     let expanded_top = top.saturating_sub(radius);
-    let expanded_right = right.saturating_add(radius).min(width);
     let expanded_bottom = bottom.saturating_add(radius).min(height);
-    let expanded_width = expanded_right.saturating_sub(expanded_left) as usize;
+    let out_width = right.saturating_sub(left) as usize;
     let expanded_height = expanded_bottom.saturating_sub(expanded_top) as usize;
-    let Some(intermediate_len) = expanded_width.checked_mul(expanded_height) else {
+    let Some(intermediate_len) = out_width.checked_mul(expanded_height) else {
         return Ok(());
     };
     let scratch_bytes = intermediate_len.checked_mul(4).ok_or_else(|| {
         RenderError::invalid("blur scratch memory estimate overflows this platform")
     })?;
-    let _scratch_reservation = cache.reserve_scratch(scratch_bytes)?;
+    let _scratch_reservation = cache.reserve_scratch_with_evictor(scratch_bytes, evict_external)?;
     let mut horizontal = vec![[0u8; 4]; intermediate_len];
 
     {
         let source = pixmap.pixels();
         for y in expanded_top..expanded_bottom {
-            for x in expanded_left..expanded_right {
-                let sample_left = x.saturating_sub(radius);
-                let sample_right = x.saturating_add(radius).min(width - 1);
-                let mut totals = [0u64; 4];
-                for sample_x in sample_left..=sample_right {
-                    let color = source[(y * width + sample_x) as usize].demultiply();
-                    for (total, channel) in totals.iter_mut().zip([
-                        color.red(),
-                        color.green(),
-                        color.blue(),
-                        color.alpha(),
-                    ]) {
-                        *total += u64::from(channel);
+            let row_offset = (y * width) as usize;
+            let dst_row = (y - expanded_top) as usize * out_width;
+            let mut win_left = left.saturating_sub(radius);
+            let mut win_right = left.saturating_add(radius).min(width - 1);
+            let mut totals = [0u64; 4];
+            for sample_x in win_left..=win_right {
+                let p = source[row_offset + sample_x as usize];
+                totals[0] += u64::from(p.red());
+                totals[1] += u64::from(p.green());
+                totals[2] += u64::from(p.blue());
+                totals[3] += u64::from(p.alpha());
+            }
+            for x in left..right {
+                let count = u64::from(win_right - win_left + 1);
+                horizontal[dst_row + (x - left) as usize] =
+                    totals.map(|total| ((total + count / 2) / count) as u8);
+                if let Some(next_x) = x.checked_add(1).filter(|&next| next < right) {
+                    let next_left = next_x.saturating_sub(radius);
+                    let next_right = next_x.saturating_add(radius).min(width - 1);
+                    if next_left > win_left {
+                        let leaving = source[row_offset + win_left as usize];
+                        totals[0] -= u64::from(leaving.red());
+                        totals[1] -= u64::from(leaving.green());
+                        totals[2] -= u64::from(leaving.blue());
+                        totals[3] -= u64::from(leaving.alpha());
+                        win_left = next_left;
+                    }
+                    if next_right > win_right {
+                        let entering = source[row_offset + next_right as usize];
+                        totals[0] += u64::from(entering.red());
+                        totals[1] += u64::from(entering.green());
+                        totals[2] += u64::from(entering.blue());
+                        totals[3] += u64::from(entering.alpha());
+                        win_right = next_right;
                     }
                 }
-                let count = u64::from(sample_right - sample_left + 1);
-                let averaged = totals.map(|total| (total / count) as u8);
-                let index =
-                    ((y - expanded_top) as usize * expanded_width) + (x - expanded_left) as usize;
-                horizontal[index] = averaged;
             }
         }
     }
 
-    for y in top..bottom {
-        let sample_top = y.saturating_sub(radius).max(expanded_top);
-        let sample_bottom = y.saturating_add(radius).min(expanded_bottom - 1);
-        for x in left..right {
-            let mut totals = [0u64; 4];
-            for sample_y in sample_top..=sample_bottom {
-                let index = ((sample_y - expanded_top) as usize * expanded_width)
-                    + (x - expanded_left) as usize;
-                for (total, channel) in totals.iter_mut().zip(horizontal[index]) {
-                    *total += u64::from(channel);
+    let pixels = pixmap.pixels_mut();
+    for x in left..right {
+        let col = (x - left) as usize;
+        let mut win_top = top.saturating_sub(radius).max(expanded_top);
+        let mut win_bottom = top.saturating_add(radius).min(expanded_bottom - 1);
+        let mut totals = [0u64; 4];
+        for sample_y in win_top..=win_bottom {
+            let p = horizontal[(sample_y - expanded_top) as usize * out_width + col];
+            totals[0] += u64::from(p[0]);
+            totals[1] += u64::from(p[1]);
+            totals[2] += u64::from(p[2]);
+            totals[3] += u64::from(p[3]);
+        }
+        for y in top..bottom {
+            let count = u64::from(win_bottom - win_top + 1);
+            let averaged = totals.map(|total| ((total + count / 2) / count) as u8);
+            pixels[(y * width + x) as usize] =
+                PremultipliedColorU8::from_rgba(averaged[0], averaged[1], averaged[2], averaged[3])
+                    .unwrap_or(PremultipliedColorU8::TRANSPARENT);
+            if let Some(next_y) = y.checked_add(1).filter(|&next| next < bottom) {
+                let next_top = next_y.saturating_sub(radius).max(expanded_top);
+                let next_bottom = next_y.saturating_add(radius).min(expanded_bottom - 1);
+                if next_top > win_top {
+                    let leaving = horizontal[(win_top - expanded_top) as usize * out_width + col];
+                    totals[0] -= u64::from(leaving[0]);
+                    totals[1] -= u64::from(leaving[1]);
+                    totals[2] -= u64::from(leaving[2]);
+                    totals[3] -= u64::from(leaving[3]);
+                    win_top = next_top;
+                }
+                if next_bottom > win_bottom {
+                    let entering =
+                        horizontal[(next_bottom - expanded_top) as usize * out_width + col];
+                    totals[0] += u64::from(entering[0]);
+                    totals[1] += u64::from(entering[1]);
+                    totals[2] += u64::from(entering[2]);
+                    totals[3] += u64::from(entering[3]);
+                    win_bottom = next_bottom;
                 }
             }
-            let count = u64::from(sample_bottom - sample_top + 1);
-            let averaged = totals.map(|total| (total / count) as u8);
-            pixmap.pixels_mut()[(y * width + x) as usize] =
-                ColorU8::from_rgba(averaged[0], averaged[1], averaged[2], averaged[3])
-                    .premultiply();
         }
     }
     Ok(())
@@ -1367,7 +1576,7 @@ fn apply_pixelate(pixmap: &mut Pixmap, rect: Rect, block_size: u32, anchor_x: f3
             let mut count = 0u64;
             for y in local_top..local_bottom {
                 for x in local_left..local_right {
-                    let color = pixmap.pixels()[(y * width + x) as usize].demultiply();
+                    let color = pixmap.pixels()[(y * width + x) as usize];
                     for (total, channel) in totals.iter_mut().zip([
                         color.red(),
                         color.green(),
@@ -1379,10 +1588,10 @@ fn apply_pixelate(pixmap: &mut Pixmap, rect: Rect, block_size: u32, anchor_x: f3
                     count += 1;
                 }
             }
-            let averaged = totals.map(|total| (total / count) as u8);
+            let averaged = totals.map(|total| ((total + count / 2) / count) as u8);
             let replacement =
-                ColorU8::from_rgba(averaged[0], averaged[1], averaged[2], averaged[3])
-                    .premultiply();
+                PremultipliedColorU8::from_rgba(averaged[0], averaged[1], averaged[2], averaged[3])
+                    .unwrap_or(PremultipliedColorU8::TRANSPARENT);
             for y in local_top..local_bottom {
                 for x in local_left..local_right {
                     pixmap.pixels_mut()[(y * width + x) as usize] = replacement;
@@ -1760,6 +1969,498 @@ mod tests {
         assert!(
             error.to_string().contains("resolve annotation asset")
                 || error.to_string().contains("escapes")
+        );
+    }
+
+    #[test]
+    fn multiline_text_resets_cursor_x_on_each_line() {
+        let mut image = RgbaImage::from_pixel(160, 96, Rgba([255, 255, 255, 255]));
+        let mut entry = annotation(AnnotationType::Text);
+        entry.geometry.x = 8.0;
+        entry.geometry.y = 8.0;
+        entry.geometry.width = 144.0;
+        entry.geometry.height = 80.0;
+        entry.style.color = "#000000".into();
+        entry.style.font_size = Some(22.0);
+        entry.text = Some("WWWW\nMMMM".into());
+
+        render_annotations(&mut image, &[entry], 1.0);
+
+        let left_half_line2_ink = (40..84)
+            .flat_map(|y| (8..48).map(move |x| (x, y)))
+            .filter(|&(x, y)| image.get_pixel(x, y).0[0] < 200)
+            .count();
+        assert!(
+            left_half_line2_ink > 20,
+            "second line must align back to left margin, got {left_half_line2_ink} dark pixels"
+        );
+    }
+
+    #[test]
+    fn rotated_text_uses_inverse_sampling_without_holes() {
+        let mut image = RgbaImage::from_pixel(160, 120, Rgba([255, 255, 255, 255]));
+        let mut entry = annotation(AnnotationType::Text);
+        entry.geometry.x = 30.0;
+        entry.geometry.y = 30.0;
+        entry.geometry.width = 100.0;
+        entry.geometry.height = 50.0;
+        entry.geometry.rotation = 33.0;
+        entry.style.color = "#000000".into();
+        entry.style.font_size = Some(36.0);
+        entry.text = Some("III".into());
+
+        render_annotations(&mut image, &[entry], 1.0);
+
+        let dark_pixels = image.pixels().filter(|pixel| pixel[0] < 220).count();
+        assert!(
+            dark_pixels > 80,
+            "expected rotated text ink, got {dark_pixels}"
+        );
+
+        // Forward-mapping holes leave isolated pure-white pixels completely
+        // surrounded by 4-connected dark stroke pixels.
+        let mut isolated_holes = 0usize;
+        for y in 1..119 {
+            for x in 1..159 {
+                if image.get_pixel(x, y).0[0] == 255 {
+                    let dark_neighbors = [
+                        image.get_pixel(x - 1, y).0[0],
+                        image.get_pixel(x + 1, y).0[0],
+                        image.get_pixel(x, y - 1).0[0],
+                        image.get_pixel(x, y + 1).0[0],
+                    ]
+                    .into_iter()
+                    .filter(|&v| v < 120)
+                    .count();
+                    if dark_neighbors == 4 {
+                        isolated_holes += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            isolated_holes, 0,
+            "rotated text must not produce Swiss-cheese holes"
+        );
+    }
+
+    #[test]
+    fn blur_and_pixelate_preserve_bright_rgb_next_to_transparent_pixels() {
+        let mut blur_img = RgbaImage::from_fn(16, 16, |x, _| {
+            if x < 8 {
+                Rgba([255, 255, 255, 255])
+            } else {
+                Rgba([0, 0, 0, 0])
+            }
+        });
+        let mut blur = annotation(AnnotationType::BlurRegion);
+        blur.geometry.x = 4.0;
+        blur.geometry.y = 4.0;
+        blur.geometry.width = 8.0;
+        blur.geometry.height = 8.0;
+        blur.style.blur_radius = 2.0;
+        render_annotations(&mut blur_img, &[blur], 1.0);
+        let seam = blur_img.get_pixel(8, 8).0;
+        assert!(
+            seam[3] > 0 && seam[3] < 255,
+            "expected translucent blur edge: {seam:?}"
+        );
+        assert!(
+            seam[0] >= 250 && seam[1] >= 250 && seam[2] >= 250,
+            "premultiplied blur must stay white instead of darkening into a black halo: {seam:?}"
+        );
+
+        let mut straddle = RgbaImage::from_fn(16, 16, |x, _| {
+            if x < 8 {
+                Rgba([255, 255, 255, 255])
+            } else {
+                Rgba([0, 0, 0, 0])
+            }
+        });
+        let mut pixelate = annotation(AnnotationType::PixelateRegion);
+        pixelate.geometry.x = 4.0;
+        pixelate.geometry.y = 4.0;
+        pixelate.geometry.width = 8.0;
+        pixelate.geometry.height = 8.0;
+        pixelate.style.pixelate_block_size = 16.0;
+        render_annotations(&mut straddle, &[pixelate], 1.0);
+        let mixed = straddle.get_pixel(8, 8).0;
+        assert!(
+            mixed[3] > 100 && mixed[3] < 160,
+            "expected ~50% alpha: {mixed:?}"
+        );
+        assert!(
+            mixed[0] >= 250 && mixed[1] >= 250 && mixed[2] >= 250,
+            "premultiplied pixelate must stay white instead of gray: {mixed:?}"
+        );
+    }
+
+    #[test]
+    fn image_overlay_enforces_scratch_budget_for_resized_buffer() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        RgbaImage::from_pixel(2, 2, Rgba([10, 200, 30, 255]))
+            .save(directory.path().join("tiny.png"))
+            .expect("overlay should save");
+        let mut image = RgbaImage::from_pixel(8, 8, Rgba([255, 255, 255, 255]));
+        let mut entry = annotation(AnnotationType::ImageOverlay);
+        entry.geometry.width = 100.0;
+        entry.geometry.height = 100.0;
+        entry.text = Some("tiny.png".into());
+        // Enough for the 8x8 pixmap (256 B) + 2x2 decoded source (16 B),
+        // but far too small for 100x100 resized + Pixmap (80,000 B).
+        let mut cache = AnnotationAssetCache::with_limit(4096);
+
+        let err = render_annotations_with_assets(
+            &mut image,
+            &[entry],
+            1.0,
+            Some(directory.path()),
+            &mut cache,
+        )
+        .expect_err("oversized overlay resize must be rejected by shared budget");
+
+        assert!(matches!(err, RenderError::MemoryBudgetExceeded(_)));
+    }
+
+    #[test]
+    fn asset_cache_budget_evicts_local_and_external_and_handles_replace() {
+        let unlimited = AnnotationAssetCache::with_budget(0);
+        assert!(unlimited.budget.is_none());
+
+        let mut bounded = AnnotationAssetCache::with_budget(64);
+        assert!(bounded.budget.is_some());
+        let p1 = PathBuf::from("a.png");
+        let p2 = PathBuf::from("b.png");
+        let p3 = PathBuf::from("c.png");
+        // Each 2x2 RGBA image is 16 bytes.
+        assert!(bounded
+            .insert_with_evictor(p1.clone(), RgbaImage::new(2, 2), &mut || false)
+            .is_ok());
+        // Replacing an existing path removes the old bytes before re-inserting.
+        assert!(bounded
+            .insert_with_evictor(p1.clone(), RgbaImage::new(2, 2), &mut || false)
+            .is_ok());
+        assert_eq!(bounded.bytes, 16);
+
+        assert!(bounded
+            .insert_with_evictor(p2.clone(), RgbaImage::new(4, 2), &mut || false)
+            .is_ok());
+        // Touch p1 so p2 becomes the oldest; inserting 4x4 (64 B) evicts both.
+        bounded.touch(&p1);
+        assert!(bounded
+            .insert_with_evictor(p3.clone(), RgbaImage::new(4, 4), &mut || false)
+            .is_ok());
+        assert!(!bounded.contains(&p1));
+        assert!(!bounded.contains(&p2));
+        assert!(bounded.contains(&p3));
+        assert_eq!(bounded.bytes, 64);
+
+        // Shared budget occupied externally: reserve_scratch & insert_with_evictor
+        // call `evict_external` to reclaim external bytes before failing closed.
+        let shared = shared_byte_budget(64);
+        let mut external_hold = Some(reserve_shared_budget(&shared, 48).expect("external reserve"));
+        let mut cache = AnnotationAssetCache::with_shared_budget(shared.clone());
+        let mut external_evictions = 0usize;
+        let _scratch = cache
+            .reserve_scratch_with_evictor(32, &mut || {
+                if external_hold.take().is_some() {
+                    external_evictions += 1;
+                    true
+                } else {
+                    false
+                }
+            })
+            .expect("evicting external bytes should make room for scratch");
+        assert_eq!(external_evictions, 1);
+        drop(_scratch);
+
+        // Insert triggering external eviction, then failing closed when still too large.
+        let mut external_hold = Some(reserve_shared_budget(&shared, 48).expect("external reserve"));
+        assert!(cache
+            .insert_with_evictor(p1.clone(), RgbaImage::new(4, 2), &mut || {
+                external_hold.take().is_some()
+            })
+            .is_ok());
+        assert!(cache.evict_oldest());
+        assert!(!cache.evict_oldest());
+        assert!(cache
+            .insert_with_evictor(p2.clone(), RgbaImage::new(8, 8), &mut || false)
+            .is_err());
+    }
+
+    #[test]
+    fn rotated_watermark_image_watermark_shapes_and_colors_render_cleanly() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        RgbaImage::from_pixel(4, 4, Rgba([10, 180, 240, 255]))
+            .save(directory.path().join("stamp.png"))
+            .expect("stamp should save");
+
+        let mut canvas = RgbaImage::from_pixel(128, 96, Rgba([255, 255, 255, 255]));
+
+        let mut ellipse = annotation(AnnotationType::Ellipse);
+        ellipse.geometry.x = 8.0;
+        ellipse.geometry.y = 8.0;
+        ellipse.geometry.width = 24.0;
+        ellipse.geometry.height = 16.0;
+        ellipse.style.color = "#112233ff".into();
+        ellipse.style.fill_color = Some("#4488cc80".into());
+
+        let mut line = annotation(AnnotationType::Line);
+        line.geometry.points = Some(vec![(4.0, 4.0), (40.0, 20.0)]);
+        line.style.stroke_width = 2.0;
+
+        let mut arrow = annotation(AnnotationType::Arrow);
+        arrow.geometry.points = Some(vec![(10.0, 40.0), (50.0, 40.0)]);
+        arrow.style.stroke_width = 2.0;
+
+        let mut freehand = annotation(AnnotationType::FreehandPath);
+        freehand.geometry.points = Some(vec![(5.0, 60.0), (15.0, 70.0), (30.0, 65.0)]);
+
+        let mut highlight_default = annotation(AnnotationType::Highlight);
+        highlight_default.geometry.x = 60.0;
+        highlight_default.geometry.y = 8.0;
+        highlight_default.geometry.width = 20.0;
+        highlight_default.geometry.height = 12.0;
+
+        let mut highlight_custom = annotation(AnnotationType::Highlight);
+        highlight_custom.geometry.x = 60.0;
+        highlight_custom.geometry.y = 24.0;
+        highlight_custom.geometry.width = 20.0;
+        highlight_custom.geometry.height = 12.0;
+        highlight_custom.style.fill_color = Some("#00ff0080".into());
+
+        let mut rotated_watermark = annotation(AnnotationType::Watermark);
+        rotated_watermark.geometry.x = 8.0;
+        rotated_watermark.geometry.y = 8.0;
+        rotated_watermark.geometry.width = 112.0;
+        rotated_watermark.geometry.height = 80.0;
+        rotated_watermark.geometry.rotation = 25.0;
+        rotated_watermark.style.font_size = Some(14.0);
+        rotated_watermark.style.opacity = 0.4;
+        rotated_watermark.text = Some("DRAFT".into());
+
+        let mut image_watermark = annotation(AnnotationType::Watermark);
+        image_watermark.geometry.x = 90.0;
+        image_watermark.geometry.y = 10.0;
+        image_watermark.geometry.width = 16.0;
+        image_watermark.geometry.height = 16.0;
+        image_watermark.style.opacity = 0.8;
+        image_watermark.text = Some("image:stamp.png".into());
+
+        // Edge cases that must silently no-op instead of panicking or erroring.
+        let mut empty_text = annotation(AnnotationType::Text);
+        empty_text.text = Some(String::new());
+        let mut offscreen_rotated_text = annotation(AnnotationType::Text);
+        offscreen_rotated_text.geometry.x = 500.0;
+        offscreen_rotated_text.geometry.y = 500.0;
+        offscreen_rotated_text.geometry.width = 40.0;
+        offscreen_rotated_text.geometry.height = 20.0;
+        offscreen_rotated_text.geometry.rotation = 30.0;
+        offscreen_rotated_text.text = Some("Offscreen".into());
+        let mut empty_watermark = annotation(AnnotationType::Watermark);
+        empty_watermark.text = None;
+        let mut bad_rect_watermark = annotation(AnnotationType::Watermark);
+        bad_rect_watermark.geometry.width = 0.0;
+        bad_rect_watermark.text = Some("Zero".into());
+        let mut invalid_line = annotation(AnnotationType::Line);
+        invalid_line.geometry.points = Some(vec![(1.0, 1.0)]);
+
+        let annotations = vec![
+            ellipse,
+            line,
+            arrow,
+            freehand,
+            highlight_default,
+            highlight_custom,
+            rotated_watermark,
+            image_watermark,
+            empty_text,
+            offscreen_rotated_text,
+            empty_watermark,
+            bad_rect_watermark,
+            invalid_line,
+        ];
+        let mut cache = AnnotationAssetCache::default();
+        render_annotations_with_assets(
+            &mut canvas,
+            &annotations,
+            1.0,
+            Some(directory.path()),
+            &mut cache,
+        )
+        .expect("mixed annotation suite should render");
+
+        let painted = canvas
+            .pixels()
+            .filter(|pixel| pixel.0 != [255, 255, 255, 255])
+            .count();
+        assert!(painted > 200, "expected painted pixels, got {painted}");
+        assert_eq!(parse_color("#11223380"), Ok([0x11, 0x22, 0x33, 0x80]));
+        assert_eq!(parse_color("#123"), Err(()));
+    }
+
+    #[test]
+    fn validation_bounds_padding_assets_and_cancellation_cover_edge_cases() {
+        // Non-finite and rotated effect rejections.
+        let mut nan_rot = annotation(AnnotationType::Rectangle);
+        nan_rot.geometry.rotation = f64::NAN;
+        assert!(matches!(
+            validate_annotations_for_render(&[nan_rot]),
+            Err(RenderError::Invalid(_))
+        ));
+        for effect in [
+            AnnotationType::BlurRegion,
+            AnnotationType::PixelateRegion,
+            AnnotationType::GenerativeRemoval,
+        ] {
+            let mut rotated = annotation(effect);
+            rotated.geometry.rotation = 15.0;
+            assert!(matches!(
+                validate_annotations_for_render(&[rotated]),
+                Err(RenderError::Invalid(_))
+            ));
+        }
+
+        // Authoritative bounds & stripe padding across geometry types.
+        let mut arrow = annotation(AnnotationType::Arrow);
+        arrow.geometry.points = Some(vec![(10.0, 20.0), (50.0, 20.0)]);
+        arrow.style.stroke_width = 3.0;
+        assert!(authoritative_annotation_bounds(&arrow, 0.0).is_none());
+        assert!(authoritative_annotation_bounds(&arrow, f64::NAN).is_none());
+        let (l, t, r, b) = authoritative_annotation_bounds(&arrow, 1.0).expect("arrow bounds");
+        assert!(l < 10.0 && r > 50.0 && t < 20.0 && b > 20.0);
+
+        let mut bad_points = annotation(AnnotationType::FreehandPath);
+        bad_points.geometry.points = Some(vec![(0.0, 0.0), (f64::NAN, 1.0)]);
+        assert!(authoritative_annotation_bounds(&bad_points, 1.0).is_none());
+        assert_eq!(annotation_stripe_padding(&bad_points, 1.0), 0);
+
+        let mut blur = annotation(AnnotationType::BlurRegion);
+        blur.style.blur_radius = 6.0;
+        assert!(authoritative_annotation_bounds(&blur, 1.0).is_some());
+        assert_eq!(annotation_stripe_padding(&blur, 1.0), 12);
+
+        let mut pix = annotation(AnnotationType::PixelateRegion);
+        pix.style.pixelate_block_size = 5.0;
+        assert!(authoritative_annotation_bounds(&pix, 1.0).is_some());
+        assert_eq!(annotation_stripe_padding(&pix, 1.0), 5);
+
+        let mut removal = annotation(AnnotationType::GenerativeRemoval);
+        removal.geometry.height = 20.0;
+        assert_eq!(
+            annotation_stripe_padding(&removal, 1.0),
+            crate::inpaint::INPAINT_CONTEXT_RADIUS + 20
+        );
+
+        let mut rotated_rect = annotation(AnnotationType::Rectangle);
+        rotated_rect.geometry.width = 40.0;
+        rotated_rect.geometry.height = 10.0;
+        rotated_rect.geometry.rotation = 45.0;
+        assert!(annotation_stripe_padding(&rotated_rect, 1.0) > 10);
+
+        // Asset resolution & overlay error cases.
+        let directory = tempfile::tempdir().expect("temporary directory");
+        assert!(matches!(
+            resolve_asset_path(None, "a.png"),
+            Err(RenderError::Invalid(_))
+        ));
+        assert!(matches!(
+            resolve_asset_path(Some(directory.path()), "/etc/passwd"),
+            Err(RenderError::Invalid(_))
+        ));
+        let mut missing_text = annotation(AnnotationType::ImageOverlay);
+        missing_text.text = None;
+        let mut canvas = RgbaImage::from_pixel(16, 16, Rgba([255, 255, 255, 255]));
+        assert!(matches!(
+            render_annotations_with_assets(
+                &mut canvas,
+                &[missing_text],
+                1.0,
+                Some(directory.path()),
+                &mut AnnotationAssetCache::default(),
+            ),
+            Err(RenderError::Invalid(_))
+        ));
+
+        // Corrupt image asset fails with SourceDecodeFailed.
+        std::fs::write(directory.path().join("corrupt.png"), b"not-a-png")
+            .expect("write corrupt file");
+        let mut corrupt_overlay = annotation(AnnotationType::ImageOverlay);
+        corrupt_overlay.text = Some("corrupt.png".into());
+        assert!(matches!(
+            render_annotations_with_assets(
+                &mut canvas,
+                &[corrupt_overlay],
+                1.0,
+                Some(directory.path()),
+                &mut AnnotationAssetCache::default(),
+            ),
+            Err(RenderError::SourceDecodeFailed { .. })
+        ));
+
+        // Oversized decoded asset fails MemoryBudgetExceeded on insert.
+        RgbaImage::from_pixel(64, 64, Rgba([1, 2, 3, 255]))
+            .save(directory.path().join("big.png"))
+            .expect("save big overlay");
+        let mut big_overlay = annotation(AnnotationType::ImageOverlay);
+        big_overlay.text = Some("big.png".into());
+        let mut tight_cache = AnnotationAssetCache::with_limit(2048);
+        assert!(matches!(
+            render_annotations_with_assets(
+                &mut canvas,
+                &[big_overlay],
+                1.0,
+                Some(directory.path()),
+                &mut tight_cache,
+            ),
+            Err(RenderError::MemoryBudgetExceeded(_))
+        ));
+
+        // Cancellation at entry and mid-loop + empty/zero-scale no-ops.
+        let mut empty_canvas = RgbaImage::new(0, 0);
+        render_annotations_with_assets_at_cancellable(
+            &mut empty_canvas,
+            &[],
+            1.0,
+            None,
+            &mut AnnotationAssetCache::default(),
+            (0.0, 0.0),
+            &mut || false,
+            &mut || false,
+        )
+        .expect("empty canvas is a no-op");
+        assert_eq!(
+            render_annotations_with_assets_at_cancellable(
+                &mut canvas,
+                &[annotation(AnnotationType::Rectangle)],
+                1.0,
+                None,
+                &mut AnnotationAssetCache::default(),
+                (0.0, 0.0),
+                &mut || false,
+                &mut || true,
+            ),
+            Err(RenderError::Cancelled)
+        );
+        let mut checks = 0usize;
+        assert_eq!(
+            render_annotations_with_assets_at_cancellable(
+                &mut canvas,
+                &[
+                    annotation(AnnotationType::Rectangle),
+                    annotation(AnnotationType::SolidRedaction),
+                ],
+                1.0,
+                None,
+                &mut AnnotationAssetCache::default(),
+                (0.0, 0.0),
+                &mut || false,
+                &mut || {
+                    checks += 1;
+                    checks >= 2
+                },
+            ),
+            Err(RenderError::Cancelled)
         );
     }
 }

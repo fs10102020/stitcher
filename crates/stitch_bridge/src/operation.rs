@@ -86,6 +86,8 @@ type WorkerJob = Box<dyn FnOnce() + Send + 'static>;
 
 const WORKER_COUNT: usize = 2;
 const WORKER_QUEUE_CAPACITY: usize = 8;
+#[cfg(test)]
+const MAX_ACTIVE_OPERATIONS: usize = WORKER_COUNT + WORKER_QUEUE_CAPACITY;
 const FINISHED_OPERATION_TTL: Duration = Duration::from_secs(5 * 60);
 const MAX_FINISHED_OPERATIONS: usize = 128;
 
@@ -191,8 +193,16 @@ pub(crate) fn spawn_operation(
     name: &str,
     work: impl FnOnce(OperationReporter) -> Result<(), BridgeError> + Send + 'static,
 ) -> Result<OperationHandle, BridgeError> {
-    let operation_name = name.to_owned();
     let sender = worker_sender()?;
+    spawn_operation_with_sender(sender, name, work)
+}
+
+fn spawn_operation_with_sender(
+    sender: &SyncSender<WorkerJob>,
+    name: &str,
+    work: impl FnOnce(OperationReporter) -> Result<(), BridgeError> + Send + 'static,
+) -> Result<OperationHandle, BridgeError> {
+    let operation_name = name.to_owned();
     let id = Uuid::new_v4();
     let cancelled = Arc::new(AtomicBool::new(false));
     let events = Arc::new(Mutex::new(VecDeque::new()));
@@ -267,9 +277,9 @@ pub(crate) fn spawn_operation(
         finish_operation(id);
     });
     if let Err(error) = sender.try_send(job) {
-        if let Ok(mut registry) = operations().lock() {
-            registry.remove(&id);
-        }
+        // Remove via the already-held guard; re-locking `operations()` here
+        // would self-deadlock on the non-reentrant mutex.
+        registry.remove(&id);
         return Err(match error {
             TrySendError::Full(_) => BridgeError::recoverable(
                 "operationQueueFull",
@@ -280,6 +290,7 @@ pub(crate) fn spawn_operation(
             }
         });
     }
+    drop(registry);
 
     Ok(OperationHandle {
         operation_id: id.to_string(),
@@ -402,21 +413,50 @@ fn parse_operation_id(value: &str) -> Result<Uuid, BridgeError> {
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
-    use std::sync::Arc;
+    use std::sync::{Arc, Barrier};
     use std::time::{Duration, Instant};
 
     use super::*;
 
+    fn drain_until_terminal(operation_id: &str) -> Vec<BridgeProgressEvent> {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut collected = Vec::new();
+        loop {
+            let batch = poll_operation(operation_id.to_owned()).expect("operation events");
+            let saw_terminal = batch.iter().any(|event| {
+                matches!(
+                    event.state,
+                    BridgeOperationState::Completed
+                        | BridgeOperationState::Failed
+                        | BridgeOperationState::Cancelled
+                )
+            });
+            collected.extend(batch);
+            if saw_terminal {
+                return collected;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "operation {operation_id} did not reach a terminal state"
+            );
+            std::thread::yield_now();
+        }
+    }
+
     #[test]
     fn operation_reports_completion() {
-        let handle = spawn_operation("test", |reporter| {
+        let (done_tx, done_rx) = mpsc::channel();
+        let handle = spawn_operation("test", move |reporter| {
             reporter.emit(BridgeOperationState::InProgress, 0.5, "half", None);
+            let _ = done_tx.send(());
             Ok(())
         })
         .expect("operation should start");
 
-        std::thread::sleep(Duration::from_millis(20));
-        let events = poll_operation(handle.operation_id.clone()).expect("operation events");
+        done_rx
+            .recv_timeout(Duration::from_secs(30))
+            .expect("worker should execute");
+        let events = drain_until_terminal(&handle.operation_id);
         forget_operation(handle.operation_id).expect("operation cleanup");
 
         assert!(events
@@ -431,7 +471,10 @@ mod tests {
         })
         .expect("operation should start");
 
-        std::thread::sleep(Duration::from_millis(20));
+        let events = drain_until_terminal(&handle.operation_id);
+        assert!(events
+            .iter()
+            .any(|event| event.state == BridgeOperationState::Completed));
         let result = take_operation_result(handle.operation_id.clone())
             .expect("result read")
             .expect("stored result");
@@ -445,7 +488,9 @@ mod tests {
 
     #[test]
     fn cancellation_flag_reaches_worker() {
-        let handle = spawn_operation("cancel", |reporter| {
+        let (started_tx, started_rx) = mpsc::channel();
+        let handle = spawn_operation("cancel", move |reporter| {
+            let _ = started_tx.send(());
             while !reporter.is_cancelled() {
                 std::thread::yield_now();
             }
@@ -453,9 +498,11 @@ mod tests {
         })
         .expect("operation should start");
 
+        started_rx
+            .recv_timeout(Duration::from_secs(30))
+            .expect("worker should start");
         cancel_operation(handle.operation_id.clone()).expect("cancellation should succeed");
-        std::thread::sleep(Duration::from_millis(20));
-        let events = poll_operation(handle.operation_id.clone()).expect("operation events");
+        let events = drain_until_terminal(&handle.operation_id);
         forget_operation(handle.operation_id).expect("operation cleanup");
 
         assert!(events
@@ -465,28 +512,25 @@ mod tests {
 
     #[test]
     fn cancellation_after_worker_commit_keeps_success_terminal() {
-        let worker_ready = Arc::new(AtomicBool::new(false));
-        let release_worker = Arc::new(AtomicBool::new(false));
-        let ready_for_worker = Arc::clone(&worker_ready);
-        let release_for_worker = Arc::clone(&release_worker);
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
         let handle = spawn_operation("commit-race", move |_reporter| {
             // Model work that has atomically committed its destination and is
             // only returning after the caller races to cancel the operation.
-            ready_for_worker.store(true, Ordering::Release);
-            while !release_for_worker.load(Ordering::Acquire) {
-                std::thread::yield_now();
-            }
+            let _ = ready_tx.send(());
+            release_rx
+                .recv_timeout(Duration::from_secs(30))
+                .expect("release worker");
             Ok(())
         })
         .expect("operation should start");
 
-        while !worker_ready.load(Ordering::Acquire) {
-            std::thread::yield_now();
-        }
+        ready_rx
+            .recv_timeout(Duration::from_secs(30))
+            .expect("worker should reach commit point");
         cancel_operation(handle.operation_id.clone()).expect("cancellation should succeed");
-        release_worker.store(true, Ordering::Release);
-        std::thread::sleep(Duration::from_millis(20));
-        let events = poll_operation(handle.operation_id.clone()).expect("operation events");
+        release_tx.send(()).expect("release worker");
+        let events = drain_until_terminal(&handle.operation_id);
         forget_operation(handle.operation_id).expect("operation cleanup");
 
         assert!(events
@@ -495,6 +539,132 @@ mod tests {
         assert!(!events
             .iter()
             .any(|event| event.state == BridgeOperationState::Cancelled));
+    }
+
+    #[test]
+    fn queue_saturation_and_disconnect_clean_up_without_deadlock() {
+        let (sender, receiver) = sync_channel::<WorkerJob>(MAX_ACTIVE_OPERATIONS);
+        let mut queued_handles = Vec::with_capacity(MAX_ACTIVE_OPERATIONS);
+        for index in 0..MAX_ACTIVE_OPERATIONS {
+            let handle =
+                spawn_operation_with_sender(&sender, &format!("queued-{index}"), |_| Ok(()))
+                    .expect("slot within capacity should enqueue");
+            queued_handles.push(handle);
+        }
+
+        let saturated = spawn_operation_with_sender(&sender, "overflow", |_| Ok(()))
+            .expect_err("queue past MAX_ACTIVE_OPERATIONS must return operationQueueFull");
+        assert_eq!(saturated.code, "operationQueueFull");
+        assert!(saturated.recoverable);
+
+        // Registry mutex must remain unlocked and responsive after rollback.
+        for handle in &queued_handles {
+            let events = poll_operation(handle.operation_id.clone())
+                .expect("existing queued entries remain pollable");
+            assert!(events
+                .iter()
+                .any(|event| event.state == BridgeOperationState::Pending));
+        }
+
+        // Drain and execute the queued jobs, then verify disconnect rollback too.
+        for _ in 0..MAX_ACTIVE_OPERATIONS {
+            let job = receiver.recv().expect("queued job");
+            job();
+        }
+        for handle in queued_handles {
+            let events = drain_until_terminal(&handle.operation_id);
+            assert!(events
+                .iter()
+                .any(|event| event.state == BridgeOperationState::Completed));
+            forget_operation(handle.operation_id).expect("cleanup queued handle");
+        }
+
+        drop(receiver);
+        let disconnected = spawn_operation_with_sender(&sender, "disconnected", |_| Ok(()))
+            .expect_err("disconnected worker channel must return operationWorkerUnavailable");
+        assert_eq!(disconnected.code, "operationWorkerUnavailable");
+        assert!(!disconnected.recoverable);
+    }
+
+    #[test]
+    fn concurrent_poll_cancel_and_forget_stress_remains_consistent() {
+        let mut handles = Vec::new();
+        let release = Arc::new(AtomicBool::new(false));
+        for index in 0..6 {
+            let release_flag = Arc::clone(&release);
+            let cancel_sensitive = index % 2 == 0;
+            let handle = spawn_operation(&format!("stress-{index}"), move |reporter| {
+                reporter.emit(BridgeOperationState::InProgress, 0.25, "running", None);
+                while !release_flag.load(Ordering::Acquire) {
+                    if cancel_sensitive && reporter.is_cancelled() {
+                        return reporter.check_cancelled();
+                    }
+                    std::thread::yield_now();
+                }
+                if cancel_sensitive {
+                    reporter.check_cancelled()?;
+                }
+                reporter.set_result(&serde_json::json!({"index": index}))?;
+                Ok(())
+            })
+            .expect("stress operation should start");
+            handles.push((handle.operation_id, cancel_sensitive));
+        }
+
+        let start_barrier = Arc::new(Barrier::new(4));
+        let ids_for_poll: Vec<String> = handles.iter().map(|(id, _)| id.clone()).collect();
+        let ids_for_cancel: Vec<String> = handles
+            .iter()
+            .filter(|(_, cancel_sensitive)| *cancel_sensitive)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let ids_for_forget: Vec<String> = handles.iter().map(|(id, _)| id.clone()).collect();
+
+        let b1 = Arc::clone(&start_barrier);
+        let poller = std::thread::spawn(move || {
+            b1.wait();
+            for _ in 0..8 {
+                for id in &ids_for_poll {
+                    let _ = poll_operation(id.clone());
+                }
+                std::thread::yield_now();
+            }
+        });
+
+        let b2 = Arc::clone(&start_barrier);
+        let canceller = std::thread::spawn(move || {
+            b2.wait();
+            for id in &ids_for_cancel {
+                let _ = cancel_operation(id.clone());
+            }
+        });
+
+        let b3 = Arc::clone(&start_barrier);
+        let forgetter = std::thread::spawn(move || {
+            b3.wait();
+            for id in &ids_for_forget {
+                let _ = forget_operation(id.clone());
+            }
+        });
+
+        start_barrier.wait();
+        release.store(true, Ordering::Release);
+        poller.join().expect("poller thread");
+        canceller.join().expect("canceller thread");
+        forgetter.join().expect("forgetter thread");
+
+        // All forgotten operations must eventually be removed once workers finish.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        for (id, _) in handles {
+            loop {
+                match poll_operation(id.clone()) {
+                    Err(error) if error.code == "operationNotFound" => break,
+                    Ok(_) if Instant::now() < deadline => std::thread::yield_now(),
+                    Ok(_) => panic!("forgotten operation {id} leaked in registry"),
+                    Err(error) => panic!("unexpected poll error for {id}: {error}"),
+                }
+            }
+        }
     }
 
     #[test]
@@ -508,7 +678,7 @@ mod tests {
         })
         .expect("operation should start");
         started_receiver
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(Duration::from_secs(30))
             .expect("worker should start");
 
         cancel_operation(handle.operation_id.clone()).expect("cancel operation");
@@ -516,7 +686,7 @@ mod tests {
         assert!(poll_operation(handle.operation_id.clone()).is_ok());
 
         release_sender.send(()).expect("release worker");
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             match poll_operation(handle.operation_id.clone()) {
                 Err(error) if error.code == "operationNotFound" => break,

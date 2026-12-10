@@ -186,6 +186,28 @@ void main() {
       expect(controller.state.busy, isFalse);
     },
   );
+
+  test(
+    'WebP export requests .webp extension and forwards ExportFormat.webp',
+    () async {
+      final engine = _ExportGateway();
+      final destination = _ExportDestination();
+      final controller = ExportController();
+      addTearDown(controller.dispose);
+
+      await controller.start(
+        project: _project,
+        format: ExportFormat.webp,
+        engine: engine,
+        destinationService: destination,
+        strings: AppLocalizationsEn(),
+      );
+
+      expect(destination.lastExtension, 'webp');
+      expect(engine.format, ExportFormat.webp);
+      expect(controller.state.completed, isTrue);
+    },
+  );
 }
 
 final _project = ProjectSummary(
@@ -198,6 +220,7 @@ final _project = ProjectSummary(
 
 class _ExportGateway extends UnavailableStitchEngineGateway {
   ExportOptions? options;
+  ExportFormat? format;
   final OperationPhase terminalPhase;
   final String? failureCode;
   final String? message;
@@ -223,6 +246,7 @@ class _ExportGateway extends UnavailableStitchEngineGateway {
     ExportOptions? options,
   }) async* {
     exportCalls += 1;
+    this.format = format;
     this.options = options;
     yield const OperationStatus(
       operationId: 'export-1',
@@ -251,6 +275,7 @@ class _DelayedDestination extends _ExportDestination {
 
 class _ExportDestination implements ExportDestinationService {
   String? finalizedSource;
+  String? lastExtension;
   bool selected = false;
 
   @override
@@ -259,6 +284,7 @@ class _ExportDestination implements ExportDestinationService {
     required String extension,
   }) async {
     selected = true;
+    lastExtension = extension;
     return '/tmp/stitch.png';
   }
 

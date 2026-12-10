@@ -100,8 +100,8 @@ pub(crate) fn coarse_vertical_match_with_support(
                     fine_match::NccSearchOptions {
                         initial_y: estimate_y,
                         initial_x: estimate_x,
-                        search_radius: 5,
-                        sub_step: 2,
+                        search_radius: 3,
+                        sub_step: 1,
                         horizontal_bounds: Some((-horizontal_limit, horizontal_limit)),
                     },
                     scaled_requirements(requirements, level_scale),
@@ -112,8 +112,8 @@ pub(crate) fn coarse_vertical_match_with_support(
                     &pyramid_b[level_index],
                     estimate_y,
                     estimate_x,
-                    5,
-                    2,
+                    3,
+                    1,
                     Some((-horizontal_limit, horizontal_limit)),
                 ))
             };

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:stitcher/l10n/app_localizations.dart';
@@ -8,9 +9,10 @@ import 'package:stitcher_domain/stitcher_domain.dart';
 import 'package:stitcher_platform_api/stitcher_platform_api.dart';
 import 'package:stitcher_widgets/stitcher_widgets.dart';
 
-import '../../application/providers.dart';
-import '../../application/persistence/app_index_repository.dart';
 import '../../application/operation_consumer.dart';
+import '../../application/persistence/app_index_repository.dart';
+import '../../application/providers.dart';
+import '../../design/tokens.dart';
 import '../../design/widgets/app_scaffold.dart';
 import '../composer/composer_screen.dart';
 import '../shared/desktop_image_drop_region.dart';
@@ -30,7 +32,6 @@ final manualImportProvider =
         sharedImageQueueService: services.sharedImageQueueService,
         projectListController: ref.read(projectListProvider.notifier),
         operations: ref.read(processingOperationProvider.notifier),
-        memoryBudgetMiB: ref.read(memoryBudgetMiBProvider),
         enableFloatingDetection: ref.read(floatingUiRemovalEnabledProvider),
         retainOperation: () {
           final link = ref.keepAlive();
@@ -58,7 +59,7 @@ class ManualImportState {
 
   const ManualImportState({
     this.selectedAssets = const [],
-    this.displayName = 'Untitled stitch',
+    this.displayName = '',
     this.phase = OperationPhase.idle,
     this.progress,
     this.statusMessage = '',
@@ -114,6 +115,8 @@ class ManualImportState {
 class ManualImportController extends StateNotifier<ManualImportState> {
   VideoImportCancellationToken? _videoImportToken;
   OperationConsumer<VideoSelectionOperationUpdate>? _videoConsumer;
+  OperationConsumer<OperationStatus>? _analysisConsumer;
+  final Set<String> _pendingTemporarySourceVideos = {};
 
   /// Whether the controller is currently staging recording frames.
   bool get isVideoStaging => state.videoPhase == VideoImportPhase.staging;
@@ -129,7 +132,6 @@ class ManualImportController extends StateNotifier<ManualImportState> {
   final ProjectListController? _projectListController;
   final ProcessingOperationController _operations;
   final VoidCallback Function()? _retainOperation;
-  final int memoryBudgetMiB;
   final bool enableFloatingDetection;
 
   ManualImportController(
@@ -142,7 +144,6 @@ class ManualImportController extends StateNotifier<ManualImportState> {
     ProjectListController? projectListController,
     ProcessingOperationController? operations,
     VoidCallback Function()? retainOperation,
-    this.memoryBudgetMiB = 256,
     this.enableFloatingDetection = true,
   }) : _videoImportService = videoImportService,
        _clipboardImageImportService = clipboardImageImportService,
@@ -157,14 +158,21 @@ class ManualImportController extends StateNotifier<ManualImportState> {
   @override
   void dispose() {
     _videoImportToken?.cancel();
-    unawaited(_videoConsumer?.cancel());
+    unawaited(_videoConsumer?.cancel().catchError((Object _) {}));
+    unawaited(_analysisConsumer?.cancel().catchError((Object _) {}));
     final temporaryPaths = [
       for (final asset in state.selectedAssets)
         if (asset.isTemporary) asset.localPath,
+      ..._pendingTemporarySourceVideos,
     ];
+    _pendingTemporarySourceVideos.clear();
     final temporaryAssetService = _temporaryAssetService;
     if (temporaryPaths.isNotEmpty && temporaryAssetService != null) {
-      unawaited(_releaseTemporaryAssets(state.selectedAssets));
+      unawaited(
+        temporaryAssetService
+            .releaseTemporaryAssets(temporaryPaths)
+            .catchError((Object _) => 0),
+      );
     }
     super.dispose();
   }
@@ -281,7 +289,7 @@ class ManualImportController extends StateNotifier<ManualImportState> {
           statusCode: ImportErrorCode.clipboardMissing,
         );
         state = state.copyWith(
-          errorMessage: 'Copy a PNG or JPEG image, then try again.',
+          errorMessage: 'Copy a PNG, JPEG, or WebP image, then try again.',
           errorCode: 'clipboard_image_missing',
         );
         return;
@@ -322,7 +330,7 @@ class ManualImportController extends StateNotifier<ManualImportState> {
       }
       if (assets.isEmpty) {
         state = state.copyWith(
-          errorMessage: 'Drop PNG or JPEG image files to import them.',
+          errorMessage: 'Drop PNG, JPEG, or WebP image files to import them.',
           errorCode: 'dropped_images_missing',
         );
         return;
@@ -344,51 +352,68 @@ class ManualImportController extends StateNotifier<ManualImportState> {
       engine,
       initialStatusMessage: 'Selecting a screen recording…',
       initialStatusCode: ImportErrorCode.selectingVideo,
-      acquireBatch: (token, onProgress) => importer.pickVideo(
-        cancellationToken: token,
-        onProgress: onProgress,
-      ),
+      acquireBatch: (token, onProgress) =>
+          importer.pickVideo(cancellationToken: token, onProgress: onProgress),
     );
   }
 
   Future<void> importVideoFile(
     StitchEngineGateway engine,
-    String localPath,
-  ) async {
+    String localPath, {
+    bool isTemporarySource = false,
+  }) async {
     if (_operations.isBusy) return;
-    final importer = _videoImportService;
-    if (importer == null) {
-      state = state.copyWith(
-        errorMessage:
-            'Recording staging is unavailable on this platform. Install the media tools or select screenshots manually.',
-        errorCode: 'video_staging_unavailable',
-        statusCode: ImportErrorCode.videoStagingUnavailable,
-        clearInfo: true,
-        videoPhase: VideoImportPhase.idle,
-      );
-      return;
+    if (isTemporarySource) {
+      _pendingTemporarySourceVideos.add(localPath);
     }
-    if (importer is! LocalVideoStagingService) {
-      state = state.copyWith(
-        errorMessage:
-            'Direct import of captured recordings is unavailable on this platform. Use "Import screen recording" or choose images manually.',
-        errorCode: 'video_direct_staging_unsupported',
-        statusCode: ImportErrorCode.videoDirectStagingUnsupported,
-        clearInfo: true,
-        videoPhase: VideoImportPhase.idle,
+    try {
+      final importer = _videoImportService;
+      if (importer == null) {
+        state = state.copyWith(
+          errorMessage:
+              'Recording staging is unavailable on this platform. Install the media tools or select screenshots manually.',
+          errorCode: 'video_staging_unavailable',
+          statusCode: ImportErrorCode.videoStagingUnavailable,
+          clearInfo: true,
+          videoPhase: VideoImportPhase.idle,
+        );
+        return;
+      }
+      if (importer is! LocalVideoStagingService) {
+        state = state.copyWith(
+          errorMessage:
+              'Direct import of captured recordings is unavailable on this platform. Use "Import screen recording" or choose images manually.',
+          errorCode: 'video_direct_staging_unsupported',
+          statusCode: ImportErrorCode.videoDirectStagingUnsupported,
+          clearInfo: true,
+          videoPhase: VideoImportPhase.idle,
+        );
+        return;
+      }
+      await _runVideoImport(
+        engine,
+        initialStatusMessage: 'Extracting recording frames…',
+        initialStatusCode: ImportErrorCode.extractingVideoFrames,
+        acquireBatch: (token, onProgress) => importer.stageVideoFile(
+          localPath,
+          cancellationToken: token,
+          onProgress: onProgress,
+        ),
       );
-      return;
+    } finally {
+      if (isTemporarySource &&
+          _pendingTemporarySourceVideos.remove(localPath)) {
+        final service = _temporaryAssetService;
+        if (service != null) {
+          try {
+            await service.releaseTemporaryAssets([localPath]);
+          } catch (_) {
+            // The staged keyframes are independent; source video cleanup is
+            // best effort.
+          }
+        }
+      }
     }
-    await _runVideoImport(
-      engine,
-      initialStatusMessage: 'Extracting recording frames…',
-      initialStatusCode: ImportErrorCode.extractingVideoFrames,
-      acquireBatch: (token, onProgress) => importer.stageVideoFile(
-        localPath,
-        cancellationToken: token,
-        onProgress: onProgress,
-      ),
-    );
   }
 
   Future<void> _runVideoImport(
@@ -542,17 +567,15 @@ class ManualImportController extends StateNotifier<ManualImportState> {
       _operations.reset();
       final runCount = usableSegments.length;
       state = state.copyWith(
-        displayName: state.displayName == 'Untitled stitch'
+        displayName: state.displayName.trim().isEmpty
             ? batch.displayName
             : state.displayName,
         phase: OperationPhase.idle,
         progress: null,
         statusMessage: '',
         infoMessage: runCount > 1
-            ? 'Detected $runCount scroll runs. Added the longest run '
-                  '(${selectedAssets.length} keyframes); direction changes '
-                  'remain separate so unrelated frames are not stitched.'
-            : 'Added ${selectedAssets.length} stitchable keyframes from the recording.',
+            ? 'Detected $runCount scroll runs.'
+            : 'Added ${selectedAssets.length} stitchable keyframes.',
         infoCode: runCount > 1
             ? 'video_runs_detected'
             : 'video_keyframes_added',
@@ -674,6 +697,7 @@ class ManualImportController extends StateNotifier<ManualImportState> {
   Future<ProjectSummary?> createProject(
     StitchEngineGateway engine, {
     required bool copySourcesIntoProject,
+    String defaultDisplayName = 'Untitled stitch',
   }) async {
     if (state.selectedAssets.isEmpty || _operations.isBusy) return null;
     final releaseRetention = _retainOperation?.call();
@@ -691,11 +715,10 @@ class ManualImportController extends StateNotifier<ManualImportState> {
         for (final asset in state.selectedAssets)
           if (asset.isTemporary) asset.localPath,
       ];
+      final trimmedName = state.displayName.trim();
       final project = await engine.createProject(
         ProjectCreationRequest(
-          displayName: state.displayName.trim().isEmpty
-              ? 'Untitled stitch'
-              : state.displayName.trim(),
+          displayName: trimmedName.isEmpty ? defaultDisplayName : trimmedName,
           sources: [
             for (final asset in state.selectedAssets)
               ProjectSourceDraft(
@@ -719,47 +742,43 @@ class ManualImportController extends StateNotifier<ManualImportState> {
         project,
         processingState: ProjectProcessingState.analyzing,
       );
-      var analysisSucceeded = false;
-      await for (final status in engine.analyzeProject(
-        project.id,
-        options: AnalyzeOptions(
-          memoryBudgetMiB: memoryBudgetMiB,
-          enableFloatingDetection: enableFloatingDetection,
+
+      final consumer = OperationConsumer<OperationStatus>(
+        stream: engine.analyzeProject(
+          project.id,
+          options: AnalyzeOptions(
+            enableFloatingDetection: enableFloatingDetection,
+          ),
         ),
-      )) {
-        _updateOperation(
-          status.message.isEmpty
-              ? OperationStatus(
-                  operationId: status.operationId,
-                  phase: status.phase,
-                  progress: status.progress,
-                  message: 'Analyzing project…',
-                  failureCode: status.failureCode,
-                )
-              : status,
-          statusCode: ImportErrorCode.analyzingProject,
-        );
-        if (status.phase == OperationPhase.succeeded) {
-          analysisSucceeded = true;
-        }
-        if (status.phase == OperationPhase.failed ||
-            status.phase == OperationPhase.cancelled) {
-          throw StitchEngineException(
-            code: status.failureCode ?? 'analysis_failed',
-            message: status.message.isEmpty
-                ? 'Project analysis did not complete.'
-                : status.message,
-            recoverable: true,
+        cancelOperation: engine.cancelOperation,
+        statusOf: (status) => status,
+        onValue: (_) {},
+        onStatus: (status) {
+          _updateOperation(
+            status.message.isEmpty
+                ? OperationStatus(
+                    operationId: status.operationId,
+                    phase: status.phase,
+                    progress: status.progress,
+                    message: 'Analyzing project…',
+                    failureCode: status.failureCode,
+                    recoverable: status.recoverable,
+                    failureDetails: status.failureDetails,
+                  )
+                : status,
+            statusCode: ImportErrorCode.analyzingProject,
           );
-        }
+        },
+        incompleteCode: 'analysis_incomplete',
+        incompleteMessage: 'Project analysis ended without a result.',
+      );
+      _analysisConsumer = consumer;
+      try {
+        await consumer.future;
+      } finally {
+        if (identical(_analysisConsumer, consumer)) _analysisConsumer = null;
       }
-      if (!analysisSucceeded) {
-        throw const StitchEngineException(
-          code: 'analysis_incomplete',
-          message: 'Project analysis ended without a result.',
-          recoverable: true,
-        );
-      }
+
       // Commit the ready index state before acknowledging a native share. A
       // process death after acknowledgement must never leave a durable Rust
       // project undiscoverable from the app index.
@@ -874,11 +893,13 @@ class ManualImportController extends StateNotifier<ManualImportState> {
 class ManualImportScreen extends ConsumerStatefulWidget {
   final List<PlatformAsset> initialAssets;
   final String? initialVideoPath;
+  final bool initialVideoIsTemporary;
 
   const ManualImportScreen({
     super.key,
     this.initialAssets = const [],
     this.initialVideoPath,
+    this.initialVideoIsTemporary = true,
   });
 
   @override
@@ -900,7 +921,11 @@ class _ManualImportScreenState extends ConsumerState<ManualImportScreen> {
       }
       if (widget.initialVideoPath case final String videoPath) {
         unawaited(
-          controller.importVideoFile(ref.read(stitchEngineProvider), videoPath),
+          controller.importVideoFile(
+            ref.read(stitchEngineProvider),
+            videoPath,
+            isTemporarySource: widget.initialVideoIsTemporary,
+          ),
         );
       }
     });
@@ -920,286 +945,339 @@ class _ManualImportScreenState extends ConsumerState<ManualImportScreen> {
     );
     final canImportVideo = services.supports(PlatformCapability.canImportVideo);
 
-    return PopScope(
-      canPop: !operation.canCancel,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && operation.canCancel) {
-          ScaffoldMessenger.of(
-            context,
-          ).showSnackBar(SnackBar(content: Text(strings.importWaitOrCancel)));
-        }
+    return Shortcuts(
+      shortcuts: const {
+        SingleActivator(LogicalKeyboardKey.keyV, control: true):
+            _PasteImageIntent(),
       },
-      child: AppScaffold(
-        title: strings.importImages,
-        body: DesktopImageDropRegion(
-          enabled: services.supports(PlatformCapability.canImportDroppedFiles),
-          dropTargetService: services.fileDropTargetService,
-          onPaths: controller.importExternalPaths,
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final compact =
-                  constraints.maxWidth < StitcherBreakpoints.compact;
-              final headerAndBanners = <Widget>[
-                Text(
-                  strings.importChooseTitle,
-                  style: Theme.of(context).textTheme.headlineSmall,
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  strings.importChooseDescription,
-                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-                ),
-                const SizedBox(height: 20),
-                if (engine.availability != EngineAvailability.ready) ...[
-                  StatusBanner(
-                    title: strings.importProjectUnavailableTitle,
-                    message: EngineStatusLabel.localized(
-                      engine.availability,
-                      () => strings.composerEngineReady,
-                      () => strings.composerEngineUnavailable,
-                    ),
-                    icon: Icons.build_circle_outlined,
-                  ),
-                  const SizedBox(height: 16),
-                ],
-                if (state.errorMessage case final String message) ...[
-                  StatusBanner(
-                    title: strings.importProblemTitle,
-                    message: _localizedImportMessage(
-                      strings,
-                      _importErrorCodeForWire(state.errorCode) ??
-                          state.statusCode ??
-                          ImportErrorCode.unknown,
-                      message,
-                    ),
-                    icon: Icons.error_outline,
-                    isError: true,
-                  ),
-                  const SizedBox(height: 16),
-                ],
-                if (state.infoMessage case final String message) ...[
-                  StatusBanner(
-                    title: strings.importVideoReadyTitle,
-                    message: _localizedImportInfo(strings, state, message),
-                    icon: Icons.video_file_outlined,
-                  ),
-                  const SizedBox(height: 16),
-                ],
-                if (operation.canCancel) ...[
-                  Semantics(
-                    liveRegion: true,
-                    label: _localizedImportMessage(
-                      strings,
-                      state.statusCode ??
-                          _importErrorCodeForWire(operation.failureCode),
-                      operation.message,
-                    ),
-                    value: operation.progress == null
-                        ? null
-                        : strings.commonPercentSemantics(
-                            (operation.progress! * 100).round(),
-                          ),
-                    child: LinearProgressIndicator(value: operation.progress),
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Semantics(
-                          liveRegion: true,
-                          child: Text(
-                            _localizedImportMessage(
-                              strings,
-                              state.statusCode ??
-                                  _importErrorCodeForWire(
-                                    operation.failureCode,
-                                  ),
-                              operation.message,
-                            ),
-                          ),
-                        ),
+      child: Actions(
+        actions: {
+          _PasteImageIntent: CallbackAction<_PasteImageIntent>(
+            onInvoke: (_) {
+              final focused = FocusManager.instance.primaryFocus?.context;
+              final inTextField =
+                  focused?.findAncestorWidgetOfExactType<EditableText>() !=
+                  null;
+              if (!inTextField && canPaste && !operation.canCancel) {
+                unawaited(controller.importClipboardImage());
+              }
+              return null;
+            },
+          ),
+        },
+        child: PopScope(
+          canPop: !operation.canCancel,
+          onPopInvokedWithResult: (didPop, _) {
+            if (!didPop && operation.canCancel) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text(strings.importWaitOrCancel)),
+              );
+            }
+          },
+          child: AppScaffold(
+            title: strings.importImages,
+            body: DesktopImageDropRegion(
+              enabled: services.supports(
+                PlatformCapability.canImportDroppedFiles,
+              ),
+              dropTargetService: services.fileDropTargetService,
+              onPaths: controller.importExternalPaths,
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final compact =
+                      constraints.maxWidth < StitcherBreakpoints.compact;
+                  final statusLabel = _localizedImportMessage(
+                    strings,
+                    state.statusCode ??
+                        _importErrorCodeForWire(operation.failureCode),
+                    operation.message,
+                  );
+                  final headerAndBanners = <Widget>[
+                    Semantics(
+                      header: true,
+                      child: Text(
+                        strings.importChooseTitle,
+                        style: Theme.of(context).textTheme.headlineSmall,
                       ),
-                      if (operation.operationId != null ||
-                          controller.isVideoStaging)
-                        TextButton.icon(
-                          onPressed: () async {
-                            if (controller.isVideoStaging) {
-                              controller.cancelVideoImport();
-                              return;
-                            }
-                            try {
-                              await ref
-                                  .read(processingOperationProvider.notifier)
-                                  .cancel(engine);
-                            } catch (_) {
-                              if (context.mounted) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    content: Text(strings.importCancelFailed),
-                                  ),
-                                );
-                              }
-                            }
-                          },
-                          icon: const Icon(Icons.cancel_outlined),
-                          label: Text(strings.importCancel),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      strings.importChooseDescription,
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+                    if (engine.availability != EngineAvailability.ready) ...[
+                      StatusBanner(
+                        title: strings.importProjectUnavailableTitle,
+                        message: EngineStatusLabel.localized(
+                          engine.availability,
+                          () => strings.composerEngineReady,
+                          () => strings.composerEngineUnavailable,
                         ),
+                        icon: Icons.build_circle_outlined,
+                        liveRegion: false,
+                      ),
+                      const SizedBox(height: 16),
                     ],
-                  ),
-                  const SizedBox(height: 16),
-                ],
-              ];
-              return ConstrainedContent(
-                padding: EdgeInsets.all(compact ? 16 : 24),
-                maxWidth: 900,
-                child: state.selectedAssets.isEmpty
-                    ? SingleChildScrollView(
+                    if (state.errorMessage case final String message) ...[
+                      StatusBanner(
+                        title: strings.importProblemTitle,
+                        message: _localizedImportMessage(
+                          strings,
+                          _importErrorCodeForWire(state.errorCode) ??
+                              state.statusCode ??
+                              ImportErrorCode.unknown,
+                          message,
+                        ),
+                        icon: Icons.error_outline,
+                        isError: true,
+                      ),
+                      const SizedBox(height: 16),
+                    ],
+                    if (state.infoMessage case final String message) ...[
+                      StatusBanner(
+                        title: strings.importVideoReadyTitle,
+                        message: _localizedImportInfo(strings, state, message),
+                        icon: Icons.video_file_outlined,
+                      ),
+                      const SizedBox(height: 16),
+                    ],
+                    if (operation.canCancel) ...[
+                      Semantics(
+                        container: true,
+                        liveRegion: true,
+                        value: operation.progress == null
+                            ? null
+                            : strings.commonPercentSemantics(
+                                (operation.progress! * 100).round(),
+                              ),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            ...headerAndBanners,
-                            _PickImagesCard(
-                              busy: operation.canCancel,
-                              onPressed: operation.canCancel
-                                  ? null
-                                  : controller.pickFiles,
-                              onPaste: canPaste && !operation.canCancel
-                                  ? controller.importClipboardImage
-                                  : null,
-                              onVideo:
-                                  canImportVideo &&
-                                      engine.availability ==
-                                          EngineAvailability.ready &&
-                                      !operation.canCancel
-                                  ? () => controller.importVideo(engine)
-                                  : null,
+                            LinearProgressIndicator(value: operation.progress),
+                            const SizedBox(height: 8),
+                            Row(
+                              children: [
+                                Expanded(child: Text(statusLabel)),
+                                if (operation.operationId != null ||
+                                    controller.isVideoStaging)
+                                  TextButton.icon(
+                                    onPressed: () async {
+                                      if (controller.isVideoStaging) {
+                                        controller.cancelVideoImport();
+                                        return;
+                                      }
+                                      try {
+                                        await ref
+                                            .read(
+                                              processingOperationProvider
+                                                  .notifier,
+                                            )
+                                            .cancel(engine);
+                                      } catch (_) {
+                                        if (context.mounted) {
+                                          ScaffoldMessenger.of(
+                                            context,
+                                          ).showSnackBar(
+                                            SnackBar(
+                                              content: Text(
+                                                strings.importCancelFailed,
+                                              ),
+                                            ),
+                                          );
+                                        }
+                                      }
+                                    },
+                                    icon: const Icon(Icons.cancel_outlined),
+                                    label: Text(strings.importCancel),
+                                  ),
+                              ],
                             ),
                           ],
                         ),
-                      )
-                    : Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          ...headerAndBanners,
-                          TextFormField(
-                            enabled: !operation.canCancel,
-                            initialValue:
-                                state.displayName == 'Untitled stitch'
-                                ? strings.importUntitledProject
-                                : state.displayName,
-                            onChanged: controller.setDisplayName,
-                            decoration: InputDecoration(
-                              labelText: strings.importProjectNameLabel,
-                              helperText: strings.importProjectNameHelper,
-                            ),
-                          ),
-                          const SizedBox(height: 16),
-                          Expanded(
-                            child: ReorderableListView.builder(
-                              buildDefaultDragHandles: true,
-                              itemCount: state.selectedAssets.length,
-                              onReorderItem: controller.reorder,
-                              itemBuilder: (context, index) {
-                                final asset = state.selectedAssets[index];
-                                return TweenAnimationBuilder<double>(
-                                  key: ValueKey(asset.id),
-                                  tween: Tween<double>(begin: 0, end: 1),
-                                  duration: Duration(
-                                    milliseconds: 260 + index * 45,
-                                  ),
-                                  curve: Curves.easeOutCubic,
-                                  builder: (context, value, child) => Opacity(
-                                    opacity: value,
-                                    child: Transform.translate(
-                                      offset: Offset(0, (1 - value) * 16),
-                                      child: child,
-                                    ),
-                                  ),
-                                  child: Card(
-                                    margin: const EdgeInsets.only(bottom: 8),
-                                    child: ListTile(
-                                      leading: CircleAvatar(
-                                        child: Text('${index + 1}'),
-                                      ),
-                                      title: Text(
-                                        asset.displayName,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                      subtitle: Text(
-                                        _assetSummary(asset, strings),
-                                      ),
-                                      trailing: IconButton(
-                                        tooltip: strings.importRemoveTooltip(
-                                          asset.displayName,
-                                        ),
-                                        onPressed: operation.canCancel
-                                            ? null
-                                            : () => controller.remove(asset.id),
-                                        icon: const Icon(Icons.close),
-                                      ),
-                                    ),
-                                  ),
-                                );
-                              },
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-                          _ImportActions(
-                            compact: compact,
-                            busy: operation.canCancel,
-                            canCreate:
-                                engine.availability == EngineAvailability.ready,
-                            onAdd: controller.pickFiles,
-                            onPaste: canPaste
-                                ? controller.importClipboardImage
-                                : null,
-                            onVideo: canImportVideo
-                                ? () => controller.importVideo(engine)
-                                : null,
-                            onReview: () async {
-                              await Navigator.of(context).push(
-                                MaterialPageRoute<void>(
-                                  builder: (_) => ComposerScreen(
-                                    draftSources: state.selectedAssets,
-                                  ),
-                                ),
-                              );
-                            },
-                            onCreate: () async {
-                              final project = await controller.createProject(
-                                engine,
-                                copySourcesIntoProject: copySourcesIntoProject,
-                              );
-                              if (project == null || !context.mounted) return;
-                              ProjectDescriptor? descriptor;
-                              try {
-                                descriptor = await engine.loadProject(
-                                  project.id,
-                                );
-                              } catch (_) {
-                                // The project was analyzed successfully; a descriptor
-                                // refresh is best effort and the editor can still open.
-                              }
-                              if (!context.mounted) return;
-                              ref.read(currentProjectProvider.notifier).state =
-                                  project;
-                              await Navigator.of(context).pushReplacement(
-                                MaterialPageRoute<void>(
-                                  builder: (_) => ComposerScreen(
-                                    project: project,
-                                    descriptor: descriptor,
-                                  ),
-                                ),
-                              );
-                            },
-                          ),
-                        ],
                       ),
-              );
-            },
+                      const SizedBox(height: 16),
+                    ],
+                  ];
+                  return ConstrainedContent(
+                    padding: EdgeInsets.all(compact ? 16 : 24),
+                    maxWidth: 900,
+                    child: state.selectedAssets.isEmpty
+                        ? SingleChildScrollView(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                ...headerAndBanners,
+                                _PickImagesCard(
+                                  busy: operation.canCancel,
+                                  onPressed: operation.canCancel
+                                      ? null
+                                      : controller.pickFiles,
+                                  onPaste: canPaste && !operation.canCancel
+                                      ? controller.importClipboardImage
+                                      : null,
+                                  onVideo:
+                                      canImportVideo &&
+                                          engine.availability ==
+                                              EngineAvailability.ready &&
+                                          !operation.canCancel
+                                      ? () => controller.importVideo(engine)
+                                      : null,
+                                ),
+                              ],
+                            ),
+                          )
+                        : Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              ...headerAndBanners,
+                              TextFormField(
+                                enabled: !operation.canCancel,
+                                initialValue: state.displayName.isEmpty
+                                    ? strings.importUntitledProject
+                                    : state.displayName,
+                                onChanged: controller.setDisplayName,
+                                decoration: InputDecoration(
+                                  labelText: strings.importProjectNameLabel,
+                                  helperText: strings.importProjectNameHelper,
+                                ),
+                              ),
+                              const SizedBox(height: 16),
+                              Expanded(
+                                child: ReorderableListView.builder(
+                                  buildDefaultDragHandles: true,
+                                  itemCount: state.selectedAssets.length,
+                                  onReorderItem: controller.reorder,
+                                  itemBuilder: (context, index) {
+                                    final asset = state.selectedAssets[index];
+                                    final itemDuration =
+                                        StitcherMotion.duration(
+                                          context,
+                                          Duration(
+                                            milliseconds:
+                                                220 + (index.clamp(0, 6) * 35),
+                                          ),
+                                        );
+                                    return TweenAnimationBuilder<double>(
+                                      key: ValueKey(asset.id),
+                                      tween: Tween<double>(begin: 0, end: 1),
+                                      duration: itemDuration,
+                                      curve: Curves.easeOutCubic,
+                                      builder: (context, value, child) =>
+                                          Opacity(
+                                            opacity: value,
+                                            child: Transform.translate(
+                                              offset: Offset(
+                                                0,
+                                                (1 - value) * 12,
+                                              ),
+                                              child: child,
+                                            ),
+                                          ),
+                                      child: Card(
+                                        margin: const EdgeInsets.only(
+                                          bottom: 8,
+                                        ),
+                                        child: ListTile(
+                                          leading: CircleAvatar(
+                                            child: Text(
+                                              strings.commonNumber(index + 1),
+                                            ),
+                                          ),
+                                          title: Text(
+                                            asset.displayName,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                          subtitle: Text(
+                                            _assetSummary(asset, strings),
+                                          ),
+                                          trailing: IconButton(
+                                            tooltip: strings
+                                                .importRemoveTooltip(
+                                                  asset.displayName,
+                                                ),
+                                            onPressed: operation.canCancel
+                                                ? null
+                                                : () => controller.remove(
+                                                    asset.id,
+                                                  ),
+                                            icon: const Icon(Icons.close),
+                                          ),
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+                              _ImportActions(
+                                compact: compact,
+                                busy: operation.canCancel,
+                                canCreate:
+                                    engine.availability ==
+                                    EngineAvailability.ready,
+                                onAdd: controller.pickFiles,
+                                onPaste: canPaste
+                                    ? controller.importClipboardImage
+                                    : null,
+                                onVideo: canImportVideo
+                                    ? () => controller.importVideo(engine)
+                                    : null,
+                                onReview: () async {
+                                  await Navigator.of(context).push(
+                                    MaterialPageRoute<void>(
+                                      builder: (_) => ComposerScreen(
+                                        draftSources: state.selectedAssets,
+                                      ),
+                                    ),
+                                  );
+                                },
+                                onCreate: () async {
+                                  final project = await controller
+                                      .createProject(
+                                        engine,
+                                        copySourcesIntoProject:
+                                            copySourcesIntoProject,
+                                        defaultDisplayName:
+                                            strings.importUntitledProject,
+                                      );
+                                  if (project == null || !context.mounted) {
+                                    return;
+                                  }
+                                  ProjectDescriptor? descriptor;
+                                  try {
+                                    descriptor = await engine.loadProject(
+                                      project.id,
+                                    );
+                                  } catch (_) {
+                                    // The project was analyzed successfully; a
+                                    // descriptor refresh is best effort and the
+                                    // editor can still open.
+                                  }
+                                  if (!context.mounted) return;
+                                  ref
+                                          .read(currentProjectProvider.notifier)
+                                          .state =
+                                      project;
+                                  await Navigator.of(context).pushReplacement(
+                                    MaterialPageRoute<void>(
+                                      builder: (_) => ComposerScreen(
+                                        project: project,
+                                        descriptor: descriptor,
+                                      ),
+                                    ),
+                                  );
+                                },
+                              ),
+                            ],
+                          ),
+                  );
+                },
+              ),
+            ),
           ),
         ),
       ),
@@ -1223,57 +1301,83 @@ class _PickImagesCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final strings = AppLocalizations.of(context);
-    return Semantics(
-      button: true,
-      label: strings.importSelectImagesLabel,
-      child: Card(
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onPressed,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: 200),
-            child: Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (busy)
-                    const CircularProgressIndicator()
-                  else
-                    Icon(
-                      Icons.add_photo_alternate_outlined,
-                      size: 52,
-                      color: Theme.of(context).colorScheme.primary,
-                    ),
-                  const SizedBox(height: 12),
-                  Text(
-                    busy
-                        ? strings.importOpeningPicker
-                        : strings.importSelectImages,
-                    style: Theme.of(context).textTheme.titleMedium,
+    final hasSecondaryActions = onPaste != null || onVideo != null;
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Semantics(
+            button: true,
+            enabled: onPressed != null,
+            label: strings.importSelectImagesLabel,
+            excludeSemantics: true,
+            child: InkWell(
+              onTap: onPressed,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 176),
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      if (busy)
+                        const CircularProgressIndicator()
+                      else
+                        ExcludeSemantics(
+                          child: Icon(
+                            Icons.add_photo_alternate_outlined,
+                            size: 48,
+                            color: Theme.of(context).colorScheme.primary,
+                          ),
+                        ),
+                      const SizedBox(height: 12),
+                      Text(
+                        busy
+                            ? strings.importOpeningPicker
+                            : strings.importSelectImages,
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        strings.importPickerHint,
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 4),
-                  Text(strings.importPickerHint),
-                  if (onPaste != null) ...[
-                    const SizedBox(height: 12),
+                ),
+              ),
+            ),
+          ),
+          if (hasSecondaryActions) ...[
+            const Divider(height: 1),
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 12,
+                runSpacing: 8,
+                children: [
+                  if (onPaste != null)
                     OutlinedButton.icon(
                       onPressed: onPaste,
                       icon: const Icon(Icons.content_paste),
                       label: Text(strings.importPasteImage),
                     ),
-                  ],
-                  if (onVideo != null) ...[
-                    const SizedBox(height: 8),
+                  if (onVideo != null)
                     OutlinedButton.icon(
                       onPressed: onVideo,
                       icon: const Icon(Icons.video_file_outlined),
                       label: Text(strings.importScreenRecording),
                     ),
-                  ],
                 ],
               ),
             ),
-          ),
-        ),
+          ],
+        ],
       ),
     );
   }
@@ -1329,7 +1433,7 @@ class _ImportActions extends StatelessWidget {
       Tooltip(
         message: canCreate
             ? strings.importCreateProject
-            : strings.importRequiresRustBridge,
+            : strings.importRequiresEngine,
         child: FilledButton.icon(
           key: const Key('manual-import-create-project'),
           onPressed: busy || !canCreate ? null : onCreate,
@@ -1338,7 +1442,7 @@ class _ImportActions extends StatelessWidget {
                   dimension: 18,
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
-              : const Icon(Icons.auto_fix_high),
+              : const Icon(Icons.layers_outlined),
           label: Text(strings.importCreateProject),
         ),
       ),
@@ -1359,6 +1463,10 @@ class _ImportActions extends StatelessWidget {
       children: buttons,
     );
   }
+}
+
+class _PasteImageIntent extends Intent {
+  const _PasteImageIntent();
 }
 
 String _assetSummary(PlatformAsset asset, AppLocalizations strings) {
@@ -1430,7 +1538,8 @@ ImportErrorCode? _importErrorCodeForWire(String? code) => switch (code) {
   'clipboard_image_missing' => ImportErrorCode.clipboardMissing,
   'dropped_images_missing' => ImportErrorCode.dropHint,
   'video_import_cancelled' => ImportErrorCode.videoCancelled,
-  'operationCancelled' => ImportErrorCode.videoCancelled,
+  'operationCancelled' ||
+  'operation_cancelled' => ImportErrorCode.videoCancelled,
   'video_frames_insufficient' => ImportErrorCode.videoFramesInsufficient,
   'video_selection_failed' => ImportErrorCode.videoSelectionFailed,
   'video_selection_result_missing' =>

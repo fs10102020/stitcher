@@ -23,13 +23,13 @@ reference for supported source-management actions.
 | `startScreenCapture` | `{maxDurationMs, framesPerSecond, maxWidth, maxHeight, includeAudio}`; foreground-only, max 5 minutes/60 fps/2560 px; Android shows the system MediaProjection consent UI | `{captureId}`; the recording is written to app cache and no frames cross the channel |
 | `stopScreenCapture` | `{captureId}` | `{localPath, displayName, mimeType}` after the MP4 trailer is finalized; the returned path is app-managed and temporary |
 | `cancelScreenCapture` | `{captureId}` | `null`; the active recorder and partial file are deleted |
-| `saveExport` | `{sourcePath, displayName, mimeType?, relativePath?}` | `{uri, displayName, mimeType, relativePath, byteLength}`; API <= 28 fails with `permission_required` until `ensureLegacyExportPermission` reports `granted` |
+| `saveExport` | `{sourcePath, displayName, mimeType?, relativePath?}` | `{uri, displayName, mimeType, relativePath, byteLength}`; supports `image/png`, `image/jpeg`, `image/webp`, and `application/pdf`; API <= 28 fails with `permission_required` until `ensureLegacyExportPermission` reports `granted` |
 | `selectSlicedExportTree` | none | `{treeUri}` after writable SAF folder selection, or `null` when cancelled |
 | `publishSlicedExport` | `{sourceDirectory, treeUri, collectionName}`; source must be app-managed cache output | `{collectionReference, sliceReferences}` in render order |
 | `discardSlicedExport` | `{sourceDirectory}`; app-managed cache output only | `{discarded: true}` |
 | `shareFiles` | `{references: List<String>, text?, subject?}`; references are local paths or granted `content://` URIs | `{launched: true, count}` after the chooser launches |
 | `requestDeleteOriginals` | `{originalReferences: List<String>, permanent?: bool}`; MediaStore URIs only | `{approved, action: "trash"|"delete", count}` after Android 11+ consent |
-| `releaseTemporaryAssets` | `{localPaths: List<String>}` | `{deletedCount, preservedPendingCount}`; unacknowledged share files are preserved |
+| `releaseTemporaryAssets` | `{localPaths: List<String>}` | `{deletedCount, preservedPendingCount}`; accepts app-owned paths under `cache/normalized`, `cache/live-captures`, `cache/stitcher_exports`, and `cache/file_picker`; unacknowledged share files are preserved |
 
 Photo-access `state` is one of `notDetermined`, `denied`, `limited`, or
 `full`. `limited` is reported for Android Selected Photos Access.
@@ -55,7 +55,8 @@ The capability map contains:
 
 ```text
 contractVersion, sdkInt, foregroundOnly, canDiscoverScreenshots,
-canReceiveSharedImages, canSaveToMediaStore, canExportSlicedImages, canShareFiles,
+canReceiveSharedImages, canSaveToMediaStore, requiresLegacyExportPermission,
+legacyExportPermission, canExportSlicedImages, canShareFiles,
 canDeleteOriginalAssets, canImportVideo, canLiveCapture,
 liveCaptureForegroundOnly, liveCaptureAudio, supportsBatchDeleteConsent,
 supportsLimitedPhotoAccess, requiredPhotoPermissions, photoAccess
@@ -72,11 +73,13 @@ MediaProjection and writes H.264/AAC-free MP4 output directly to
 `cache/live-captures/`. The native implementation rejects `includeAudio` with
 `live_capture_audio_unsupported` because enabling microphone/system audio would
 require a separate runtime permission and foreground-service type contract.
-The five-minute duration, 60-fps, 2,560-pixel, and one-active-session limits are
-enforced natively as well as by Dart options. `stopScreenCapture` is the only
-success boundary: it returns after the recorder has released its display and
-written a non-empty file. `cancelScreenCapture` is idempotent from the Dart
-handle and removes partial output.
+The five-minute duration, 60-fps, 2,560-pixel, aspect-preserving even-dimension,
+and one-active-session limits are enforced natively as well as by Dart options.
+`stopScreenCapture` is the only success boundary: it returns after the recorder
+has released its display and written a non-empty, finalized MP4 file.
+`cancelScreenCapture` is idempotent and completes cleanly without throwing from
+Dart's `LiveCaptureHandle.cancel()` while removing partial output; calling
+`stop()` after cancellation throws `live_capture_cancelled`.
 
 ## Android to Dart
 
@@ -108,17 +111,33 @@ Failures are `PlatformException`s. Dart maps unknown native codes to the typed
 {operation, recoverable, sdkInt, contractVersion, ...operationDetails}
 ```
 
-Stable codes include `invalid_arguments`, `permission_required`,
-`permission_denied`, `permission_request_in_progress`,
-`unsupported_media_type`, `unsupported_image_data`, `media_too_large`,
-`unsupported_api`, `deletion_request_in_progress`,
-`shared_images_limit_exceeded`, `persist_uri_permission_failed`, and explicit
-export/share/cache codes. Video failures additionally use `video_decode_failed`
-and `video_frame_encode_failed`. Live capture additionally uses
-`live_capture_in_progress`, `live_capture_not_found`,
-`live_capture_audio_unsupported`, `live_capture_start_failed`, and
-`live_capture_failed`. No native stack trace, provider URI, signing secret,
-or image buffer is included in an error payload.
+All 37 native Kotlin `AndroidMediaErrorCode` wire values (plus 6 Dart adapter
+codes, 43 total in `packages/stitcher_android/lib/stitcher_android.dart`) are
+contract-tested for Kotlin↔Dart parity:
+
+- **Permissions & host**: `invalid_arguments`, `invalid_media_reference`,
+  `permission_required`, `permission_denied`, `permission_request_in_progress`,
+  `host_detached`, `unsupported_api`, `deletion_request_in_progress`,
+  `persist_uri_permission_failed`, `android_media_operation_failed` (plus Dart
+  adapter codes `android_media_plugin_missing`, `android_media_contract_mismatch`,
+  `invalid_project_id`, `android_image_picker_failed`,
+  `android_video_picker_failed`, `media_permission_denied`).
+- **Media, cache & sharing**: `unsupported_media_type`,
+  `unsupported_image_data`, `image_decoder_unavailable`, `media_too_large`,
+  `media_open_failed`, `empty_media`, `cache_unavailable`,
+  `shared_images_limit_exceeded`, `share_cache_unavailable`,
+  `share_source_missing`.
+- **Exports**: `export_source_missing`, `export_insert_failed`,
+  `export_open_failed`, `export_publish_failed`, `export_directory_failed`,
+  `export_name_exhausted`, `invalid_relative_path`.
+- **Recording import**: `video_decode_failed`, `video_frame_encode_failed`,
+  `video_import_cancelled`, `video_staging_quota_exceeded`.
+- **Live capture**: `live_capture_in_progress`, `live_capture_not_found`,
+  `live_capture_audio_unsupported`, `live_capture_start_failed`,
+  `live_capture_failed`, `live_capture_cancelled`.
+
+No native stack trace, provider URI, signing secret, or image buffer is
+included in an error payload.
 
 ## Lifecycle and storage guarantees
 
@@ -126,7 +145,10 @@ or image buffer is included in an error payload.
 - MediaStore observation is registered in `onStart` and removed in `onStop`.
 - No background worker, network permission, or background media scan is used.
 - Import copies are streamed with a 512 MiB per-item safety limit and SHA-256
-  hashing; bitmap decoding is bounds-only.
+  hashing; PNG/JPEG/WebP use bounds-only decoding in Kotlin, while HEIF/AVIF
+  inputs are bounded-transcoded via Android's native decoder to lossless PNG
+  under `cache/normalized/` so Rust receives working-space pixels (or return
+  `image_decoder_unavailable` when the device lacks a native decoder).
 - Recording import uses `MediaMetadataRetriever`, samples strictly increasing
   timestamps at a duration-aware interval with a hard 120-frame ceiling, and
   commits full-resolution PNG frames under `normalized/video-import/` only

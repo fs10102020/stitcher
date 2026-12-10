@@ -2,7 +2,9 @@
 <component type="desktop-application">
   <id>com.crossplatformstitch.Stitcher</id>
   <name>Cross-Platform Stitch</name>
-  <developer_name>Cross-Platform Stitch contributors</developer_name>
+  <developer id="io.github.fs10102020">
+    <name>Cross-Platform Stitch contributors</name>
+  </developer>
   <summary>Align and stitch screenshots into one document</summary>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT</project_license>

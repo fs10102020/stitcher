@@ -103,6 +103,14 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
                 File(activity.cacheDir, "stitcher_sliced_exports"),
                 SLICED_EXPORT_CACHE_TTL_MILLIS,
             )
+            CacheRetention.pruneExpiredFiles(
+                File(activity.cacheDir, "live-captures"),
+                NORMALIZED_CACHE_TTL_MILLIS,
+            )
+            CacheRetention.pruneExpiredFiles(
+                File(activity.cacheDir, "stitcher_exports"),
+                NORMALIZED_CACHE_TTL_MILLIS,
+            )
         }
     }
 
@@ -329,6 +337,11 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
             "The Android host detached before the permission request completed.",
             errorDetails("requestPhotoAccess", recoverable = true),
         )
+        pendingLegacyExportPermissionResult?.error(
+            AndroidMediaErrorCode.HOST_DETACHED,
+            "The Android host detached before the legacy export permission request completed.",
+            errorDetails("ensureLegacyExportPermission", recoverable = true),
+        )
         pendingDeletion?.result?.error(
             AndroidMediaErrorCode.HOST_DETACHED,
             "The Android host detached before the deletion request completed.",
@@ -340,6 +353,7 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
             errorDetails("selectSlicedExportTree", recoverable = true),
         )
         pendingPermissionResult = null
+        pendingLegacyExportPermissionResult = null
         pendingDeletion = null
         pendingSlicedExportTree = null
         pendingScreenCaptureResult?.error(
@@ -361,6 +375,7 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
                 "getCapabilities" -> result.success(capabilitiesPayload())
                 "getIntegrationTestState" -> getIntegrationTestState(call, result)
                 "requestPhotoAccess" -> requestPhotoAccess(result)
+                "ensureLegacyExportPermission" -> ensureLegacyExportPermission(result)
                 "persistUriPermissions" -> persistUriPermissions(call, result)
                 "getPendingSharedImages" -> getPendingSharedImages(call, result)
                 "acknowledgeSharedImages" -> acknowledgeSharedImages(call, result)
@@ -596,11 +611,6 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
                 )
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
                 arrayOf(Manifest.permission.READ_MEDIA_IMAGES)
-            Build.VERSION.SDK_INT <= Build.VERSION_CODES.P ->
-                arrayOf(
-                    Manifest.permission.READ_EXTERNAL_STORAGE,
-                    Manifest.permission.WRITE_EXTERNAL_STORAGE,
-                )
             else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
         }
 
@@ -811,6 +821,7 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
                                 capturedAtEpochMillis = row.capturedAtEpochMillis,
                                 width = row.width,
                                 height = row.height,
+                                orientationDegrees = row.orientationDegrees,
                                 bucketName = row.bucketName,
                                 relativePath = row.relativePath,
                             ),
@@ -1160,7 +1171,13 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
     private fun releaseTemporaryAssets(call: MethodCall, result: MethodChannel.Result) {
         val paths = stringList(arguments(call), "localPaths")
         runIo("releaseTemporaryAssets", result) {
-            val cacheRoot = File(activity.cacheDir, "normalized").canonicalFile
+            val temporaryRoots =
+                listOf(
+                    File(activity.cacheDir, "normalized"),
+                    File(activity.cacheDir, "live-captures"),
+                    File(activity.cacheDir, "stitcher_exports"),
+                    File(activity.cacheDir, "file_picker"),
+                ).mapNotNull { runCatching { it.canonicalFile }.getOrNull() }
             val pendingPaths = synchronized(pendingSharedAssets) {
                 pendingSharedAssets.mapNotNull { it["localPath"] as? String }.toSet()
             }
@@ -1171,7 +1188,7 @@ internal class AndroidMediaBridge(private val activity: MainActivity) {
                     preserved += 1
                     continue
                 }
-                if (deleteNormalizedAsset(path, cacheRoot)) {
+                if (temporaryRoots.any { root -> ManagedCacheFiles.deleteFile(root, path) }) {
                     deleted += 1
                 }
             }

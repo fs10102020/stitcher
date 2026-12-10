@@ -6,14 +6,14 @@
 //! independent of codec implementation details.
 
 use std::fs;
-use std::io::{BufReader, Read};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, NaiveDateTime, Utc};
 use flate2::read::ZlibDecoder;
 use image::metadata::Orientation;
-use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Rgba, RgbaImage};
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, Rgba, RgbaImage};
 use sha2::{Digest, Sha256};
 
 use crate::color::{
@@ -24,6 +24,10 @@ use crate::{FormatError, FormatResult};
 const MAX_COLOR_METADATA_BYTES: usize = MAX_ICC_PROFILE_BYTES + 64 * 1024;
 const MAX_CONTAINER_PROBE_BYTES: usize = 4 * 1024;
 const MAX_AVIF_PROBE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_PNG_STREAMING_DECODER_BYTES: usize = 64 * 1024 * 1024;
+const MAX_DECODE_ALLOC_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_EXIF_SEGMENT_BYTES: usize = 64 * 1024;
+const MAX_JPEG_HEADER_SCAN_BYTES: u64 = 8 * 1024 * 1024;
 /// A decoded RGBA8 image at this bound is at most 256 MiB before decoder
 /// scratch space. This keeps hostile WebP/AVIF dimensions from turning a
 /// header-only import probe into an unbounded allocation on low-memory hosts.
@@ -61,10 +65,26 @@ pub struct ProbedImageMetadata {
 }
 
 /// Read dimensions and MIME from the image signature without decoding pixels.
-/// JPEG orientation is applied to the reported dimensions; PNG is assumed
-/// upright (matching [`decode_image_with_metadata`]).
+/// JPEG and WebP EXIF orientation is applied to the reported dimensions; PNG
+/// is assumed upright (matching [`decode_image_with_metadata`]).
 pub fn probe_image_metadata(path: &Path) -> FormatResult<ProbedImageMetadata> {
-    reject_heif_container(path)?;
+    match classify_isobmff_container(path)? {
+        IsoBmffKind::Heif => {
+            return Err(FormatError::unsupported_format(
+                "heif_decoder_unavailable: this build has no native HEIF decoder; the source was not relabeled as JPEG",
+            ));
+        }
+        IsoBmffKind::Avif => {
+            let (width, height) = probe_avif_dimensions(path)?;
+            validate_image_dimensions(width, height)?;
+            return Ok(ProbedImageMetadata {
+                width,
+                height,
+                mime_type: "image/avif",
+            });
+        }
+        IsoBmffKind::Other => {}
+    }
     let reader = ImageReader::open(path)
         .map_err(|error| FormatError::io(format!("failed to open {}", path.display()), error))?
         .with_guessed_format()
@@ -89,10 +109,10 @@ pub fn probe_image_metadata(path: &Path) -> FormatResult<ProbedImageMetadata> {
         })?
     };
     validate_image_dimensions(width, height)?;
-    let orientation = if format == ImageFormat::Jpeg {
-        read_jpeg_exif(path)?.orientation.unwrap_or(1)
-    } else {
-        1
+    let orientation = match format {
+        ImageFormat::Jpeg => read_jpeg_exif(path)?.orientation.unwrap_or(1),
+        ImageFormat::WebP => read_webp_exif(path)?.orientation.unwrap_or(1),
+        _ => 1,
     };
     let (width, height) = match orientation {
         5..=8 => (height, width),
@@ -108,7 +128,21 @@ pub fn probe_image_metadata(path: &Path) -> FormatResult<ProbedImageMetadata> {
 /// Decode an image using its content signature, normalize its EXIF
 /// orientation, and collect capture metadata.
 pub fn decode_image_with_metadata(path: &Path) -> FormatResult<DecodedImage> {
-    reject_heif_container(path)?;
+    match classify_isobmff_container(path)? {
+        IsoBmffKind::Heif => {
+            return Err(FormatError::unsupported_format(
+                "heif_decoder_unavailable: this build has no native HEIF decoder; the source was not relabeled as JPEG",
+            ));
+        }
+        IsoBmffKind::Avif => {
+            let (width, height) = probe_avif_dimensions(path)?;
+            validate_image_dimensions(width, height)?;
+            return Err(FormatError::unsupported_format(
+                "avif_decoder_unavailable: this build has bounded AVIF probing but no native AV1 decoder",
+            ));
+        }
+        IsoBmffKind::Other => {}
+    }
     let reader = ImageReader::open(path)
         .map_err(|error| FormatError::io(format!("failed to open {}", path.display()), error))?
         .with_guessed_format()
@@ -128,15 +162,29 @@ pub fn decode_image_with_metadata(path: &Path) -> FormatResult<DecodedImage> {
         let (width, height) = probe_avif_dimensions(path)?;
         validate_image_dimensions(width, height)?;
         return Err(FormatError::unsupported_format(
-            "avif_decoder_unavailable: this build has bounded AVIF encoding and probing but no native AV1 decoder",
+            "avif_decoder_unavailable: this build has bounded AVIF probing but no native AV1 decoder",
         ));
     }
-    let decoder = reader.into_decoder().map_err(|error| {
+    let mut decoder = reader.into_decoder().map_err(|error| {
         FormatError::image(format!("failed to decode {}", path.display()), error)
     })?;
     let (width, height) = decoder.dimensions();
     validate_image_dimensions(width, height)?;
-    let exif = read_jpeg_exif(path)?;
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_IMAGE_DIMENSION);
+    limits.max_image_height = Some(MAX_IMAGE_DIMENSION);
+    limits.max_alloc = Some(MAX_DECODE_ALLOC_BYTES);
+    decoder.set_limits(limits).map_err(|error| {
+        FormatError::image(
+            format!("failed to configure decoder limits {}", path.display()),
+            error,
+        )
+    })?;
+    let exif = match format {
+        ImageFormat::Jpeg => read_jpeg_exif(path)?,
+        ImageFormat::WebP => read_webp_exif(path)?,
+        _ => ExifFields::default(),
+    };
     let mut image = DynamicImage::from_decoder(decoder).map_err(|error| {
         FormatError::image(format!("failed to decode {}", path.display()), error)
     })?;
@@ -327,15 +375,14 @@ pub fn color_source_for_path(path: &Path) -> FormatResult<Option<ColorSource>> {
             error,
         )
     })?;
-    let mut signature = [0u8; 8];
+    let mut signature = [0u8; 12];
     let length = file.read(&mut signature).map_err(|error| {
         FormatError::io(
             format!("failed to read color metadata {}", path.display()),
             error,
         )
     })?;
-    if length == signature.len() && signature == [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n']
-    {
+    if length >= 8 && signature[..8] == [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'] {
         let bytes = read_png_metadata(path)?;
         return png_color_source_from_bytes(&bytes);
     }
@@ -344,6 +391,9 @@ pub fn color_source_for_path(path: &Path) -> FormatResult<Option<ColorSource>> {
         return Ok(jpeg_icc_from_bytes(&bytes)?
             .as_deref()
             .map(ColorSource::from_icc));
+    }
+    if length >= 12 && &signature[..4] == b"RIFF" && &signature[8..12] == b"WEBP" {
+        return Ok(read_webp_icc(path)?.as_deref().map(ColorSource::from_icc));
     }
     Ok(None)
 }
@@ -358,7 +408,7 @@ fn normalize_decoded(
     format: ImageFormat,
 ) -> FormatResult<()> {
     let source = match format {
-        ImageFormat::Png | ImageFormat::Jpeg => color_source_for_path(path)?,
+        ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP => color_source_for_path(path)?,
         _ => None,
     };
     let source = source.unwrap_or(ColorSource::Srgb);
@@ -399,6 +449,15 @@ fn read_png_metadata(path: &Path) -> FormatResult<Vec<u8>> {
             error,
         )
     })?;
+    let file_len = file
+        .metadata()
+        .map_err(|error| {
+            FormatError::io(
+                format!("failed to stat PNG metadata {}", path.display()),
+                error,
+            )
+        })?
+        .len();
     let mut signature = [0u8; 8];
     file.read_exact(&mut signature).map_err(|error| {
         FormatError::io(
@@ -412,6 +471,7 @@ fn read_png_metadata(path: &Path) -> FormatResult<Vec<u8>> {
         ));
     }
     let mut bytes = signature.to_vec();
+    let mut position = 8u64;
     loop {
         let mut header = [0u8; 8];
         match file.read_exact(&mut header) {
@@ -423,44 +483,61 @@ fn read_png_metadata(path: &Path) -> FormatResult<Vec<u8>> {
                 return Err(FormatError::io("failed to read PNG color metadata", error));
             }
         }
+        position = position.checked_add(8).ok_or_else(|| {
+            FormatError::metadata("PNG color metadata size overflows this platform")
+        })?;
         let length =
             u32::from_be_bytes(header[..4].try_into().map_err(|_| {
                 FormatError::metadata("PNG color metadata has an invalid chunk length")
             })?) as usize;
-        if &header[4..] == b"IDAT" {
+        let kind = &header[4..8];
+        if kind == b"IDAT" {
             break;
         }
         let chunk_size = length.checked_add(4).ok_or_else(|| {
             FormatError::metadata("PNG color metadata chunk size overflows this platform")
         })?;
-        let total_size = bytes
-            .len()
-            .checked_add(header.len())
-            .ok_or_else(|| {
-                FormatError::metadata("PNG color metadata size overflows this platform")
-            })?
-            .checked_add(chunk_size)
-            .ok_or_else(|| {
-                FormatError::metadata("PNG color metadata size overflows this platform")
-            })?;
-        if total_size > MAX_COLOR_METADATA_BYTES {
-            return Err(FormatError::metadata(
-                "PNG color metadata exceeds the supported size",
-            ));
-        }
-        bytes.extend_from_slice(&header);
-        let mut chunk = vec![0u8; chunk_size];
-        match file.read_exact(&mut chunk) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
+        let next_position = position.checked_add(chunk_size as u64).ok_or_else(|| {
+            FormatError::metadata("PNG color metadata chunk size overflows this platform")
+        })?;
+        let is_color_chunk = matches!(kind, b"iCCP" | b"gAMA" | b"sRGB" | b"cICP");
+        if is_color_chunk {
+            let total_size = bytes
+                .len()
+                .checked_add(header.len())
+                .ok_or_else(|| {
+                    FormatError::metadata("PNG color metadata size overflows this platform")
+                })?
+                .checked_add(chunk_size)
+                .ok_or_else(|| {
+                    FormatError::metadata("PNG color metadata size overflows this platform")
+                })?;
+            if total_size > MAX_COLOR_METADATA_BYTES {
+                return Err(FormatError::metadata(
+                    "PNG color metadata exceeds the supported size",
+                ));
+            }
+            bytes.extend_from_slice(&header);
+            let mut chunk = vec![0u8; chunk_size];
+            match file.read_exact(&mut chunk) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
+                    return Err(FormatError::metadata("PNG color metadata is truncated"));
+                }
+                Err(error) => {
+                    return Err(FormatError::io("failed to read PNG color metadata", error));
+                }
+            }
+            bytes.extend_from_slice(&chunk);
+        } else {
+            if next_position > file_len {
                 return Err(FormatError::metadata("PNG color metadata is truncated"));
             }
-            Err(error) => {
-                return Err(FormatError::io("failed to read PNG color metadata", error));
-            }
+            file.seek(SeekFrom::Start(next_position))
+                .map_err(|error| FormatError::io("failed to skip non-color PNG chunk", error))?;
         }
-        bytes.extend_from_slice(&chunk);
-        if &header[4..] == b"IEND" {
+        position = next_position;
+        if kind == b"IEND" {
             break;
         }
     }
@@ -621,20 +698,27 @@ fn png_color_source_from_bytes(bytes: &[u8]) -> FormatResult<Option<ColorSource>
             FormatError::metadata("PNG color metadata size overflows this platform")
         })?;
     }
-    if let Some(profile) = iccp {
-        return Ok(Some(ColorSource::from_icc(&profile)));
-    }
+    // PNG Third Edition (§11.3.3.1) precedence: cICP overrides iCCP, sRGB,
+    // and gAMA/cHRM so HDR/wide-gamut images with legacy ICC fallbacks retain
+    // their authoritative cICP signal.
     if let Some((primaries, transfer)) = cicp {
-        let hdr = match (primaries, transfer) {
-            (9, 16) => Some(HdrTransfer::Pq),
-            (9, 18) => Some(HdrTransfer::Hlg),
-            (1, 16) => Some(HdrTransfer::PqBt709),
-            (1, 18) => Some(HdrTransfer::HlgBt709),
+        let cicp_source = match (primaries, transfer) {
+            (9, 16) => Some(ColorSource::Hdr(HdrTransfer::Pq)),
+            (9, 18) => Some(ColorSource::Hdr(HdrTransfer::Hlg)),
+            (1, 16) => Some(ColorSource::Hdr(HdrTransfer::PqBt709)),
+            (1, 18) => Some(ColorSource::Hdr(HdrTransfer::HlgBt709)),
+            (12, 16) => Some(ColorSource::Hdr(HdrTransfer::PqDisplayP3)),
+            (12, 18) => Some(ColorSource::Hdr(HdrTransfer::HlgDisplayP3)),
+            (12, 13) => Some(ColorSource::DisplayP3),
+            (1, 13) => Some(ColorSource::Srgb),
             _ => None,
         };
-        if let Some(transfer) = hdr {
-            return Ok(Some(ColorSource::Hdr(transfer)));
+        if let Some(source) = cicp_source {
+            return Ok(Some(source));
         }
+    }
+    if let Some(profile) = iccp {
+        return Ok(Some(ColorSource::from_icc(&profile)));
     }
     if srgb {
         return Ok(Some(ColorSource::Srgb));
@@ -790,7 +874,14 @@ fn validate_image_dimensions(width: u32, height: u32) -> FormatResult<()> {
     Ok(())
 }
 
-fn reject_heif_container(path: &Path) -> FormatResult<()> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IsoBmffKind {
+    Avif,
+    Heif,
+    Other,
+}
+
+fn classify_isobmff_container(path: &Path) -> FormatResult<IsoBmffKind> {
     let mut file = fs::File::open(path)
         .map_err(|error| FormatError::io(format!("failed to open {}", path.display()), error))?;
     let mut header = vec![0u8; MAX_CONTAINER_PROBE_BYTES];
@@ -798,21 +889,44 @@ fn reject_heif_container(path: &Path) -> FormatResult<()> {
         .read(&mut header)
         .map_err(|error| FormatError::io(format!("failed to inspect {}", path.display()), error))?;
     header.truncate(length);
-    if is_heif_ftyp(&header) {
-        return Err(FormatError::unsupported_format(
-            "heif_decoder_unavailable: this build has no native HEIF decoder; the source was not relabeled as JPEG",
-        ));
-    }
-    Ok(())
+    Ok(classify_isobmff_ftyp(&header))
 }
 
-fn is_heif_ftyp(header: &[u8]) -> bool {
+fn classify_isobmff_ftyp(header: &[u8]) -> IsoBmffKind {
     if header.len() < 16 || &header[4..8] != b"ftyp" {
-        return false;
+        return IsoBmffKind::Other;
     }
-    if matches!(&header[8..12], b"avif" | b"avis") {
-        return false;
-    }
+    let raw_size = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
+    let (brand_offset, ftyp_end) = match raw_size {
+        0 => (8usize, header.len()),
+        1 => {
+            if header.len() < 24 {
+                return IsoBmffKind::Other;
+            }
+            let extended = u64::from_be_bytes([
+                header[8], header[9], header[10], header[11], header[12], header[13], header[14],
+                header[15],
+            ]);
+            if extended < 24 {
+                return IsoBmffKind::Other;
+            }
+            (
+                16usize,
+                usize::try_from(extended)
+                    .unwrap_or(header.len())
+                    .min(header.len()),
+            )
+        }
+        size if size < 16 => return IsoBmffKind::Other,
+        size => (8usize, (size as usize).min(header.len())),
+    };
+    let Some(major_brand) = header.get(brand_offset..brand_offset + 4) else {
+        return IsoBmffKind::Other;
+    };
+    let compat_start = brand_offset + 8;
+    let compatible = header.get(compat_start..ftyp_end).unwrap_or(&[]);
+
+    let is_avif_brand = |brand: &[u8]| matches!(brand, b"avif" | b"avis");
     let is_heif_brand = |brand: &[u8]| {
         matches!(
             brand,
@@ -828,12 +942,94 @@ fn is_heif_ftyp(header: &[u8]) -> bool {
                 | b"msf1"
         )
     };
-    is_heif_brand(&header[8..12]) || header[16..].chunks_exact(4).any(is_heif_brand)
+
+    // MIAF AVIF files commonly use `mif1` as major brand and `avif` in the
+    // compatible brands list; check AVIF brands across the bounded `ftyp` box
+    // before falling back to HEIF classification.
+    if is_avif_brand(major_brand) || compatible.chunks_exact(4).any(is_avif_brand) {
+        return IsoBmffKind::Avif;
+    }
+    if is_heif_brand(major_brand) || compatible.chunks_exact(4).any(is_heif_brand) {
+        return IsoBmffKind::Heif;
+    }
+    IsoBmffKind::Other
 }
 
-/// Read AVIF dimensions from the bounded ISO-BMFF `ispe` property without
-/// requiring a native AV1 decoder. The decoder remains a separate capability;
-/// probing must still be content-based and must not allocate the whole file.
+#[derive(Debug, Clone, Copy)]
+enum AvifProperty {
+    Ispe(u32, u32),
+    Irot(u8),
+    Other,
+}
+
+struct IsoBox<'a> {
+    kind: [u8; 4],
+    payload: &'a [u8],
+    next_offset: usize,
+}
+
+fn next_iso_box(bytes: &[u8], offset: usize) -> Option<IsoBox<'_>> {
+    if offset.checked_add(8)? > bytes.len() {
+        return None;
+    }
+    let raw_size = u32::from_be_bytes([
+        bytes[offset],
+        bytes[offset + 1],
+        bytes[offset + 2],
+        bytes[offset + 3],
+    ]);
+    let kind = [
+        bytes[offset + 4],
+        bytes[offset + 5],
+        bytes[offset + 6],
+        bytes[offset + 7],
+    ];
+    let (header_len, box_end) = match raw_size {
+        0 => (8usize, bytes.len()),
+        1 => {
+            if offset.checked_add(16)? > bytes.len() {
+                return None;
+            }
+            let extended = u64::from_be_bytes([
+                bytes[offset + 8],
+                bytes[offset + 9],
+                bytes[offset + 10],
+                bytes[offset + 11],
+                bytes[offset + 12],
+                bytes[offset + 13],
+                bytes[offset + 14],
+                bytes[offset + 15],
+            ]);
+            if extended < 16 {
+                return None;
+            }
+            let size = usize::try_from(extended).ok()?;
+            let end = offset.checked_add(size)?;
+            if end > bytes.len() {
+                return None;
+            }
+            (16usize, end)
+        }
+        size if size < 8 => return None,
+        size => {
+            let end = offset.checked_add(size as usize)?;
+            if end > bytes.len() {
+                return None;
+            }
+            (8usize, end)
+        }
+    };
+    Some(IsoBox {
+        kind,
+        payload: &bytes[offset + header_len..box_end],
+        next_offset: box_end,
+    })
+}
+
+/// Read AVIF dimensions from the bounded ISO-BMFF `meta` -> `pitm` / `iprp`
+/// (`ipco` -> `ispe`/`irot` + `ipma`) box hierarchy without requiring a native
+/// AV1 decoder. The decoder remains a separate capability; probing must still
+/// be content-based and must not allocate the whole file.
 fn probe_avif_dimensions(path: &Path) -> FormatResult<(u32, u32)> {
     let metadata = fs::metadata(path)
         .map_err(|error| FormatError::io("failed to inspect AVIF metadata", error))?;
@@ -844,25 +1040,218 @@ fn probe_avif_dimensions(path: &Path) -> FormatResult<(u32, u32)> {
     file.take(length as u64)
         .read_to_end(&mut bytes)
         .map_err(|error| FormatError::io("failed to read AVIF metadata", error))?;
-    for index in 0..bytes.len().saturating_sub(16) {
-        if bytes.get(index..index + 4) != Some(b"ispe") {
-            continue;
+    parse_avif_dimensions_from_bytes(&bytes)
+}
+
+fn parse_avif_dimensions_from_bytes(bytes: &[u8]) -> FormatResult<(u32, u32)> {
+    const MAX_BOXES: usize = 4_096;
+
+    let mut offset = 0usize;
+    let mut meta_payload = None;
+    for _ in 0..MAX_BOXES {
+        let Some(iso_box) = next_iso_box(bytes, offset) else {
+            break;
+        };
+        if &iso_box.kind == b"meta" {
+            meta_payload = Some(iso_box.payload);
+            break;
         }
-        let Some(width_bytes) = bytes.get(index + 8..index + 12) else {
-            continue;
+        if iso_box.next_offset <= offset {
+            break;
+        }
+        offset = iso_box.next_offset;
+    }
+
+    let Some(meta_payload) = meta_payload.filter(|payload| payload.len() >= 4) else {
+        return Err(FormatError::unsupported_format(
+            "AVIF dimensions are unavailable in the bounded container header",
+        ));
+    };
+
+    // `meta` is a FullBox (1 byte version + 3 bytes flags) followed by child boxes.
+    let meta_children = &meta_payload[4..];
+    let mut primary_item_id: Option<u32> = None;
+    let mut properties: Vec<AvifProperty> = Vec::new();
+    let mut associations: Vec<(u32, Vec<usize>)> = Vec::new();
+
+    let mut meta_cursor = 0usize;
+    for _ in 0..MAX_BOXES {
+        let Some(child) = next_iso_box(meta_children, meta_cursor) else {
+            break;
         };
-        let Some(height_bytes) = bytes.get(index + 12..index + 16) else {
-            continue;
-        };
-        let width = u32::from_be_bytes(width_bytes.try_into().expect("slice length"));
-        let height = u32::from_be_bytes(height_bytes.try_into().expect("slice length"));
-        if width > 0 && height > 0 {
-            return Ok((width, height));
+        match &child.kind {
+            b"pitm" => {
+                if child.payload.len() >= 6 && child.payload[0] == 0 {
+                    primary_item_id = Some(u32::from(u16::from_be_bytes([
+                        child.payload[4],
+                        child.payload[5],
+                    ])));
+                } else if child.payload.len() >= 8 && child.payload[0] != 0 {
+                    primary_item_id = Some(u32::from_be_bytes([
+                        child.payload[4],
+                        child.payload[5],
+                        child.payload[6],
+                        child.payload[7],
+                    ]));
+                }
+            }
+            b"iprp" => {
+                let mut iprp_cursor = 0usize;
+                for _ in 0..MAX_BOXES {
+                    let Some(iprp_child) = next_iso_box(child.payload, iprp_cursor) else {
+                        break;
+                    };
+                    match &iprp_child.kind {
+                        b"ipco" => {
+                            let mut ipco_cursor = 0usize;
+                            for _ in 0..MAX_BOXES {
+                                let Some(prop_box) = next_iso_box(iprp_child.payload, ipco_cursor)
+                                else {
+                                    break;
+                                };
+                                let prop = match &prop_box.kind {
+                                    b"ispe" if prop_box.payload.len() >= 12 => {
+                                        let width = u32::from_be_bytes([
+                                            prop_box.payload[4],
+                                            prop_box.payload[5],
+                                            prop_box.payload[6],
+                                            prop_box.payload[7],
+                                        ]);
+                                        let height = u32::from_be_bytes([
+                                            prop_box.payload[8],
+                                            prop_box.payload[9],
+                                            prop_box.payload[10],
+                                            prop_box.payload[11],
+                                        ]);
+                                        AvifProperty::Ispe(width, height)
+                                    }
+                                    b"irot" if !prop_box.payload.is_empty() => {
+                                        AvifProperty::Irot(prop_box.payload[0] & 0x03)
+                                    }
+                                    _ => AvifProperty::Other,
+                                };
+                                properties.push(prop);
+                                if prop_box.next_offset <= ipco_cursor {
+                                    break;
+                                }
+                                ipco_cursor = prop_box.next_offset;
+                            }
+                        }
+                        b"ipma" => {
+                            parse_ipma_associations(iprp_child.payload, &mut associations);
+                        }
+                        _ => {}
+                    }
+                    if iprp_child.next_offset <= iprp_cursor {
+                        break;
+                    }
+                    iprp_cursor = iprp_child.next_offset;
+                }
+            }
+            _ => {}
+        }
+        if child.next_offset <= meta_cursor {
+            break;
+        }
+        meta_cursor = child.next_offset;
+    }
+
+    // Prefer the `ispe` and `irot` properties bound to the primary item via
+    // `pitm` + `ipma`, avoiding thumbnail items that may appear earlier.
+    if let Some(pid) = primary_item_id {
+        let mut dimensions: Option<(u32, u32)> = None;
+        let mut rotation: u8 = 0;
+        for (item_id, prop_indices) in &associations {
+            if *item_id != pid {
+                continue;
+            }
+            for &prop_index in prop_indices {
+                if let Some(prop) = prop_index
+                    .checked_sub(1)
+                    .and_then(|index| properties.get(index))
+                {
+                    match *prop {
+                        AvifProperty::Ispe(w, h) if w > 0 && h > 0 => dimensions = Some((w, h)),
+                        AvifProperty::Irot(angle) => rotation = angle,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if let Some((w, h)) = dimensions {
+            return Ok(if (rotation & 1) != 0 { (h, w) } else { (w, h) });
         }
     }
-    Err(FormatError::unsupported_format(
-        "AVIF dimensions are unavailable in the bounded container header",
-    ))
+
+    // Fallback when `pitm`/`ipma` is absent: select the largest `ispe` in
+    // `ipco` so a smaller thumbnail property cannot mask the primary image.
+    let best_ispe = properties
+        .iter()
+        .filter_map(|prop| match *prop {
+            AvifProperty::Ispe(w, h) if w > 0 && h > 0 => Some((w, h)),
+            _ => None,
+        })
+        .max_by_key(|&(w, h)| u64::from(w).saturating_mul(u64::from(h)));
+
+    best_ispe.ok_or_else(|| {
+        FormatError::unsupported_format(
+            "AVIF dimensions are unavailable in the bounded container header",
+        )
+    })
+}
+
+fn parse_ipma_associations(payload: &[u8], out: &mut Vec<(u32, Vec<usize>)>) {
+    const MAX_IPMA_ENTRIES: usize = 4_096;
+    if payload.len() < 8 {
+        return;
+    }
+    let version = payload[0];
+    let flags = u32::from_be_bytes([0, payload[1], payload[2], payload[3]]);
+    let large_property_index = (flags & 1) != 0;
+    let entry_count = u32::from_be_bytes([payload[4], payload[5], payload[6], payload[7]]) as usize;
+    let mut cursor = 8usize;
+    for _ in 0..entry_count.min(MAX_IPMA_ENTRIES) {
+        let item_id = if version < 1 {
+            let Some(slice) = payload.get(cursor..cursor + 2) else {
+                break;
+            };
+            cursor += 2;
+            u32::from(u16::from_be_bytes([slice[0], slice[1]]))
+        } else {
+            let Some(slice) = payload.get(cursor..cursor + 4) else {
+                break;
+            };
+            cursor += 4;
+            u32::from_be_bytes([slice[0], slice[1], slice[2], slice[3]])
+        };
+        let Some(&assoc_count) = payload.get(cursor) else {
+            break;
+        };
+        cursor += 1;
+        let mut indices = Vec::with_capacity(usize::from(assoc_count));
+        for _ in 0..assoc_count {
+            if large_property_index {
+                let Some(slice) = payload.get(cursor..cursor + 2) else {
+                    return;
+                };
+                cursor += 2;
+                let prop_index = usize::from(u16::from_be_bytes([slice[0], slice[1]]) & 0x7fff);
+                if prop_index > 0 {
+                    indices.push(prop_index);
+                }
+            } else {
+                let Some(&byte) = payload.get(cursor) else {
+                    return;
+                };
+                cursor += 1;
+                let prop_index = usize::from(byte & 0x7f);
+                if prop_index > 0 {
+                    indices.push(prop_index);
+                }
+            }
+        }
+        out.push((item_id, indices));
+    }
 }
 
 fn apply_orientation(image: &mut DynamicImage, value: u8) {
@@ -910,10 +1299,15 @@ pub fn decode_image_region(
     let color_source = png_color_source(path)?.unwrap_or(ColorSource::Srgb);
     let hdr = matches!(color_source, ColorSource::Hdr(_));
     let transformations = png::Transformations::ALPHA | png::Transformations::EXPAND;
-    let mut decoder =
-        png::Decoder::new(BufReader::new(fs::File::open(path).map_err(|error| {
+    let limits = png::Limits {
+        bytes: MAX_PNG_STREAMING_DECODER_BYTES,
+    };
+    let mut decoder = png::Decoder::new_with_limits(
+        BufReader::new(fs::File::open(path).map_err(|error| {
             FormatError::io(format!("failed to open {}", path.display()), error)
-        })?));
+        })?),
+        limits,
+    );
     decoder.set_transformations(transformations);
     let mut reader = decoder.read_info().map_err(|error| {
         FormatError::encoding(
@@ -923,11 +1317,17 @@ pub fn decode_image_region(
     })?;
     let img_width = reader.info().width;
     let img_height = reader.info().height;
+    validate_image_dimensions(img_width, img_height)?;
     if reader.info().interlaced {
-        return Err(FormatError::unsupported_format(format!(
-            "PNG {} is interlaced; region decoding is unsupported",
-            path.display()
-        )));
+        // Interlaced (Adam7) PNGs cannot be streamed row-by-row without
+        // misreading passes; fall back to the bounded full-frame decoder.
+        drop(reader);
+        let full = decode_image_with_metadata(path)?.image.into_rgba8();
+        let fx = x.min(full.width());
+        let fy = y.min(full.height());
+        let fw = width.min(full.width().saturating_sub(fx));
+        let fh = height.min(full.height().saturating_sub(fy));
+        return Ok(image::imageops::crop_imm(&full, fx, fy, fw, fh).to_image());
     }
     let (color_type, bit_depth) = reader.output_color_type();
     let sixteen_bit = bit_depth == png::BitDepth::Sixteen;
@@ -946,6 +1346,8 @@ pub fn decode_image_region(
     let mut output = RgbaImage::new(width, height);
     if sixteen_bit {
         let end_y = y.saturating_add(height).min(img_height);
+        let mut row16 = vec![0u16; width as usize * 4];
+        let mut row8 = vec![0u8; width as usize * 4];
         for source_y in 0..end_y {
             let row = reader
                 .next_row()
@@ -969,7 +1371,6 @@ pub fn decode_image_region(
             }
             let out_y = source_y - y;
             let samples = row.data();
-            let mut row16 = vec![0u16; width as usize * 4];
             for out_x in 0..width {
                 let rgba = png_row_pixel_region16(samples, color_type, (x + out_x) as usize)?;
                 row16[out_x as usize * 4] = rgba[0];
@@ -977,7 +1378,6 @@ pub fn decode_image_region(
                 row16[out_x as usize * 4 + 2] = rgba[2];
                 row16[out_x as usize * 4 + 3] = rgba[3];
             }
-            let mut row8 = vec![0u8; width as usize * 4];
             match &normalizer {
                 ColorNormalizer::Hdr(transfer) => {
                     normalizer.apply_rgba16_to_rgba8(&row16, &mut row8, *transfer);
@@ -1170,16 +1570,17 @@ struct ExifFields {
 }
 
 fn read_jpeg_exif(path: &Path) -> FormatResult<ExifFields> {
-    // Never load the whole file for a non-JPEG input; the signature check
-    // happens before any allocation.
-    let mut file = fs::File::open(path).map_err(|error| {
+    // Stream JPEG segment headers up to SOS (`0xda`) / EOI (`0xd9`) without
+    // loading scan data or full-file bytes into memory.
+    let file = fs::File::open(path).map_err(|error| {
         FormatError::io(
             format!("failed to open EXIF metadata {}", path.display()),
             error,
         )
     })?;
+    let mut reader = BufReader::new(file);
     let mut signature = [0u8; 2];
-    if let Err(error) = file.read_exact(&mut signature) {
+    if let Err(error) = reader.read_exact(&mut signature) {
         if error.kind() == std::io::ErrorKind::UnexpectedEof {
             return Ok(ExifFields::default());
         }
@@ -1191,47 +1592,164 @@ fn read_jpeg_exif(path: &Path) -> FormatResult<ExifFields> {
     if signature != [0xff, 0xd8] {
         return Ok(ExifFields::default());
     }
-    drop(file);
-    let bytes = fs::read(path).map_err(|error| {
+    let mut scanned = 2u64;
+    while scanned < MAX_JPEG_HEADER_SCAN_BYTES {
+        let mut prefix = [0u8; 1];
+        match reader.read_exact(&mut prefix) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(error) => {
+                return Err(FormatError::io(
+                    format!("failed to read EXIF metadata {}", path.display()),
+                    error,
+                ));
+            }
+        }
+        scanned += 1;
+        if prefix[0] != 0xff {
+            break;
+        }
+        let mut marker = [0u8; 1];
+        loop {
+            match reader.read_exact(&mut marker) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
+                    return Ok(ExifFields::default());
+                }
+                Err(error) => {
+                    return Err(FormatError::io(
+                        format!("failed to read EXIF metadata {}", path.display()),
+                        error,
+                    ));
+                }
+            }
+            scanned += 1;
+            if marker[0] != 0xff {
+                break;
+            }
+            if scanned >= MAX_JPEG_HEADER_SCAN_BYTES {
+                return Ok(ExifFields::default());
+            }
+        }
+        if marker[0] == 0xd9 || marker[0] == 0xda {
+            break;
+        }
+        if marker[0] == 0x01 || (0xd0..=0xd7).contains(&marker[0]) {
+            continue;
+        }
+        let mut length_bytes = [0u8; 2];
+        match reader.read_exact(&mut length_bytes) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(error) => {
+                return Err(FormatError::io(
+                    format!("failed to read EXIF metadata {}", path.display()),
+                    error,
+                ));
+            }
+        }
+        scanned += 2;
+        let length = u16::from_be_bytes(length_bytes) as usize;
+        if length < 2 {
+            break;
+        }
+        let payload_len = length - 2;
+        scanned = scanned.saturating_add(payload_len as u64);
+        if marker[0] == 0xe1 && payload_len <= MAX_EXIF_SEGMENT_BYTES {
+            let mut payload = vec![0u8; payload_len];
+            match reader.read_exact(&mut payload) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => break,
+                Err(error) => {
+                    return Err(FormatError::io(
+                        format!("failed to read EXIF metadata {}", path.display()),
+                        error,
+                    ));
+                }
+            }
+            if payload.starts_with(b"Exif\0\0") {
+                return parse_tiff(&payload[6..]).ok_or_else(|| {
+                    FormatError::metadata(format!("invalid EXIF metadata in {}", path.display()))
+                });
+            }
+        } else {
+            let skip = i64::try_from(payload_len).map_err(|_| {
+                FormatError::metadata(format!("invalid JPEG segment size in {}", path.display()))
+            })?;
+            reader.seek(SeekFrom::Current(skip)).map_err(|error| {
+                FormatError::io(
+                    format!("failed to skip JPEG segment {}", path.display()),
+                    error,
+                )
+            })?;
+        }
+    }
+    Ok(ExifFields::default())
+}
+
+fn read_webp_exif(path: &Path) -> FormatResult<ExifFields> {
+    let file = fs::File::open(path).map_err(|error| {
         FormatError::io(
-            format!("failed to read EXIF metadata {}", path.display()),
+            format!("failed to open WebP EXIF metadata {}", path.display()),
             error,
         )
     })?;
-    let mut cursor = 2usize;
-    while cursor + 4 <= bytes.len() {
-        if bytes[cursor] != 0xff {
-            break;
-        }
-        while cursor < bytes.len() && bytes[cursor] == 0xff {
-            cursor += 1;
-        }
-        let Some(marker) = bytes.get(cursor).copied() else {
-            break;
-        };
-        cursor += 1;
-        if marker == 0xd9 || marker == 0xda {
-            break;
-        }
-        if marker == 0x01 || (0xd0..=0xd7).contains(&marker) {
-            continue;
-        }
-        let Some(length_bytes) = bytes.get(cursor..cursor + 2) else {
-            break;
-        };
-        let length = u16::from_be_bytes([length_bytes[0], length_bytes[1]]) as usize;
-        if length < 2 || cursor + length > bytes.len() {
-            break;
-        }
-        let payload = &bytes[cursor + 2..cursor + length];
-        if marker == 0xe1 && payload.starts_with(b"Exif\0\0") {
-            return parse_tiff(&payload[6..]).ok_or_else(|| {
-                FormatError::metadata(format!("invalid EXIF metadata in {}", path.display()))
-            });
-        }
-        cursor += length;
+    let mut decoder =
+        image::codecs::webp::WebPDecoder::new(BufReader::new(file)).map_err(|error| {
+            FormatError::image(
+                format!("failed to inspect WebP metadata {}", path.display()),
+                error,
+            )
+        })?;
+    let Some(raw) = decoder.exif_metadata().map_err(|error| {
+        FormatError::image(
+            format!("failed to read WebP EXIF metadata {}", path.display()),
+            error,
+        )
+    })?
+    else {
+        return Ok(ExifFields::default());
+    };
+    if raw.len() > MAX_COLOR_METADATA_BYTES {
+        return Err(FormatError::metadata(
+            "WebP EXIF metadata exceeds the supported size",
+        ));
     }
-    Ok(ExifFields::default())
+    let tiff = raw.strip_prefix(b"Exif\0\0").unwrap_or(&raw);
+    parse_tiff(tiff).ok_or_else(|| {
+        FormatError::metadata(format!("invalid WebP EXIF metadata in {}", path.display()))
+    })
+}
+
+fn read_webp_icc(path: &Path) -> FormatResult<Option<Vec<u8>>> {
+    let file = fs::File::open(path).map_err(|error| {
+        FormatError::io(
+            format!("failed to open WebP ICC metadata {}", path.display()),
+            error,
+        )
+    })?;
+    let mut decoder =
+        image::codecs::webp::WebPDecoder::new(BufReader::new(file)).map_err(|error| {
+            FormatError::image(
+                format!("failed to inspect WebP metadata {}", path.display()),
+                error,
+            )
+        })?;
+    let Some(profile) = decoder.icc_profile().map_err(|error| {
+        FormatError::image(
+            format!("failed to read WebP ICC metadata {}", path.display()),
+            error,
+        )
+    })?
+    else {
+        return Ok(None);
+    };
+    if profile.len() > MAX_ICC_PROFILE_BYTES {
+        return Err(FormatError::metadata(
+            "embedded ICC profile exceeds the supported size",
+        ));
+    }
+    Ok(Some(profile))
 }
 
 #[derive(Clone, Copy)]
@@ -1412,16 +1930,23 @@ mod tests {
     }
 
     #[test]
-    fn region_decode_rejects_interlaced_png_instead_of_misreading_passes() {
+    fn region_decode_falls_back_cleanly_for_interlaced_png() {
         let directory = tempdir().expect("tempdir");
         let path = directory.path().join("interlaced.png");
-        // 1x1 grayscale interlaced PNG: IHDR interlace flag is 1 (Adam7).
+        // 2x2 grayscale Adam7 interlaced PNG with four distinct pixels:
+        // (0,0)=10, (1,0)=20, (0,1)=30, (1,1)=40.
         std::fs::write(&path, interlaced_png_bytes()).expect("write interlaced png");
 
-        let error = decode_image_region(&path, 0, 0, 1, 1)
-            .expect_err("interlaced PNG region decode must be rejected");
+        let full = decode_image_with_metadata(&path)
+            .expect("full decode interlaced png")
+            .image
+            .into_rgba8();
+        let region = decode_image_region(&path, 1, 1, 1, 1)
+            .expect("interlaced PNG region decode must fall back cleanly");
 
-        assert!(error.to_string().contains("interlaced"));
+        assert_eq!(region.dimensions(), (1, 1));
+        assert_eq!(region.get_pixel(0, 0).0, [40, 40, 40, 255]);
+        assert_eq!(region.get_pixel(0, 0), full.get_pixel(1, 1));
     }
 
     #[test]
@@ -1438,13 +1963,14 @@ mod tests {
         assert_eq!(region.get_pixel(0, 0).0, [10, 20, 30, 255]);
     }
 
-    /// Minimal 1x1 8-bit grayscale PNG with interlace method Adam7.
+    /// Minimal valid 2x2 8-bit grayscale PNG with interlace method Adam7:
+    /// pass 1 -> (0,0)=10, pass 6 -> (1,0)=20, pass 7 -> (0,1)=30, (1,1)=40.
     fn interlaced_png_bytes() -> Vec<u8> {
         const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'];
         let ihdr = {
             let mut data = Vec::new();
-            data.extend_from_slice(&1u32.to_be_bytes()); // width
-            data.extend_from_slice(&1u32.to_be_bytes()); // height
+            data.extend_from_slice(&2u32.to_be_bytes()); // width
+            data.extend_from_slice(&2u32.to_be_bytes()); // height
             data.push(8); // bit depth
             data.push(0); // color type: grayscale
             data.push(0); // compression
@@ -1452,12 +1978,7 @@ mod tests {
             data.push(1); // interlace: Adam7
             data
         };
-        let idat = {
-            // zlib stream (deflate, no compression) of filter byte + one pixel.
-            let mut data = Vec::new();
-            data.extend_from_slice(&[0x78, 0x01, 0x01, 0x01, 0x00, 0xfb, 0xff, 0x12, 0x00]);
-            data
-        };
+        let idat = deflate(&[0, 10, 0, 20, 0, 30, 40]);
         let mut output = SIGNATURE.to_vec();
         let empty: &[u8] = &[];
         for (kind, data) in [
@@ -2104,6 +2625,297 @@ mod tests {
         assert!(
             clipped_channels >= 6,
             "expected at least six out-of-gamut channels, got {clipped_channels}"
+        );
+    }
+
+    #[test]
+    fn png_cicp_precedes_iccp_and_supports_display_p3() {
+        let reference_dir =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/color-reference");
+        let profile_bytes =
+            fs::read(reference_dir.join("adobe-rgb.icc")).expect("adobe-rgb.icc fixture");
+        let mut iccp = b"AdobeRGB\0\0".to_vec();
+        iccp.extend_from_slice(&deflate(&profile_bytes));
+        let rows = deflate(&[0, 200, 40, 20, 255]);
+
+        // PNG 3rd Edition specifies cICP overrides iCCP, sRGB, and gAMA.
+        let p3_sdr = png_with_chunks(
+            1,
+            1,
+            8,
+            &rows,
+            &[(&b"iCCP"[..], &iccp), (&b"cICP"[..], &[12, 13, 0, 1])],
+        );
+        assert_eq!(
+            png_color_source_from_bytes(&p3_sdr).expect("parse cICP + iCCP"),
+            Some(ColorSource::DisplayP3)
+        );
+
+        let p3_pq = png_with_chunks(1, 1, 8, &rows, &[(&b"cICP"[..], &[12, 16, 0, 1])]);
+        assert_eq!(
+            png_color_source_from_bytes(&p3_pq).expect("parse P3 PQ cICP"),
+            Some(ColorSource::Hdr(HdrTransfer::PqDisplayP3))
+        );
+
+        let p3_hlg = png_with_chunks(1, 1, 8, &rows, &[(&b"cICP"[..], &[12, 18, 0, 1])]);
+        assert_eq!(
+            png_color_source_from_bytes(&p3_hlg).expect("parse P3 HLG cICP"),
+            Some(ColorSource::Hdr(HdrTransfer::HlgDisplayP3))
+        );
+
+        let srgb_cicp = png_with_chunks(
+            1,
+            1,
+            8,
+            &rows,
+            &[(&b"iCCP"[..], &iccp), (&b"cICP"[..], &[1, 13, 0, 1])],
+        );
+        assert_eq!(
+            png_color_source_from_bytes(&srgb_cicp).expect("parse sRGB cICP"),
+            Some(ColorSource::Srgb)
+        );
+    }
+
+    #[test]
+    fn png_metadata_reader_skips_large_non_color_chunks_before_idat() {
+        let directory = tempdir().expect("tempdir");
+        let path = directory.path().join("large-text-chunk.png");
+        let rows = deflate(&[0, 10, 20, 30, 255]);
+        let large_text = vec![b'x'; MAX_COLOR_METADATA_BYTES + 128 * 1024];
+        let bytes = png_with_chunks(
+            1,
+            1,
+            8,
+            &rows,
+            &[(&b"tEXt"[..], &large_text), (&b"cICP"[..], &[12, 13, 0, 1])],
+        );
+        fs::write(&path, bytes).expect("write PNG");
+
+        let source = color_source_for_path(&path).expect("non-color tEXt must be skipped");
+        assert_eq!(source, Some(ColorSource::DisplayP3));
+    }
+
+    #[test]
+    fn isobmff_classifier_respects_ftyp_bounds_and_miaf_avif() {
+        // MIAF AVIF container: major brand `mif1` with compatible brand `avif`.
+        let mut miaf_avif = Vec::new();
+        miaf_avif.extend_from_slice(&24u32.to_be_bytes());
+        miaf_avif.extend_from_slice(b"ftypmif1");
+        miaf_avif.extend_from_slice(&0u32.to_be_bytes());
+        miaf_avif.extend_from_slice(b"miafavif");
+        assert_eq!(classify_isobmff_ftyp(&miaf_avif), IsoBmffKind::Avif);
+
+        // Non-HEIF container whose `mdat` payload happens to contain `heic`
+        // bytes after the bounded `ftyp` box must not be misclassified.
+        let mut mp4_with_heic_payload = Vec::new();
+        mp4_with_heic_payload.extend_from_slice(&20u32.to_be_bytes());
+        mp4_with_heic_payload.extend_from_slice(b"ftypisom");
+        mp4_with_heic_payload.extend_from_slice(&0u32.to_be_bytes());
+        mp4_with_heic_payload.extend_from_slice(b"iso2");
+        mp4_with_heic_payload.extend_from_slice(&16u32.to_be_bytes());
+        mp4_with_heic_payload.extend_from_slice(b"mdatheicxxxx");
+        assert_eq!(
+            classify_isobmff_ftyp(&mp4_with_heic_payload),
+            IsoBmffKind::Other
+        );
+
+        let mut heif = Vec::new();
+        heif.extend_from_slice(&20u32.to_be_bytes());
+        heif.extend_from_slice(b"ftypheic");
+        heif.extend_from_slice(&0u32.to_be_bytes());
+        heif.extend_from_slice(b"mif1");
+        assert_eq!(classify_isobmff_ftyp(&heif), IsoBmffKind::Heif);
+    }
+
+    fn iso_box(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(8 + payload.len());
+        out.extend_from_slice(&((8 + payload.len()) as u32).to_be_bytes());
+        out.extend_from_slice(kind);
+        out.extend_from_slice(payload);
+        out
+    }
+
+    #[test]
+    fn avif_box_parser_uses_primary_item_and_irot_ignoring_thumbnails() {
+        let mut ftyp_payload = Vec::new();
+        ftyp_payload.extend_from_slice(b"mif1");
+        ftyp_payload.extend_from_slice(&0u32.to_be_bytes());
+        ftyp_payload.extend_from_slice(b"avif");
+        let ftyp = iso_box(b"ftyp", &ftyp_payload);
+
+        // `pitm` version 0 pointing to primary item ID 2.
+        let pitm = iso_box(b"pitm", &[0, 0, 0, 0, 0, 2]);
+
+        // Property 1: thumbnail 64x48; Property 2: primary 320x200; Property 3: irot 90 deg CCW.
+        let mut ispe_thumb = vec![0, 0, 0, 0];
+        ispe_thumb.extend_from_slice(&64u32.to_be_bytes());
+        ispe_thumb.extend_from_slice(&48u32.to_be_bytes());
+        let mut ispe_primary = vec![0, 0, 0, 0];
+        ispe_primary.extend_from_slice(&320u32.to_be_bytes());
+        ispe_primary.extend_from_slice(&200u32.to_be_bytes());
+
+        let mut ipco_payload = Vec::new();
+        ipco_payload.extend_from_slice(&iso_box(b"ispe", &ispe_thumb));
+        ipco_payload.extend_from_slice(&iso_box(b"ispe", &ispe_primary));
+        ipco_payload.extend_from_slice(&iso_box(b"irot", &[1]));
+
+        // `ipma` version 0, flags 0, 2 entries:
+        // item 1 -> [prop 1 (essential)], item 2 -> [prop 2 (essential), prop 3 (essential)]
+        let mut ipma_payload = vec![0, 0, 0, 0];
+        ipma_payload.extend_from_slice(&2u32.to_be_bytes());
+        ipma_payload.extend_from_slice(&1u16.to_be_bytes());
+        ipma_payload.push(1);
+        ipma_payload.push(0x80 | 1);
+        ipma_payload.extend_from_slice(&2u16.to_be_bytes());
+        ipma_payload.push(2);
+        ipma_payload.push(0x80 | 2);
+        ipma_payload.push(0x80 | 3);
+
+        let mut iprp_payload = Vec::new();
+        iprp_payload.extend_from_slice(&iso_box(b"ipco", &ipco_payload));
+        iprp_payload.extend_from_slice(&iso_box(b"ipma", &ipma_payload));
+
+        let mut meta_payload = vec![0, 0, 0, 0];
+        meta_payload.extend_from_slice(&pitm);
+        meta_payload.extend_from_slice(&iso_box(b"iprp", &iprp_payload));
+
+        let mut avif_bytes = Vec::new();
+        avif_bytes.extend_from_slice(&ftyp);
+        avif_bytes.extend_from_slice(&iso_box(b"meta", &meta_payload));
+
+        assert_eq!(
+            parse_avif_dimensions_from_bytes(&avif_bytes).expect("parse AVIF dimensions"),
+            (200, 320)
+        );
+
+        let directory = tempdir().expect("tempdir");
+        let path = directory.path().join("miaf.avif");
+        fs::write(&path, avif_bytes).expect("write AVIF");
+        let probed = probe_image_metadata(&path).expect("probe MIAF AVIF");
+        assert_eq!((probed.width, probed.height), (200, 320));
+        assert_eq!(probed.mime_type, "image/avif");
+
+        let error = decode_image_with_metadata(&path)
+            .expect_err("AVIF decode without native AV1 decoder must fail explicitly");
+        assert!(error.to_string().contains("avif_decoder_unavailable"));
+    }
+
+    fn append_riff_chunk(out: &mut Vec<u8>, fourcc: &[u8; 4], payload: &[u8]) {
+        out.extend_from_slice(fourcc);
+        out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        out.extend_from_slice(payload);
+        if (payload.len() & 1) != 0 {
+            out.push(0);
+        }
+    }
+
+    fn build_extended_webp(
+        image: &RgbaImage,
+        icc_profile: Option<&[u8]>,
+        exif_tiff: Option<&[u8]>,
+    ) -> Vec<u8> {
+        let mut simple = Vec::new();
+        DynamicImage::ImageRgba8(image.clone())
+            .write_to(&mut Cursor::new(&mut simple), ImageFormat::WebP)
+            .expect("encode lossless WebP");
+        assert_eq!(&simple[0..4], b"RIFF");
+        assert_eq!(&simple[8..12], b"WEBP");
+        let image_chunk = &simple[12..];
+
+        let mut flags = 0u8;
+        if icc_profile.is_some() {
+            flags |= 0b0010_0000;
+        }
+        if exif_tiff.is_some() {
+            flags |= 0b0000_1000;
+        }
+        let width_minus_1 = image.width() - 1;
+        let height_minus_1 = image.height() - 1;
+        let mut vp8x = Vec::with_capacity(10);
+        vp8x.extend_from_slice(&[flags, 0, 0, 0]);
+        vp8x.extend_from_slice(&width_minus_1.to_le_bytes()[..3]);
+        vp8x.extend_from_slice(&height_minus_1.to_le_bytes()[..3]);
+
+        let mut body = Vec::new();
+        body.extend_from_slice(b"WEBP");
+        append_riff_chunk(&mut body, b"VP8X", &vp8x);
+        if let Some(icc) = icc_profile {
+            append_riff_chunk(&mut body, b"ICCP", icc);
+        }
+        body.extend_from_slice(image_chunk);
+        if (image_chunk.len() & 1) != 0 {
+            body.push(0);
+        }
+        if let Some(exif) = exif_tiff {
+            append_riff_chunk(&mut body, b"EXIF", exif);
+        }
+
+        let mut riff = Vec::with_capacity(8 + body.len());
+        riff.extend_from_slice(b"RIFF");
+        riff.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        riff.extend_from_slice(&body);
+        riff
+    }
+
+    #[test]
+    fn webp_decoder_applies_exif_orientation_and_icc_profile() {
+        let reference_dir =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/color-reference");
+        let adobe_icc =
+            fs::read(reference_dir.join("adobe-rgb.icc")).expect("adobe-rgb.icc fixture");
+
+        let mut img = RgbaImage::from_pixel(4, 2, Rgba([20, 180, 40, 255]));
+        img.put_pixel(0, 0, Rgba([210, 40, 20, 255]));
+
+        // Minimal little-endian TIFF with IFD0 orientation = 6 (Rotate90 CW).
+        let mut tiff = Vec::new();
+        tiff.extend_from_slice(b"II\x2a\x00\x08\x00\x00\x00");
+        tiff.extend_from_slice(&1u16.to_le_bytes());
+        tiff.extend_from_slice(&0x0112u16.to_le_bytes());
+        tiff.extend_from_slice(&3u16.to_le_bytes());
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&6u16.to_le_bytes());
+        tiff.extend_from_slice(&[0, 0]);
+        tiff.extend_from_slice(&0u32.to_le_bytes());
+
+        let directory = tempdir().expect("tempdir");
+        let profiled_path = directory.path().join("oriented-icc.webp");
+        let plain_path = directory.path().join("oriented-plain.webp");
+        fs::write(
+            &profiled_path,
+            build_extended_webp(&img, Some(&adobe_icc), Some(&tiff)),
+        )
+        .expect("write profiled WebP");
+        fs::write(&plain_path, build_extended_webp(&img, None, Some(&tiff)))
+            .expect("write plain WebP");
+
+        let probed = probe_image_metadata(&profiled_path).expect("probe oriented WebP");
+        assert_eq!((probed.width, probed.height), (2, 4));
+        assert_eq!(probed.mime_type, "image/webp");
+        assert!(matches!(
+            color_source_for_path(&profiled_path).expect("read WebP color source"),
+            Some(ColorSource::Icc(_))
+        ));
+
+        let decoded_profiled =
+            decode_image_with_metadata(&profiled_path).expect("decode profiled WebP");
+        let decoded_plain = decode_image_with_metadata(&plain_path).expect("decode plain WebP");
+        assert_eq!(decoded_profiled.metadata.orientation, 6);
+        assert_eq!(
+            (
+                decoded_profiled.image.width(),
+                decoded_profiled.image.height()
+            ),
+            (2, 4)
+        );
+        // Rotating 4x2 90 deg CW moves original (0, 0) to (1, 0).
+        let plain_rgba = decoded_plain.image.into_rgba8();
+        let profiled_rgba = decoded_profiled.image.into_rgba8();
+        assert_eq!(plain_rgba.get_pixel(1, 0).0, [210, 40, 20, 255]);
+        assert_ne!(
+            profiled_rgba.get_pixel(1, 0).0,
+            plain_rgba.get_pixel(1, 0).0,
+            "embedded Adobe RGB ICC profile in WebP must normalize pixels"
         );
     }
 }

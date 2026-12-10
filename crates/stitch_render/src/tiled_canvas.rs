@@ -2,10 +2,10 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-use image::{GenericImageView, Rgb, Rgba, RgbaImage};
+use image::{ExtendedColorType, GenericImageView, Rgb, Rgba, RgbaImage};
 use stitch_core::floating::{
     reconstruct_obscured_regions, FloatingMaskPolicy, ReconstructedRegion, ReconstructionCandidate,
 };
@@ -17,15 +17,19 @@ use tracing::info;
 use uuid::Uuid;
 
 use crate::annotations::{
-    annotation_stripe_padding, authoritative_annotation_bounds, render_annotations_with_assets_at,
-    reserve_shared_budget, shared_byte_budget, validate_annotations_for_render,
-    AnnotationAssetCache, ByteBudgetReservation, SharedByteBudget,
+    annotation_stripe_padding, authoritative_annotation_bounds,
+    render_annotations_with_assets_at_cancellable, reserve_shared_budget, shared_byte_budget,
+    validate_annotations_for_render, AnnotationAssetCache, ByteBudgetReservation, SharedByteBudget,
 };
 use crate::compositing::CompositeOptions;
 use crate::error::{IoContext, RenderError};
 
 const DEFAULT_TILE_HEIGHT: u32 = 1024;
 const CODEC_FIXED_OVERHEAD: usize = 256 * 1024;
+/// Maximum axis length supported by the WebP container specification (14-bit width/height - 1).
+pub const MAX_WEBP_DIMENSION: u32 = 16_383;
+const STREAM_CANCEL_CHECK_ROWS: u32 = 64;
+pub(crate) const STREAMING_PNG_DECODER_LIMIT_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ViewRect {
@@ -113,21 +117,44 @@ impl SourceCache {
         budget.used = budget.used.saturating_sub(bytes);
     }
 
+    fn evict_one_source(&mut self) -> bool {
+        let Some(oldest) = self
+            .entries
+            .iter()
+            .min_by_key(|(_, entry)| entry.last_used)
+            .map(|(key, _)| *key)
+        else {
+            return false;
+        };
+        if let Some(entry) = self.entries.remove(&oldest) {
+            self.bytes = self.bytes.saturating_sub(entry.bytes);
+            self.release_budget(entry.bytes);
+            return true;
+        }
+        false
+    }
+
     fn evict_sources_until(&mut self, additional: usize) {
-        while !self.cache_has_room(additional) || !self.budget_has_room(additional) {
-            let Some(oldest) = self
-                .entries
-                .iter()
-                .min_by_key(|(_, entry)| entry.last_used)
-                .map(|(key, _)| *key)
-            else {
+        while !self.cache_has_room(additional) {
+            if !self.evict_one_source() {
                 break;
-            };
-            if let Some(entry) = self.entries.remove(&oldest) {
-                self.bytes = self.bytes.saturating_sub(entry.bytes);
-                self.release_budget(entry.bytes);
             }
         }
+        while !self.budget_has_room(additional) {
+            if self.evict_one_source() {
+                continue;
+            }
+            if !self.annotation_assets.evict_oldest() {
+                break;
+            }
+        }
+    }
+
+    fn budget_limit(&self) -> usize {
+        self.budget
+            .borrow()
+            .limit
+            .unwrap_or(STREAMING_PNG_DECODER_LIMIT_BYTES)
     }
 
     fn contains_or_load(
@@ -209,6 +236,18 @@ impl SourceCache {
 }
 
 impl SourceCache {
+    fn reserve_reconstruction_bytes(
+        &mut self,
+        bytes: usize,
+    ) -> Result<ByteBudgetReservation, RenderError> {
+        self.evict_sources_until(bytes);
+        reserve_shared_budget(&self.budget, bytes).ok_or_else(|| {
+            RenderError::MemoryBudgetExceeded(format!(
+                "reconstruction requires {bytes} bytes in the shared render budget"
+            ))
+        })
+    }
+
     fn reserve_reconstruction(
         &mut self,
         regions: &[ReconstructedRegion],
@@ -222,12 +261,7 @@ impl SourceCache {
                 })
             })
         })?;
-        self.evict_sources_until(bytes);
-        reserve_shared_budget(&self.budget, bytes).ok_or_else(|| {
-            RenderError::MemoryBudgetExceeded(format!(
-                "reconstruction requires {bytes} bytes in the shared render budget"
-            ))
-        })
+        self.reserve_reconstruction_bytes(bytes)
     }
 }
 
@@ -454,6 +488,90 @@ pub(crate) fn project_sources(
         .collect()
 }
 
+/// Conservatively estimates the RGBA byte footprint of removable floating
+/// masks intersecting `view` that have at least one overlapping candidate
+/// source, so callers can reserve budget before decoding reconstruction pixels.
+pub(crate) fn estimate_reconstruction_bytes_for_view(
+    sources: &[(SourceAsset, PathBuf)],
+    doc: &ProjectDocument,
+    layout: &CanvasLayout,
+    options: &CompositeOptions,
+    view: Option<ViewRect>,
+) -> Result<usize, RenderError> {
+    if !options.enable_floating_removal
+        || doc.floating_control_mode == FloatingControlMode::PreserveEverything
+    {
+        return Ok(0);
+    }
+    let floating_policy = FloatingMaskPolicy::for_document(doc);
+    let mut total_bytes = 0usize;
+
+    for (owner_index, placement) in layout.placements.iter().enumerate() {
+        let Some(stitch) = placement
+            .outgoing_stitch
+            .and_then(|index| doc.stitches.get(index))
+        else {
+            continue;
+        };
+        if !stitch.enabled {
+            continue;
+        }
+        for (mask_index, mask) in stitch.floating_masks.iter().enumerate() {
+            if !floating_policy.removes_mask(stitch.id, mask_index, mask) {
+                continue;
+            }
+            let Some(clipped) = view.map_or_else(
+                || Some(mask.clone()),
+                |rect| clip_mask_to_view(mask, placement, rect),
+            ) else {
+                continue;
+            };
+            if clipped.width == 0 || clipped.height == 0 {
+                continue;
+            }
+            let mask_x = placement.x.saturating_add(i64::from(clipped.x));
+            let mask_y = placement.y.saturating_add(i64::from(clipped.y));
+            let mask_rect = ViewRect {
+                x: mask_x,
+                y: mask_y,
+                width: clipped.width,
+                height: clipped.height,
+            };
+            let has_candidate =
+                layout
+                    .placements
+                    .iter()
+                    .enumerate()
+                    .any(|(candidate_index, candidate)| {
+                        if candidate_index == owner_index {
+                            return false;
+                        }
+                        let Some((source, _)) = sources.get(candidate.source_index) else {
+                            return false;
+                        };
+                        rectangles_intersect(
+                            candidate.x,
+                            candidate.y,
+                            source.width,
+                            source.height,
+                            mask_rect,
+                        )
+                    });
+            if !has_candidate {
+                continue;
+            }
+            let mask_bytes = rgba_bytes(clipped.width, clipped.height)?;
+            total_bytes = total_bytes.checked_add(mask_bytes).ok_or_else(|| {
+                RenderError::Overflow(
+                    "reconstruction memory estimate overflows this platform".into(),
+                )
+            })?;
+        }
+    }
+
+    Ok(total_bytes)
+}
+
 pub(crate) fn build_reconstruction_regions_for_view(
     sources: &[(SourceAsset, PathBuf)],
     doc: &ProjectDocument,
@@ -527,14 +645,16 @@ pub(crate) fn build_reconstruction_regions_for_view(
             (placement.x, placement.y),
             &active_masks,
             &candidates,
-            |candidate_index, x, y, width, height| {
+            |candidate_index, x, y, width, height| -> Result<RgbaImage, RenderError> {
+                if is_cancelled() {
+                    return Err(RenderError::Cancelled);
+                }
                 let candidate_placement = &layout.placements[candidate_index];
                 let (_, path) = &sources[candidate_placement.source_index];
                 stitch_formats::decode_image_region(path, x, y, width, height)
-                    .map_err(|error| error.to_string())
+                    .map_err(|error| RenderError::Invalid(error.to_string()))
             },
-        )
-        .map_err(RenderError::Invalid)?;
+        )?;
         reconstructed.append(&mut regions);
     }
     Ok(reconstructed)
@@ -647,16 +767,25 @@ fn reconstruction_for_render(
     options: &CompositeOptions,
     view: ViewRect,
     cache: &mut SourceCache,
+    is_cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<(Vec<ReconstructedRegion>, ByteBudgetReservation), RenderError> {
-    let mut never_cancel = || false;
+    if is_cancelled() {
+        return Err(RenderError::Cancelled);
+    }
+    // Reserve the upper-bound reconstruction footprint before decoding any
+    // candidate regions so peak memory never overshoots the shared budget.
+    let estimated_bytes =
+        estimate_reconstruction_bytes_for_view(sources, doc, layout, options, Some(view))?;
+    let pre_reservation = cache.reserve_reconstruction_bytes(estimated_bytes)?;
     let regions = build_reconstruction_regions_for_view(
         sources,
         doc,
         layout,
         options,
         Some(view),
-        &mut never_cancel,
+        is_cancelled,
     )?;
+    drop(pre_reservation);
     let reservation = cache.reserve_reconstruction(&regions)?;
     Ok((regions, reservation))
 }
@@ -664,7 +793,11 @@ fn reconstruction_for_render(
 fn render_region(
     request: RegionRenderRequest<'_>,
     cache: &mut SourceCache,
+    is_cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<RgbaImage, RenderError> {
+    if is_cancelled() {
+        return Err(RenderError::Cancelled);
+    }
     let RegionRenderRequest {
         asset_root,
         sources,
@@ -683,8 +816,12 @@ fn render_region(
     let stripe_bytes = rgba_bytes(view.width, view.height)?;
     let _stripe_reservation = cache.reserve_temporary(stripe_bytes)?;
     let mut stripe = RgbaImage::from_pixel(view.width, view.height, Rgba(options.background_color));
+    let decoder_limit = cache.budget_limit();
 
     for placement in &layout.placements {
+        if is_cancelled() {
+            return Err(RenderError::Cancelled);
+        }
         let (source, path) = sources.get(placement.source_index).ok_or_else(|| {
             RenderError::invalid(format!(
                 "missing source path for index {}",
@@ -719,6 +856,8 @@ fn render_region(
                 view,
                 options,
                 floating_policy,
+                decoder_limit,
+                is_cancelled,
             )?;
         } else {
             let required = rgba_bytes(source.width, source.height)?;
@@ -732,6 +871,9 @@ fn render_region(
         }
     }
 
+    if is_cancelled() {
+        return Err(RenderError::Cancelled);
+    }
     apply_reconstruction_regions(&mut stripe, reconstruction, view);
 
     if options.enable_annotations && !annotations.is_empty() {
@@ -742,13 +884,38 @@ fn render_region(
             .cloned()
             .collect();
         let shifted = shifted_annotations(&visible, view.x, view.y);
-        render_annotations_with_assets_at(
+        let SourceCache {
+            entries,
+            annotation_assets,
+            bytes,
+            budget,
+            ..
+        } = cache;
+        let mut evict_sources = || -> bool {
+            let Some(oldest) = entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(key, _)| *key)
+            else {
+                return false;
+            };
+            if let Some(entry) = entries.remove(&oldest) {
+                *bytes = bytes.saturating_sub(entry.bytes);
+                let mut state = budget.borrow_mut();
+                state.used = state.used.saturating_sub(entry.bytes);
+                return true;
+            }
+            false
+        };
+        render_annotations_with_assets_at_cancellable(
             &mut stripe,
             &shifted,
             1.0,
             Some(asset_root),
-            &mut cache.annotation_assets,
+            annotation_assets,
             (view.x as f64, view.y as f64),
+            &mut evict_sources,
+            is_cancelled,
         )?;
     }
     apply_border(
@@ -780,22 +947,15 @@ fn composite_decoded_source(
     let top = placement.y.max(view.y);
     let right = (placement.x + i64::from(source.width)).min(view.x + i64::from(view.width));
     let bottom = (placement.y + i64::from(source.height)).min(view.y + i64::from(view.height));
+    let visibility =
+        PlacementVisibility::new(source.width, placement, stitches, options, floating_policy);
 
     for doc_y in top..bottom {
         let source_y = (doc_y - placement.y) as u32;
         let destination_y = (doc_y - view.y) as u32;
         for doc_x in left..right {
             let source_x = (doc_x - placement.x) as u32;
-            if !source_pixel_is_visible(
-                source_x,
-                source_y,
-                doc_x,
-                doc_y,
-                placement,
-                stitches,
-                options,
-                floating_policy,
-            ) {
+            if !visibility.allows(source_x, source_y, doc_y) {
                 continue;
             }
             let destination_x = (doc_x - view.x) as u32;
@@ -807,9 +967,46 @@ fn composite_decoded_source(
     }
 }
 
+pub(crate) fn configure_streaming_png_decoder<R: BufRead + Seek>(
+    reader: R,
+    hdr: bool,
+    max_bytes: usize,
+) -> png::Decoder<R> {
+    let limits = png::Limits {
+        bytes: max_bytes.clamp(1024 * 1024, STREAMING_PNG_DECODER_LIMIT_BYTES),
+    };
+    let mut decoder = png::Decoder::new_with_limits(reader, limits);
+    let mut transformations = png::Transformations::ALPHA | png::Transformations::EXPAND;
+    if !hdr {
+        transformations |= png::Transformations::STRIP_16;
+    }
+    decoder.set_transformations(transformations);
+    decoder
+}
+
+pub(crate) fn validate_streaming_png_dimensions(
+    path: &Path,
+    width: u32,
+    height: u32,
+) -> Result<(), RenderError> {
+    if width == 0
+        || height == 0
+        || width > stitch_formats::decode::MAX_IMAGE_DIMENSION
+        || height > stitch_formats::decode::MAX_IMAGE_DIMENSION
+        || u64::from(width).saturating_mul(u64::from(height))
+            > stitch_formats::decode::MAX_IMAGE_PIXELS
+    {
+        return Err(RenderError::SourceDecodeFailed {
+            path: path.display().to_string(),
+            detail: format!("PNG dimensions {width}x{height} exceed supported limits"),
+        });
+    }
+    Ok(())
+}
+
 #[expect(
     clippy::too_many_arguments,
-    reason = "streaming compositing keeps geometry, source, and render policy explicit"
+    reason = "streaming compositing keeps geometry, source, budget, cancellation, and render policy explicit"
 )]
 fn composite_streaming_png(
     destination: &mut RgbaImage,
@@ -820,22 +1017,20 @@ fn composite_streaming_png(
     view: ViewRect,
     options: &CompositeOptions,
     floating_policy: &FloatingMaskPolicy,
+    decoder_limit_bytes: usize,
+    is_cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<(), RenderError> {
     let file = File::open(path)
         .map_err(|error| RenderError::io(path, format!("open PNG source: {error}")))?;
-    let mut decoder = png::Decoder::new(BufReader::new(file));
     let color_source = stitch_formats::color_source_for_path(path)
         .map_err(|error| RenderError::invalid(format!("read color metadata: {error}")))?
         .unwrap_or(stitch_formats::ColorSource::Srgb);
     let hdr = matches!(color_source, stitch_formats::ColorSource::Hdr(_));
-    let mut transformations = png::Transformations::ALPHA | png::Transformations::EXPAND;
-    if !hdr {
-        transformations |= png::Transformations::STRIP_16;
-    }
-    decoder.set_transformations(transformations);
+    let decoder = configure_streaming_png_decoder(BufReader::new(file), hdr, decoder_limit_bytes);
     let mut reader = decoder
         .read_info()
         .map_err(|error| RenderError::io(path, format!("decode PNG header: {error}")))?;
+    validate_streaming_png_dimensions(path, reader.info().width, reader.info().height)?;
     validate_source_dimensions(source, path, reader.info().width, reader.info().height)?;
     if reader.info().interlaced {
         return Err(RenderError::invalid(format!(
@@ -858,6 +1053,8 @@ fn composite_streaming_png(
         )));
     }
     let normalizer = color_source.build();
+    let visibility =
+        PlacementVisibility::new(source.width, placement, stitches, options, floating_policy);
 
     let source_top = (view.y - placement.y).max(0) as u32;
     let source_bottom =
@@ -865,8 +1062,14 @@ fn composite_streaming_png(
     let source_left = (view.x - placement.x).max(0) as u32;
     let source_right =
         (view.x + i64::from(view.width) - placement.x).clamp(0, i64::from(source.width)) as u32;
+    let span = source_right.saturating_sub(source_left) as usize;
+    let mut row_rgba = Vec::<u8>::with_capacity(span.saturating_mul(4));
+    let mut row16 = Vec::<u16>::with_capacity(if hdr { span.saturating_mul(4) } else { 0 });
 
     for source_y in 0..source_bottom {
+        if source_y.is_multiple_of(STREAM_CANCEL_CHECK_ROWS) && is_cancelled() {
+            return Err(RenderError::Cancelled);
+        }
         let row = reader
             .next_row()
             .map_err(|error| RenderError::io(path, format!("decode PNG row: {error}")))?
@@ -876,72 +1079,121 @@ fn composite_streaming_png(
                     path.display()
                 ))
             })?;
-        if source_y < source_top {
+        if source_y < source_top || span == 0 {
             continue;
         }
         let doc_y = placement.y + i64::from(source_y);
         let destination_y = (doc_y - view.y) as u32;
-        let row_pixels: Vec<u8>;
-        let (row_samples, row_color_type) = if hdr {
-            row_pixels = tone_mapped_row16(row.data(), color_type, source.width, &normalizer)?;
-            (row_pixels.as_slice(), png::ColorType::Rgba)
+        if hdr {
+            tone_mapped_row16_into(
+                row.data(),
+                color_type,
+                source_left,
+                source_right,
+                &normalizer,
+                &mut row16,
+                &mut row_rgba,
+            )?;
         } else {
-            (row.data(), color_type)
-        };
-        for source_x in source_left..source_right {
-            let doc_x = placement.x + i64::from(source_x);
-            if !source_pixel_is_visible(
-                source_x,
-                source_y,
-                doc_x,
-                doc_y,
-                placement,
-                stitches,
-                options,
-                floating_policy,
-            ) {
+            normalize_png_row_rgba(
+                row.data(),
+                color_type,
+                source_left,
+                source_right,
+                &normalizer,
+                &mut row_rgba,
+            )?;
+        }
+        for (offset, pixel_bytes) in row_rgba.chunks_exact(4).enumerate() {
+            let source_x = source_left + offset as u32;
+            if !visibility.allows(source_x, source_y, doc_y) {
                 continue;
             }
-            let mut pixel = png_row_pixel(row_samples, row_color_type, source_x as usize)?;
-            if !hdr {
-                normalizer.apply_rgba8(&mut pixel.0);
-            }
+            let doc_x = placement.x + i64::from(source_x);
             let destination_x = (doc_x - view.x) as u32;
             blend_pixel(
                 destination.get_pixel_mut(destination_x, destination_y),
-                pixel,
+                Rgba([
+                    pixel_bytes[0],
+                    pixel_bytes[1],
+                    pixel_bytes[2],
+                    pixel_bytes[3],
+                ]),
             );
         }
     }
     Ok(())
 }
 
-/// Convert one 16-bit PNG row into tone-mapped sRGB working-space pixels.
-pub(crate) fn tone_mapped_row16(
+/// Decodes `[start_x, end_x)` of an 8-bit PNG row into RGBA8 and runs
+/// color-space normalization once per row instead of once per pixel.
+pub(crate) fn normalize_png_row_rgba(
     samples: &[u8],
     color_type: png::ColorType,
-    width: u32,
+    start_x: u32,
+    end_x: u32,
     normalizer: &stitch_formats::ColorNormalizer,
-) -> Result<Vec<u8>, RenderError> {
-    let mut row16 = Vec::with_capacity(width as usize * 4);
-    for x in 0..width {
+    row_rgba: &mut Vec<u8>,
+) -> Result<(), RenderError> {
+    let span = end_x.saturating_sub(start_x) as usize;
+    row_rgba.clear();
+    row_rgba.reserve(span.saturating_mul(4));
+    match color_type {
+        png::ColorType::Rgba => {
+            let start = (start_x as usize)
+                .checked_mul(4)
+                .ok_or_else(|| RenderError::invalid("PNG row offset overflow"))?;
+            let end = (end_x as usize)
+                .checked_mul(4)
+                .ok_or_else(|| RenderError::invalid("PNG row offset overflow"))?;
+            let slice = samples
+                .get(start..end)
+                .ok_or_else(|| RenderError::invalid("truncated RGBA PNG row"))?;
+            row_rgba.extend_from_slice(slice);
+        }
+        _ => {
+            for x in start_x..end_x {
+                let pixel = png_row_pixel(samples, color_type, x as usize)?;
+                row_rgba.extend_from_slice(&pixel.0);
+            }
+        }
+    }
+    normalizer.apply_rgba8(row_rgba);
+    Ok(())
+}
+
+/// Converts `[start_x, end_x)` of one 16-bit PNG row into tone-mapped sRGB
+/// working-space pixels, reusing caller scratch buffers across rows.
+pub(crate) fn tone_mapped_row16_into(
+    samples: &[u8],
+    color_type: png::ColorType,
+    start_x: u32,
+    end_x: u32,
+    normalizer: &stitch_formats::ColorNormalizer,
+    row16: &mut Vec<u16>,
+    row_rgba: &mut Vec<u8>,
+) -> Result<(), RenderError> {
+    let span = end_x.saturating_sub(start_x) as usize;
+    row16.clear();
+    row16.reserve(span.saturating_mul(4));
+    for x in start_x..end_x {
         let rgba = png_row_pixel16(samples, color_type, x as usize)?;
         row16.extend_from_slice(&rgba);
     }
-    let mut row8 = vec![0u8; width as usize * 4];
+    row_rgba.resize(span.saturating_mul(4), 0);
     match normalizer {
         stitch_formats::ColorNormalizer::Hdr(transfer) => {
-            normalizer.apply_rgba16_to_rgba8(&row16, &mut row8, *transfer);
+            normalizer.apply_rgba16_to_rgba8(row16, row_rgba, *transfer);
         }
         _ => {
-            for (pixel16, pixel8) in row16.chunks_exact(4).zip(row8.chunks_exact_mut(4)) {
+            for (pixel16, pixel8) in row16.chunks_exact(4).zip(row_rgba.chunks_exact_mut(4)) {
                 for channel in 0..4 {
                     pixel8[channel] = (pixel16[channel] / 257) as u8;
                 }
             }
         }
     }
-    Ok(row8)
+    Ok(())
 }
 
 fn png_row_pixel16(
@@ -998,56 +1250,136 @@ fn png_row_pixel16(
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "pixel visibility keeps seam, mask, and render policy explicit"
-)]
-pub(crate) fn source_pixel_is_visible(
-    source_x: u32,
-    source_y: u32,
-    _document_x: i64,
-    document_y: i64,
-    placement: &PlacedSource,
-    stitches: &[Stitch],
-    options: &CompositeOptions,
-    floating_policy: &FloatingMaskPolicy,
-) -> bool {
-    if options.enable_seams {
-        if let Some(stitch_index) = placement.incoming_stitch {
-            let stitch = &stitches[stitch_index];
-            let effective_offset_x = stitch
-                .alignment
-                .offset_x
-                .saturating_add(stitch.manual_offset_adjustment.0);
-            let effective_offset_y = stitch
-                .alignment
-                .offset_y
-                .saturating_add(stitch.manual_offset_adjustment.1);
-            // Seam paths are above-source-local. The incoming placement is
-            // the below source, so translate its local x back into above
-            // coordinates and compare against the above source's document y.
-            let above_local_x = f64::from(source_x) + f64::from(effective_offset_x);
-            let above_origin_y = placement.y - i64::from(effective_offset_y);
-            if let Some(seam_y) = seam_y_at(&stitch.seam_path, above_local_x) {
-                if (document_y as f64) < above_origin_y as f64 + seam_y {
+/// Precomputed per-column seam threshold and floating-mask lookup for a placed
+/// source so pixel visibility executes in `O(1)` per pixel (`O(W*H)` per
+/// placement) instead of scanning the seam polyline on every pixel.
+pub(crate) struct PlacementVisibility<'a> {
+    seam_min_doc_y: Option<Vec<f64>>,
+    outgoing_masks: Option<(Uuid, &'a [MaskRegion])>,
+    remove_floating: bool,
+    floating_policy: &'a FloatingMaskPolicy,
+}
+
+impl<'a> PlacementVisibility<'a> {
+    pub(crate) fn new(
+        source_width: u32,
+        placement: &PlacedSource,
+        stitches: &'a [Stitch],
+        options: &CompositeOptions,
+        floating_policy: &'a FloatingMaskPolicy,
+    ) -> Self {
+        let seam_min_doc_y = if options.enable_seams {
+            placement.incoming_stitch.and_then(|stitch_index| {
+                let stitch = &stitches[stitch_index];
+                let effective_offset_x = stitch
+                    .alignment
+                    .offset_x
+                    .saturating_add(stitch.manual_offset_adjustment.0);
+                let effective_offset_y = stitch
+                    .alignment
+                    .offset_y
+                    .saturating_add(stitch.manual_offset_adjustment.1);
+                let above_origin_y = placement.y - i64::from(effective_offset_y);
+                build_seam_y_lut(
+                    &stitch.seam_path,
+                    source_width,
+                    effective_offset_x,
+                    above_origin_y,
+                )
+            })
+        } else {
+            None
+        };
+
+        let outgoing_masks = placement
+            .outgoing_stitch
+            .map(|stitch_index| &stitches[stitch_index])
+            .filter(|stitch| !stitch.floating_masks.is_empty())
+            .map(|stitch| (stitch.id, stitch.floating_masks.as_slice()));
+
+        Self {
+            seam_min_doc_y,
+            outgoing_masks,
+            remove_floating: options.enable_floating_removal,
+            floating_policy,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn allows(&self, source_x: u32, source_y: u32, document_y: i64) -> bool {
+        if let Some(lut) = &self.seam_min_doc_y {
+            if let Some(&min_y) = lut.get(source_x as usize) {
+                if (document_y as f64) < min_y {
                     return false;
                 }
             }
         }
+        let Some((stitch_id, masks)) = self.outgoing_masks else {
+            return true;
+        };
+        mask_allows_pixel(
+            masks,
+            stitch_id,
+            source_x,
+            source_y,
+            self.remove_floating,
+            self.floating_policy,
+        )
     }
+}
 
-    let Some(stitch_index) = placement.outgoing_stitch else {
-        return true;
-    };
-    let stitch = &stitches[stitch_index];
-    mask_allows_pixel(
-        &stitch.floating_masks,
-        stitch.id,
-        source_x,
-        source_y,
-        options.enable_floating_removal,
-        floating_policy,
-    )
+/// Precomputes `above_origin_y + seam_y(source_x + effective_offset_x)` for
+/// every column `0..source_width` in `O(W + P)` for monotonic seam paths.
+pub(crate) fn build_seam_y_lut(
+    path: &[(f64, f64)],
+    source_width: u32,
+    effective_offset_x: i32,
+    above_origin_y: i64,
+) -> Option<Vec<f64>> {
+    if path.is_empty() || source_width == 0 {
+        return None;
+    }
+    let width = source_width as usize;
+    let mut lut = Vec::with_capacity(width);
+    if path.len() == 1 {
+        lut.resize(width, above_origin_y as f64 + path[0].1);
+        return Some(lut);
+    }
+    let monotonic = path.windows(2).all(|pair| pair[0].0 <= pair[1].0);
+    if monotonic {
+        let mut segment = 0usize;
+        let last_segment = path.len() - 2;
+        let first = path[0];
+        let last = path[path.len() - 1];
+        for source_x in 0..source_width {
+            let x = f64::from(source_x) + f64::from(effective_offset_x);
+            while segment < last_segment && x > path[segment + 1].0 {
+                segment += 1;
+            }
+            let seam_y = if x < first.0 {
+                first.1
+            } else if x > last.0 {
+                last.1
+            } else {
+                let (x0, y0) = path[segment];
+                let (x1, y1) = path[segment + 1];
+                if (x1 - x0).abs() <= f64::EPSILON {
+                    (y0 + y1) * 0.5
+                } else {
+                    let t = (x - x0) / (x1 - x0);
+                    y0 + (y1 - y0) * t
+                }
+            };
+            lut.push(above_origin_y as f64 + seam_y);
+        }
+        return Some(lut);
+    }
+    for source_x in 0..source_width {
+        let x = f64::from(source_x) + f64::from(effective_offset_x);
+        let seam_y = seam_y_at(path, x)?;
+        lut.push(above_origin_y as f64 + seam_y);
+    }
+    Some(lut)
 }
 
 fn mask_allows_pixel(
@@ -1158,11 +1490,9 @@ pub(crate) fn png_row_pixel(
             Rgba([value, value, value, 255])
         }
         png::ColorType::Indexed => {
-            unreachable!(
-                "palette PNG should have been expanded to RGBA by EXPAND; \
-                 the decoder reported Indexed but EXPAND+ALPHA normalization \
-                 must produce Rgba/Rgb/GrayscaleAlpha/Grayscale only"
-            );
+            return Err(RenderError::invalid(
+                "palette PNG was not expanded to RGBA; refusing to misread pixels",
+            ));
         }
     };
     Ok(pixel)
@@ -1312,11 +1642,32 @@ pub fn render_to_file_with_progress<F>(
     doc: &ProjectDocument,
     output_path: &Path,
     options: &CompositeOptions,
-    mut progress: F,
+    progress: F,
 ) -> Result<(), RenderError>
 where
     F: FnMut(u32, u32) -> bool,
 {
+    render_to_file_cancellable(project_dir, doc, output_path, options, progress, || false)
+}
+
+/// Renders an export while reporting rows completed after each rendered stripe
+/// and polling `is_cancelled` during reconstruction, streaming decode,
+/// annotations/inpainting, and spool encoding for responsive cancellation.
+pub fn render_to_file_cancellable<F, C>(
+    project_dir: &Path,
+    doc: &ProjectDocument,
+    output_path: &Path,
+    options: &CompositeOptions,
+    mut progress: F,
+    mut is_cancelled: C,
+) -> Result<(), RenderError>
+where
+    F: FnMut(u32, u32) -> bool,
+    C: FnMut() -> bool,
+{
+    if is_cancelled() {
+        return Err(RenderError::Cancelled);
+    }
     let mut effective_options = options.clone();
     if doc.floating_control_mode == FloatingControlMode::PreserveEverything {
         effective_options.enable_floating_removal = false;
@@ -1338,7 +1689,7 @@ where
         ));
     }
     let sources = project_sources(project_dir, doc);
-    if !progress(0, view.height) {
+    if is_cancelled() || !progress(0, view.height) {
         return Err(RenderError::Cancelled);
     }
 
@@ -1359,6 +1710,7 @@ where
                 options,
                 budget,
                 &mut progress,
+                &mut is_cancelled,
             );
         }
     }
@@ -1374,6 +1726,7 @@ where
             options,
             budget,
             &mut progress,
+            &mut is_cancelled,
         )?,
         ExportFormat::SlicedPng => render_streaming_slices(
             project_dir,
@@ -1385,6 +1738,7 @@ where
             options,
             budget,
             &mut progress,
+            &mut is_cancelled,
         )?,
         ExportFormat::Jpeg(quality) => render_streaming_jpeg(
             project_dir,
@@ -1397,6 +1751,19 @@ where
             budget,
             quality,
             &mut progress,
+            &mut is_cancelled,
+        )?,
+        ExportFormat::Webp => render_streaming_webp(
+            project_dir,
+            &sources,
+            doc,
+            &layout,
+            view,
+            output_path,
+            options,
+            budget,
+            &mut progress,
+            &mut is_cancelled,
         )?,
         ExportFormat::Pdf => render_multipage_pdf(
             project_dir,
@@ -1408,6 +1775,7 @@ where
             options,
             budget,
             &mut progress,
+            &mut is_cancelled,
         )?,
     }
 
@@ -1420,9 +1788,33 @@ where
     Ok(())
 }
 
+/// Computes the padded stripe `ViewRect` clamped to `[0, document_view.height]`
+/// along with the top padding row count so top/bottom document edges never
+/// introduce synthetic out-of-bounds white padding.
+fn clamped_stripe_window(
+    document_view: ViewRect,
+    global_y: u32,
+    height: u32,
+    padding: u32,
+) -> (ViewRect, u32) {
+    let stripe_top = global_y.saturating_sub(padding);
+    let stripe_bottom = global_y
+        .saturating_add(height)
+        .saturating_add(padding)
+        .min(document_view.height);
+    let top_pad = global_y.saturating_sub(stripe_top);
+    let view = ViewRect {
+        x: document_view.x,
+        y: document_view.y + i64::from(stripe_top),
+        width: document_view.width,
+        height: stripe_bottom.saturating_sub(stripe_top),
+    };
+    (view, top_pad)
+}
+
 #[expect(
     clippy::too_many_arguments,
-    reason = "PNG streaming keeps render geometry, policy, and progress explicit"
+    reason = "PNG streaming keeps render geometry, policy, progress, and cancellation explicit"
 )]
 fn render_streaming_png(
     project_dir: &Path,
@@ -1434,6 +1826,7 @@ fn render_streaming_png(
     options: &CompositeOptions,
     budget: usize,
     progress: &mut dyn FnMut(u32, u32) -> bool,
+    is_cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<(), RenderError> {
     let annotation_padding = if options.enable_annotations {
         maximum_annotation_padding(&doc.annotations, 1.0)
@@ -1471,6 +1864,7 @@ fn render_streaming_png(
         &mut cache,
         annotation_padding,
         progress,
+        is_cancelled,
     )?;
     sync_file(pending.path())?;
     pending.commit(output_path)
@@ -1494,6 +1888,7 @@ fn write_png_rows(
     cache: &mut SourceCache,
     annotation_padding: u32,
     progress: &mut dyn FnMut(u32, u32) -> bool,
+    is_cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<(), RenderError> {
     let mut encoder = png::Encoder::new(writer, document_view.width, image_height);
     encoder.set_color(png::ColorType::Rgba);
@@ -1507,21 +1902,24 @@ fn write_png_rows(
 
     let mut local_y = 0u32;
     let floating_policy = FloatingMaskPolicy::for_document(doc);
+    let row_bytes = rgba_bytes(document_view.width, 1)?;
     while local_y < image_height {
+        if is_cancelled() {
+            return Err(RenderError::Cancelled);
+        }
         let height = stripe_height.min(image_height - local_y);
         let global_y = output_y_start.saturating_add(local_y);
-        let stripe_view = ViewRect {
-            x: document_view.x,
-            y: document_view.y + i64::from(global_y) - i64::from(annotation_padding),
-            width: document_view.width,
-            height: height
-                .checked_add(annotation_padding.saturating_mul(2))
-                .ok_or_else(|| {
-                    RenderError::invalid("annotation stripe height overflows this platform")
-                })?,
-        };
-        let (reconstruction, _reconstruction_budget) =
-            reconstruction_for_render(sources, doc, layout, options, stripe_view, cache)?;
+        let (stripe_view, top_pad) =
+            clamped_stripe_window(document_view, global_y, height, annotation_padding);
+        let (reconstruction, _reconstruction_budget) = reconstruction_for_render(
+            sources,
+            doc,
+            layout,
+            options,
+            stripe_view,
+            cache,
+            is_cancelled,
+        )?;
         let stripe = render_region(
             RegionRenderRequest {
                 asset_root,
@@ -1531,7 +1929,7 @@ fn write_png_rows(
                 reconstruction: &reconstruction,
                 layout,
                 view: stripe_view,
-                output_y_start: i64::from(global_y) - i64::from(annotation_padding),
+                output_y_start: i64::from(global_y) - i64::from(top_pad),
                 output_width: document_view.width,
                 output_height: document_view.height,
                 options,
@@ -1539,9 +1937,9 @@ fn write_png_rows(
                 include_document_border: doc.export_settings.include_borders,
             },
             cache,
+            is_cancelled,
         )?;
-        let row_bytes = rgba_bytes(document_view.width, 1)?;
-        let start = usize::try_from(annotation_padding)
+        let start = usize::try_from(top_pad)
             .ok()
             .and_then(|padding| padding.checked_mul(row_bytes))
             .ok_or_else(|| {
@@ -1566,7 +1964,7 @@ fn write_png_rows(
             .map_err(|error| RenderError::invalid(format!("write PNG rows: {error}")))?;
         local_y += height;
         let completed_y = output_y_start.saturating_add(local_y);
-        if !progress(completed_y, document_view.height) {
+        if is_cancelled() || !progress(completed_y, document_view.height) {
             return Err(RenderError::Cancelled);
         }
     }
@@ -1577,7 +1975,7 @@ fn write_png_rows(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "sliced streaming keeps render geometry, policy, and progress explicit"
+    reason = "sliced streaming keeps render geometry, policy, progress, and cancellation explicit"
 )]
 fn render_streaming_slices(
     project_dir: &Path,
@@ -1589,6 +1987,7 @@ fn render_streaming_slices(
     options: &CompositeOptions,
     budget: usize,
     progress: &mut dyn FnMut(u32, u32) -> bool,
+    is_cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<(), RenderError> {
     let slice_height = doc.export_settings.slice_height.unwrap_or(4096);
     if slice_height == 0 {
@@ -1596,17 +1995,18 @@ fn render_streaming_slices(
             "slice height must be greater than zero",
         ));
     }
+    let annotation_padding = if options.enable_annotations {
+        maximum_annotation_padding(&doc.annotations, 1.0)
+    } else {
+        0
+    };
     let plan = stripe_plan(
         view.width,
         slice_height.min(view.height),
         maximum_source_width(sources),
         budget,
         options.enable_annotations && !doc.annotations.is_empty(),
-        if options.enable_annotations {
-            maximum_annotation_padding(&doc.annotations, 1.0)
-        } else {
-            0
-        },
+        annotation_padding,
         0,
     )?;
     let pending = PendingPath::directory(output_path)?;
@@ -1614,6 +2014,9 @@ fn render_streaming_slices(
     let mut y = 0u32;
     let mut index = 0u32;
     while y < view.height {
+        if is_cancelled() {
+            return Err(RenderError::Cancelled);
+        }
         let height = slice_height.min(view.height - y);
         let path = pending.path().join(format!("slice_{index:04}.png"));
         let file = OpenOptions::new()
@@ -1633,12 +2036,9 @@ fn render_streaming_slices(
             options,
             plan.height,
             &mut cache,
-            if options.enable_annotations {
-                maximum_annotation_padding(&doc.annotations, 1.0)
-            } else {
-                0
-            },
+            annotation_padding,
             progress,
+            is_cancelled,
         )?;
         sync_file(&path)?;
         y += height;
@@ -1649,7 +2049,7 @@ fn render_streaming_slices(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "scaled export keeps render geometry, policy, and progress explicit"
+    reason = "scaled export keeps render geometry, policy, progress, and cancellation explicit"
 )]
 fn render_scaled_export(
     project_dir: &Path,
@@ -1661,6 +2061,7 @@ fn render_scaled_export(
     options: &CompositeOptions,
     budget: usize,
     progress: &mut dyn FnMut(u32, u32) -> bool,
+    is_cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<(), RenderError> {
     let maximum = doc
         .export_settings
@@ -1669,8 +2070,22 @@ fn render_scaled_export(
     let scale = f64::from(maximum) / f64::from(view.width.max(view.height));
     let output_width = ((f64::from(view.width) * scale).round() as u32).max(1);
     let output_height = ((f64::from(view.height) * scale).round() as u32).max(1);
-    if matches!(doc.export_settings.format, ExportFormat::Jpeg(_)) {
-        validate_jpeg_output_dimensions(output_width, output_height)?;
+    match doc.export_settings.format {
+        ExportFormat::Jpeg(_) => validate_jpeg_output_dimensions(output_width, output_height)?,
+        ExportFormat::Webp => {
+            validate_webp_output_dimensions(output_width, output_height)?;
+            let webp_required = rgba_bytes(output_width, output_height)?
+                .checked_add(CODEC_FIXED_OVERHEAD)
+                .ok_or_else(|| {
+                    RenderError::Overflow("WebP memory estimate overflows this platform".into())
+                })?;
+            if webp_required > budget {
+                return Err(RenderError::MemoryBudgetExceeded(format!(
+                    "WebP export requires an estimated {webp_required} bytes, exceeding the configured {budget}-byte memory budget"
+                )));
+            }
+        }
+        _ => {}
     }
     // Lanczos3's support is three output rows, so each source stripe is
     // rendered with `pad` extra rows above and below to give the filter
@@ -1717,6 +2132,9 @@ fn render_scaled_export(
         };
         let output_row_bytes = rgba_bytes(output_width, 1)?;
         while y < view.height {
+            if is_cancelled() {
+                return Err(RenderError::Cancelled);
+            }
             let height = plan.height.min(view.height - y);
             // The border is painted after resizing so it stays crisp and is
             // positioned in output pixels instead of bleeding through the
@@ -1738,6 +2156,7 @@ fn render_scaled_export(
                 &border_options,
                 render_view,
                 &mut cache,
+                is_cancelled,
             )?;
             let stripe = render_region(
                 RegionRenderRequest {
@@ -1756,7 +2175,11 @@ fn render_scaled_export(
                     include_document_border: false,
                 },
                 &mut cache,
+                is_cancelled,
             )?;
+            if is_cancelled() {
+                return Err(RenderError::Cancelled);
+            }
             let target_top_padded =
                 ((f64::from(padded_top) * scale).round() as u32).min(output_height);
             let target_bottom_padded = ((f64::from(padded_bottom) * scale).round() as u32)
@@ -1778,28 +2201,32 @@ fn render_scaled_export(
                     .saturating_sub(target_top_padded)
             };
             if crop_bottom > crop_top {
-                let mut crop = resized
-                    .as_raw()
-                    .chunks_exact(output_row_bytes)
-                    .skip(crop_top as usize)
-                    .take((crop_bottom - crop_top) as usize)
-                    .flatten()
-                    .copied()
-                    .collect::<Vec<u8>>();
+                let mut raw = resized.into_raw();
+                let byte_start = (crop_top as usize)
+                    .checked_mul(output_row_bytes)
+                    .ok_or_else(|| {
+                        RenderError::Overflow("scaled stripe start offset overflows".into())
+                    })?;
+                let byte_end = (crop_bottom as usize)
+                    .checked_mul(output_row_bytes)
+                    .ok_or_else(|| {
+                        RenderError::Overflow("scaled stripe end offset overflows".into())
+                    })?;
+                let crop = &mut raw[byte_start..byte_end];
                 paint_scaled_border(
-                    &mut crop,
+                    crop,
                     output_width,
                     (f64::from(y) * scale).round() as u32,
                     output_height,
                     scaled_border,
                     options.border_color,
                 );
-                spool.write_all(&crop).map_err(|error| {
+                spool.write_all(crop).map_err(|error| {
                     RenderError::invalid(format!("write scaled export spool: {error}"))
                 })?;
             }
             y += height;
-            if !progress(y, view.height) {
+            if is_cancelled() || !progress(y, view.height) {
                 return Err(RenderError::Cancelled);
             }
         }
@@ -1817,6 +2244,7 @@ fn render_scaled_export(
                     output_width,
                     output_height,
                     pending.path(),
+                    is_cancelled,
                 )?;
                 sync_file(pending.path())?;
                 pending.commit(output_path)
@@ -1829,21 +2257,41 @@ fn render_scaled_export(
                     output_height,
                     slice_height,
                     output_path,
+                    is_cancelled,
                 )
             }
             ExportFormat::Jpeg(quality) => {
                 let pending = PendingPath::file(output_path)?;
                 let rgb_spool = temporary_sibling(output_path, "scaled-rgb-spool")?;
                 let _rgb_spool_guard = SpoolGuard(&rgb_spool);
-                convert_rgba_spool_to_rgb(&spool_path, &rgb_spool, output_width, output_height)?;
+                convert_rgba_spool_to_rgb(
+                    &spool_path,
+                    &rgb_spool,
+                    output_width,
+                    output_height,
+                    is_cancelled,
+                )?;
                 encode_jpeg_spool(
                     &rgb_spool,
                     output_width,
                     output_height,
                     quality,
                     pending.path(),
+                    is_cancelled,
                 )?;
                 drop(_rgb_spool_guard);
+                sync_file(pending.path())?;
+                pending.commit(output_path)
+            }
+            ExportFormat::Webp => {
+                let pending = PendingPath::file(output_path)?;
+                encode_webp_from_rgba_spool(
+                    &spool_path,
+                    output_width,
+                    output_height,
+                    pending.path(),
+                    is_cancelled,
+                )?;
                 sync_file(pending.path())?;
                 pending.commit(output_path)
             }
@@ -1870,11 +2318,18 @@ fn render_scaled_export(
                     RenderError::Overflow("PDF row size overflows this platform".into())
                 })?;
                 let pending = PendingPath::file(output_path)?;
-                stitch_formats::pdf::multipage_pdf_stream(
+                let mut cancelled = false;
+                let pdf_result = stitch_formats::pdf::multipage_pdf_stream(
                     page_count,
                     pending.path(),
                     "Stitch export",
                     |index| {
+                        if is_cancelled() {
+                            cancelled = true;
+                            return Err(stitch_formats::FormatError::invalid_input(
+                                "PDF export cancelled",
+                            ));
+                        }
                         let page_y = u32::try_from(index)
                             .ok()
                             .and_then(|index| index.checked_mul(page_height))
@@ -1906,8 +2361,11 @@ fn render_scaled_export(
                             reader.take(page_bytes),
                         ))
                     },
-                )
-                .map_err(|error| RenderError::Invalid(error.to_string()))?;
+                );
+                if cancelled {
+                    return Err(RenderError::Cancelled);
+                }
+                pdf_result.map_err(|error| RenderError::Invalid(error.to_string()))?;
                 sync_file(pending.path())?;
                 pending.commit(output_path)
             }
@@ -1918,9 +2376,34 @@ fn render_scaled_export(
     result
 }
 
+/// Composites an sRGB straight-alpha RGBA pixel over opaque white in linear
+/// light, producing an sRGB RGB triplet suitable for opaque formats like JPEG.
+fn composite_rgba_over_white_linear(pixel: [u8; 4]) -> [u8; 3] {
+    let alpha_u8 = pixel[3];
+    if alpha_u8 == 255 {
+        return [pixel[0], pixel[1], pixel[2]];
+    }
+    if alpha_u8 == 0 {
+        return [255, 255, 255];
+    }
+    let alpha = f64::from(alpha_u8) / 255.0;
+    let inv_alpha = 1.0 - alpha;
+    [
+        stitch_formats::linear_to_srgb(
+            stitch_formats::srgb_to_linear(pixel[0]) * alpha + inv_alpha,
+        ),
+        stitch_formats::linear_to_srgb(
+            stitch_formats::srgb_to_linear(pixel[1]) * alpha + inv_alpha,
+        ),
+        stitch_formats::linear_to_srgb(
+            stitch_formats::srgb_to_linear(pixel[2]) * alpha + inv_alpha,
+        ),
+    ]
+}
+
 #[expect(
     clippy::too_many_arguments,
-    reason = "JPEG streaming keeps render geometry, policy, and progress explicit"
+    reason = "JPEG streaming keeps render geometry, policy, progress, and cancellation explicit"
 )]
 fn render_streaming_jpeg(
     project_dir: &Path,
@@ -1933,6 +2416,7 @@ fn render_streaming_jpeg(
     budget: usize,
     quality: u8,
     progress: &mut dyn FnMut(u32, u32) -> bool,
+    is_cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<(), RenderError> {
     // JPEG cannot address axes beyond 65535. Fail before rendering so the
     // caller can recommend scaled export, sliced PNG, or PDF instead of
@@ -1965,25 +2449,25 @@ fn render_streaming_jpeg(
         .ok()
         .and_then(|width| width.checked_mul(3))
         .ok_or_else(|| RenderError::invalid("JPEG dimensions overflow this platform"))?;
+    let mut rgb_row = Vec::<u8>::with_capacity(row_bytes);
     let mut y = 0u32;
     let render_result = (|| -> Result<(), RenderError> {
         let floating_policy = FloatingMaskPolicy::for_document(doc);
         while y < view.height {
+            if is_cancelled() {
+                return Err(RenderError::Cancelled);
+            }
             let height = plan.height.min(view.height - y);
-            let render_view = ViewRect {
-                x: view.x,
-                y: view.y + i64::from(y) - i64::from(annotation_padding),
-                width: view.width,
-                height: height
-                    .checked_add(annotation_padding.saturating_mul(2))
-                    .ok_or_else(|| {
-                        RenderError::Overflow(
-                            "annotation stripe height overflows this platform".into(),
-                        )
-                    })?,
-            };
-            let (reconstruction, _reconstruction_budget) =
-                reconstruction_for_render(sources, doc, layout, options, render_view, &mut cache)?;
+            let (render_view, top_pad) = clamped_stripe_window(view, y, height, annotation_padding);
+            let (reconstruction, _reconstruction_budget) = reconstruction_for_render(
+                sources,
+                doc,
+                layout,
+                options,
+                render_view,
+                &mut cache,
+                is_cancelled,
+            )?;
             let stripe = render_region(
                 RegionRenderRequest {
                     asset_root: project_dir,
@@ -1993,7 +2477,7 @@ fn render_streaming_jpeg(
                     reconstruction: &reconstruction,
                     layout,
                     view: render_view,
-                    output_y_start: i64::from(y) - i64::from(annotation_padding),
+                    output_y_start: i64::from(y) - i64::from(top_pad),
                     output_width: view.width,
                     output_height: view.height,
                     options,
@@ -2001,28 +2485,19 @@ fn render_streaming_jpeg(
                     include_document_border: doc.export_settings.include_borders,
                 },
                 &mut cache,
+                is_cancelled,
             )?;
-            for row in stripe
-                .rows()
-                .skip(annotation_padding as usize)
-                .take(height as usize)
-            {
+            for row in stripe.rows().skip(top_pad as usize).take(height as usize) {
+                rgb_row.clear();
                 for pixel in row {
-                    let alpha = u16::from(pixel[3]);
-                    for channel in &pixel.0[..3] {
-                        spool
-                            .write_all(&[
-                                ((u16::from(*channel) * alpha + 255 * (255 - alpha) + 127) / 255)
-                                    as u8,
-                            ])
-                            .map_err(|error| {
-                                RenderError::invalid(format!("write JPEG spool: {error}"))
-                            })?;
-                    }
+                    rgb_row.extend_from_slice(&composite_rgba_over_white_linear(pixel.0));
                 }
+                spool
+                    .write_all(&rgb_row)
+                    .map_err(|error| RenderError::invalid(format!("write JPEG spool: {error}")))?;
             }
             y += height;
-            if !progress(y, view.height) {
+            if is_cancelled() || !progress(y, view.height) {
                 return Err(RenderError::Cancelled);
             }
         }
@@ -2054,6 +2529,145 @@ fn render_streaming_jpeg(
         view.height,
         quality,
         pending.path(),
+        is_cancelled,
+    )?;
+    drop(_spool_guard);
+    sync_file(pending.path())?;
+    pending.commit(output_path)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "WebP streaming keeps render geometry, policy, progress, and cancellation explicit"
+)]
+fn render_streaming_webp(
+    project_dir: &Path,
+    sources: &[(SourceAsset, PathBuf)],
+    doc: &ProjectDocument,
+    layout: &CanvasLayout,
+    view: ViewRect,
+    output_path: &Path,
+    options: &CompositeOptions,
+    budget: usize,
+    progress: &mut dyn FnMut(u32, u32) -> bool,
+    is_cancelled: &mut dyn FnMut() -> bool,
+) -> Result<(), RenderError> {
+    validate_webp_output_dimensions(view.width, view.height)?;
+    let webp_required = rgba_bytes(view.width, view.height)?
+        .checked_add(CODEC_FIXED_OVERHEAD)
+        .ok_or_else(|| {
+            RenderError::Overflow("WebP memory estimate overflows this platform".into())
+        })?;
+    if webp_required > budget {
+        return Err(RenderError::MemoryBudgetExceeded(format!(
+            "WebP export requires an estimated {webp_required} bytes, exceeding the configured {budget}-byte memory budget"
+        )));
+    }
+    let annotation_padding = if options.enable_annotations {
+        maximum_annotation_padding(&doc.annotations, 1.0)
+    } else {
+        0
+    };
+    let plan = stripe_plan(
+        view.width,
+        view.height,
+        maximum_source_width(sources),
+        budget,
+        options.enable_annotations && !doc.annotations.is_empty(),
+        annotation_padding,
+        0,
+    )?;
+    let mut cache = SourceCache::new(plan.cache_bytes, budget);
+    let spool_path = temporary_sibling(output_path, "webp-spool")?;
+    let spool_file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&spool_path)
+        .map_err(|error| RenderError::invalid(format!("create temporary WebP spool: {error}")))?;
+    let _spool_guard = SpoolGuard(&spool_path);
+    let mut spool = BufWriter::new(spool_file);
+    let row_bytes = rgba_bytes(view.width, 1)?;
+    let mut y = 0u32;
+    let render_result = (|| -> Result<(), RenderError> {
+        let floating_policy = FloatingMaskPolicy::for_document(doc);
+        while y < view.height {
+            if is_cancelled() {
+                return Err(RenderError::Cancelled);
+            }
+            let height = plan.height.min(view.height - y);
+            let (render_view, top_pad) = clamped_stripe_window(view, y, height, annotation_padding);
+            let (reconstruction, _reconstruction_budget) = reconstruction_for_render(
+                sources,
+                doc,
+                layout,
+                options,
+                render_view,
+                &mut cache,
+                is_cancelled,
+            )?;
+            let stripe = render_region(
+                RegionRenderRequest {
+                    asset_root: project_dir,
+                    sources,
+                    stitches: &doc.stitches,
+                    annotations: &doc.annotations,
+                    reconstruction: &reconstruction,
+                    layout,
+                    view: render_view,
+                    output_y_start: i64::from(y) - i64::from(top_pad),
+                    output_width: view.width,
+                    output_height: view.height,
+                    options,
+                    floating_policy: &floating_policy,
+                    include_document_border: doc.export_settings.include_borders,
+                },
+                &mut cache,
+                is_cancelled,
+            )?;
+            let start = usize::try_from(top_pad)
+                .ok()
+                .and_then(|padding| padding.checked_mul(row_bytes))
+                .ok_or_else(|| {
+                    RenderError::Overflow("WebP stripe row offset overflows this platform".into())
+                })?;
+            let end = start
+                .checked_add(
+                    usize::try_from(height)
+                        .ok()
+                        .and_then(|height| height.checked_mul(row_bytes))
+                        .ok_or_else(|| {
+                            RenderError::Overflow(
+                                "WebP stripe byte count overflows this platform".into(),
+                            )
+                        })?,
+                )
+                .ok_or_else(|| {
+                    RenderError::Overflow("WebP stripe byte range overflows this platform".into())
+                })?;
+            spool
+                .write_all(&stripe.as_raw()[start..end])
+                .map_err(|error| RenderError::invalid(format!("write WebP spool: {error}")))?;
+            y += height;
+            if is_cancelled() || !progress(y, view.height) {
+                return Err(RenderError::Cancelled);
+            }
+        }
+        spool
+            .flush()
+            .map_err(|error| RenderError::invalid(format!("flush WebP spool: {error}")))?;
+        drop(cache);
+        Ok(())
+    })();
+    drop(spool);
+    render_result?;
+
+    let pending = PendingPath::file(output_path)?;
+    encode_webp_from_rgba_spool(
+        &spool_path,
+        view.width,
+        view.height,
+        pending.path(),
+        is_cancelled,
     )?;
     drop(_spool_guard);
     sync_file(pending.path())?;
@@ -2067,19 +2681,87 @@ pub fn validate_jpeg_output_dimensions(width: u32, height: u32) -> Result<(), Re
     Ok(())
 }
 
+pub fn validate_webp_output_dimensions(width: u32, height: u32) -> Result<(), RenderError> {
+    if width > MAX_WEBP_DIMENSION || height > MAX_WEBP_DIMENSION {
+        return Err(RenderError::WebpDimensionLimit { width, height });
+    }
+    Ok(())
+}
+
+fn encode_webp_from_rgba_spool(
+    spool_path: &Path,
+    width: u32,
+    height: u32,
+    output_path: &Path,
+    is_cancelled: &mut dyn FnMut() -> bool,
+) -> Result<(), RenderError> {
+    if is_cancelled() {
+        return Err(RenderError::Cancelled);
+    }
+    let row_bytes = rgba_bytes(width, 1)?;
+    let total_bytes = rgba_bytes(width, height)?;
+    let actual_size = fs::metadata(spool_path)
+        .map_err(|error| RenderError::invalid(format!("stat WebP spool: {error}")))?
+        .len();
+    if actual_size != total_bytes as u64 {
+        return Err(RenderError::invalid(format!(
+            "WebP spool size {actual_size} does not match expected {total_bytes} bytes"
+        )));
+    }
+
+    let mut input = BufReader::new(
+        File::open(spool_path)
+            .map_err(|error| RenderError::invalid(format!("open WebP spool: {error}")))?,
+    );
+    let mut rgba = vec![0u8; total_bytes];
+    for row_index in 0..height {
+        if row_index.is_multiple_of(STREAM_CANCEL_CHECK_ROWS) && is_cancelled() {
+            return Err(RenderError::Cancelled);
+        }
+        let start = row_index as usize * row_bytes;
+        input
+            .read_exact(&mut rgba[start..start + row_bytes])
+            .map_err(|error| RenderError::invalid(format!("read WebP spool row: {error}")))?;
+    }
+    if is_cancelled() {
+        return Err(RenderError::Cancelled);
+    }
+
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(output_path)
+        .map_err(|error| RenderError::invalid(format!("create temporary WebP: {error}")))?;
+    let mut writer = BufWriter::new(file);
+    image::codecs::webp::WebPEncoder::new_lossless(&mut writer)
+        .encode(&rgba, width, height, ExtendedColorType::Rgba8)
+        .map_err(|error| RenderError::invalid(format!("WebP encode failed: {error}")))?;
+    writer
+        .flush()
+        .map_err(|error| RenderError::invalid(format!("flush temporary WebP: {error}")))?;
+    Ok(())
+}
+
 fn encode_jpeg_spool(
     spool_path: &Path,
     width: u32,
     height: u32,
     quality: u8,
     output_path: &Path,
+    is_cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<(), RenderError> {
+    if is_cancelled() {
+        return Err(RenderError::Cancelled);
+    }
     let file = File::create(output_path)
         .map_err(|error| RenderError::invalid(format!("create temporary JPEG: {error}")))?;
     let mut writer = BufWriter::new(file);
-    let image = SpoolRgbImage::open(spool_path, width, height)?;
+    let image = SpoolRgbImage::open(spool_path, width, height, is_cancelled)?;
     let encode_result = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut writer, quality)
         .encode_image(&image);
+    if image.was_cancelled() {
+        return Err(RenderError::Cancelled);
+    }
     if let Some(error) = image.take_error() {
         return Err(RenderError::invalid(error));
     }
@@ -2092,7 +2774,7 @@ fn encode_jpeg_spool(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "PDF paging keeps render geometry, policy, and progress explicit"
+    reason = "PDF paging keeps render geometry, policy, progress, and cancellation explicit"
 )]
 fn render_multipage_pdf(
     project_dir: &Path,
@@ -2104,6 +2786,7 @@ fn render_multipage_pdf(
     options: &CompositeOptions,
     budget: usize,
     progress: &mut dyn FnMut(u32, u32) -> bool,
+    is_cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<(), RenderError> {
     let requested_height = doc
         .export_settings
@@ -2142,7 +2825,11 @@ fn render_multipage_pdf(
     let mut page_spools = TemporaryPaths::default();
     let mut page_y = 0u32;
     let floating_policy = FloatingMaskPolicy::for_document(doc);
+    let row_bytes = rgba_bytes(view.width, 1)?;
     while page_y < view.height {
+        if is_cancelled() {
+            return Err(RenderError::Cancelled);
+        }
         let current_page_height = page_height.min(view.height - page_y);
         let page_path = temporary_sibling(output_path, &format!("pdf-page-{page_y}"))?;
         page_spools.paths.push((page_path.clone(), 0));
@@ -2154,22 +2841,22 @@ fn render_multipage_pdf(
         let mut page_writer = BufWriter::new(page_file);
         let mut local_y = 0u32;
         while local_y < current_page_height {
+            if is_cancelled() {
+                return Err(RenderError::Cancelled);
+            }
             let height = plan.height.min(current_page_height - local_y);
             let global_y = page_y + local_y;
-            let render_view = ViewRect {
-                x: view.x,
-                y: view.y + i64::from(global_y) - i64::from(annotation_padding),
-                width: view.width,
-                height: height
-                    .checked_add(annotation_padding.saturating_mul(2))
-                    .ok_or_else(|| {
-                        RenderError::Overflow(
-                            "annotation stripe height overflows this platform".into(),
-                        )
-                    })?,
-            };
-            let (reconstruction, _reconstruction_budget) =
-                reconstruction_for_render(sources, doc, layout, options, render_view, &mut cache)?;
+            let (render_view, top_pad) =
+                clamped_stripe_window(view, global_y, height, annotation_padding);
+            let (reconstruction, _reconstruction_budget) = reconstruction_for_render(
+                sources,
+                doc,
+                layout,
+                options,
+                render_view,
+                &mut cache,
+                is_cancelled,
+            )?;
             let stripe = render_region(
                 RegionRenderRequest {
                     asset_root: project_dir,
@@ -2179,7 +2866,7 @@ fn render_multipage_pdf(
                     reconstruction: &reconstruction,
                     layout,
                     view: render_view,
-                    output_y_start: i64::from(global_y) - i64::from(annotation_padding),
+                    output_y_start: i64::from(global_y) - i64::from(top_pad),
                     output_width: view.width,
                     output_height: view.height,
                     options,
@@ -2187,9 +2874,9 @@ fn render_multipage_pdf(
                     include_document_border: doc.export_settings.include_borders,
                 },
                 &mut cache,
+                is_cancelled,
             )?;
-            let row_bytes = rgba_bytes(view.width, 1)?;
-            let start = usize::try_from(annotation_padding)
+            let start = usize::try_from(top_pad)
                 .ok()
                 .and_then(|padding| padding.checked_mul(row_bytes))
                 .ok_or_else(|| {
@@ -2217,7 +2904,7 @@ fn render_multipage_pdf(
                 .write_all(&stripe.as_raw()[start..end])
                 .map_err(|error| RenderError::invalid(format!("write PDF page spool: {error}")))?;
             local_y += height;
-            if !progress(global_y + height, view.height) {
+            if is_cancelled() || !progress(global_y + height, view.height) {
                 return Err(RenderError::Cancelled);
             }
         }
@@ -2233,11 +2920,18 @@ fn render_multipage_pdf(
 
     let pending = PendingPath::file(output_path)?;
     let page_count = page_spools.paths.len();
+    let mut cancelled = false;
     let pdf_result = stitch_formats::pdf::multipage_pdf_stream(
         page_count,
         pending.path(),
         "Stitch export",
         |index| {
+            if is_cancelled() {
+                cancelled = true;
+                return Err(stitch_formats::FormatError::invalid_input(
+                    "PDF export cancelled",
+                ));
+            }
             let (path, height) = page_spools.paths.get(index).ok_or_else(|| {
                 stitch_formats::FormatError::invalid_input(format!(
                     "missing PDF page spool {index}"
@@ -2255,6 +2949,9 @@ fn render_multipage_pdf(
         },
     );
     drop(page_spools);
+    if cancelled {
+        return Err(RenderError::Cancelled);
+    }
     pdf_result.map_err(|error| RenderError::Invalid(error.to_string()))?;
     sync_file(pending.path())?;
     pending.commit(output_path)
@@ -2358,12 +3055,14 @@ fn scaled_stripe_plan(
         })?;
     let mut height = baseline.height;
     while height > 0 {
-        let target_height = ((f64::from(height) * scale).ceil() as u32).max(1);
         let padded_height = height
             .checked_add(pad.checked_mul(2).ok_or_else(|| {
                 RenderError::invalid("scaled stripe padding overflows this platform")
             })?)
             .ok_or_else(|| RenderError::invalid("scaled stripe padding overflows this platform"))?;
+        let padded_target_height = ((f64::from(padded_height) * scale).ceil() as u32)
+            .saturating_add(1)
+            .max(1);
         let source_bytes = source_row
             .checked_mul(padded_height as usize)
             .and_then(|value| value.checked_mul(surface_factor))
@@ -2373,7 +3072,7 @@ fn scaled_stripe_plan(
                 )
             })?;
         let target_bytes = output_row
-            .checked_mul(target_height as usize)
+            .checked_mul(padded_target_height as usize)
             .ok_or_else(|| {
                 RenderError::Overflow(
                     "scaled stripe memory estimate overflows this platform".into(),
@@ -2405,6 +3104,7 @@ fn write_png_from_rgba_spool(
     width: u32,
     height: u32,
     output_path: &Path,
+    is_cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<(), RenderError> {
     let file = OpenOptions::new()
         .write(true)
@@ -2426,7 +3126,10 @@ fn write_png_from_rgba_spool(
     );
     let row_bytes = rgba_bytes(width, 1)?;
     let mut row = vec![0u8; row_bytes];
-    for _ in 0..height {
+    for row_index in 0..height {
+        if row_index.is_multiple_of(STREAM_CANCEL_CHECK_ROWS) && is_cancelled() {
+            return Err(RenderError::Cancelled);
+        }
         input
             .read_exact(&mut row)
             .map_err(|error| RenderError::invalid(format!("read scaled PNG row: {error}")))?;
@@ -2445,6 +3148,7 @@ fn write_slices_from_rgba_spool(
     height: u32,
     slice_height: u32,
     output_path: &Path,
+    is_cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<(), RenderError> {
     if slice_height == 0 {
         return Err(RenderError::invalid(
@@ -2461,6 +3165,9 @@ fn write_slices_from_rgba_spool(
     let mut y = 0u32;
     let mut index = 0u32;
     while y < height {
+        if is_cancelled() {
+            return Err(RenderError::Cancelled);
+        }
         let current_height = slice_height.min(height - y);
         let path = pending.path().join(format!("slice_{index:04}.png"));
         let file = OpenOptions::new()
@@ -2477,7 +3184,10 @@ fn write_slices_from_rgba_spool(
         let mut stream = writer
             .into_stream_writer_with_size(16 * 1024)
             .map_err(|error| RenderError::invalid(format!("start scaled slice stream: {error}")))?;
-        for _ in 0..current_height {
+        for row_index in 0..current_height {
+            if row_index.is_multiple_of(STREAM_CANCEL_CHECK_ROWS) && is_cancelled() {
+                return Err(RenderError::Cancelled);
+            }
             input
                 .read_exact(&mut row)
                 .map_err(|error| RenderError::invalid(format!("read scaled slice row: {error}")))?;
@@ -2500,6 +3210,7 @@ fn convert_rgba_spool_to_rgb(
     rgb_path: &Path,
     width: u32,
     height: u32,
+    is_cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<(), RenderError> {
     let mut input = BufReader::new(
         File::open(rgba_path)
@@ -2512,22 +3223,34 @@ fn convert_rgba_spool_to_rgb(
         .map_err(|error| RenderError::invalid(format!("create RGB spool: {error}")))?;
     let mut output = BufWriter::new(file);
     let mut row = vec![0u8; rgba_bytes(width, 1)?];
-    for _ in 0..height {
+    let rgb_row_bytes = usize::try_from(width)
+        .ok()
+        .and_then(|width| width.checked_mul(3))
+        .ok_or_else(|| RenderError::Overflow("RGB row byte count overflows".into()))?;
+    let mut rgb_row = Vec::<u8>::with_capacity(rgb_row_bytes);
+    for row_index in 0..height {
+        if row_index.is_multiple_of(STREAM_CANCEL_CHECK_ROWS) && is_cancelled() {
+            return Err(RenderError::Cancelled);
+        }
         input
             .read_exact(&mut row)
             .map_err(|error| RenderError::invalid(format!("read RGBA spool row: {error}")))?;
+        rgb_row.clear();
         for pixel in row.chunks_exact(4) {
-            output
-                .write_all(&pixel[..3])
-                .map_err(|error| RenderError::invalid(format!("write RGB spool row: {error}")))?;
+            rgb_row.extend_from_slice(&composite_rgba_over_white_linear([
+                pixel[0], pixel[1], pixel[2], pixel[3],
+            ]));
         }
+        output
+            .write_all(&rgb_row)
+            .map_err(|error| RenderError::invalid(format!("write RGB spool row: {error}")))?;
     }
     output
         .flush()
         .map_err(|error| RenderError::invalid(format!("flush RGB spool: {error}")))
 }
 
-struct SpoolRgbImage {
+struct SpoolRgbImage<'a> {
     width: u32,
     height: u32,
     row_bytes: usize,
@@ -2537,10 +3260,17 @@ struct SpoolRgbImage {
     /// block row; a single-row cache causes `ceil(width / 8)` rereads per row.
     cached_band: RefCell<Option<(u32, Vec<u8>)>>,
     io_error: RefCell<Option<String>>,
+    cancelled: RefCell<bool>,
+    is_cancelled: RefCell<&'a mut dyn FnMut() -> bool>,
 }
 
-impl SpoolRgbImage {
-    fn open(path: &Path, width: u32, height: u32) -> Result<Self, RenderError> {
+impl<'a> SpoolRgbImage<'a> {
+    fn open(
+        path: &Path,
+        width: u32,
+        height: u32,
+        is_cancelled: &'a mut dyn FnMut() -> bool,
+    ) -> Result<Self, RenderError> {
         let row_bytes = usize::try_from(width)
             .ok()
             .and_then(|width| width.checked_mul(3))
@@ -2566,6 +3296,8 @@ impl SpoolRgbImage {
             })?)),
             cached_band: RefCell::new(None),
             io_error: RefCell::new(None),
+            cancelled: RefCell::new(false),
+            is_cancelled: RefCell::new(is_cancelled),
         })
     }
 
@@ -2579,9 +3311,13 @@ impl SpoolRgbImage {
     fn take_error(&self) -> Option<String> {
         self.io_error.borrow_mut().take()
     }
+
+    fn was_cancelled(&self) -> bool {
+        *self.cancelled.borrow()
+    }
 }
 
-impl GenericImageView for SpoolRgbImage {
+impl GenericImageView for SpoolRgbImage<'_> {
     type Pixel = Rgb<u8>;
 
     fn dimensions(&self) -> (u32, u32) {
@@ -2589,6 +3325,9 @@ impl GenericImageView for SpoolRgbImage {
     }
 
     fn get_pixel(&self, x: u32, y: u32) -> Self::Pixel {
+        if *self.cancelled.borrow() {
+            return Rgb([0, 0, 0]);
+        }
         if x >= self.width || y >= self.height {
             self.record_error("JPEG spool pixel out of bounds");
             return Rgb([0, 0, 0]);
@@ -2597,6 +3336,11 @@ impl GenericImageView for SpoolRgbImage {
         let band_start = y / BAND_ROWS * BAND_ROWS;
         let mut cached = self.cached_band.borrow_mut();
         if cached.as_ref().map(|(start, _)| *start) != Some(band_start) {
+            if (self.is_cancelled.borrow_mut())() {
+                *self.cancelled.borrow_mut() = true;
+                self.record_error("JPEG encoding cancelled");
+                return Rgb([0, 0, 0]);
+            }
             let mut reader = self.reader.borrow_mut();
             let Some(offset) = u64::from(band_start).checked_mul(self.row_bytes as u64) else {
                 self.record_error("JPEG spool offset overflow");
@@ -2941,5 +3685,767 @@ mod tests {
         let mut destination = Rgba([0, 0, 0, 128]);
         blend_pixel(&mut destination, Rgba([255, 255, 255, 128]));
         assert_eq!(destination[3], 192);
+    }
+
+    #[test]
+    fn build_seam_y_lut_matches_seam_y_at_for_monotonic_and_non_monotonic_paths() {
+        let monotonic = vec![(5.0, 100.0), (15.0, 120.0), (15.0, 140.0), (30.0, 110.0)];
+        let lut = build_seam_y_lut(&monotonic, 40, -2, 50).expect("monotonic lut");
+        assert_eq!(lut.len(), 40);
+        for x in 0..40u32 {
+            let expected = 50.0 + seam_y_at(&monotonic, f64::from(x) - 2.0).unwrap();
+            assert!(
+                (lut[x as usize] - expected).abs() < 1e-9,
+                "column {x} mismatch: lut={} expected={expected}",
+                lut[x as usize]
+            );
+        }
+
+        let non_monotonic = vec![(20.0, 50.0), (5.0, 80.0), (25.0, 60.0)];
+        let lut_nm = build_seam_y_lut(&non_monotonic, 32, 0, 10).expect("non-monotonic lut");
+        for x in 0..32u32 {
+            let expected = 10.0 + seam_y_at(&non_monotonic, f64::from(x)).unwrap();
+            assert!((lut_nm[x as usize] - expected).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn composite_rgba_over_white_linear_handles_opaque_transparent_and_translucent() {
+        assert_eq!(
+            composite_rgba_over_white_linear([12, 34, 56, 255]),
+            [12, 34, 56]
+        );
+        assert_eq!(
+            composite_rgba_over_white_linear([0, 0, 0, 0]),
+            [255, 255, 255]
+        );
+        // 128/255 opaque black over white in linear light -> linear 127/255 (~0.4980) -> sRGB 187.
+        assert_eq!(
+            composite_rgba_over_white_linear([0, 0, 0, 128]),
+            [187, 187, 187]
+        );
+    }
+
+    #[test]
+    fn validate_webp_output_dimensions_enforces_16383_axis_cap() {
+        assert!(validate_webp_output_dimensions(16_383, 16_383).is_ok());
+        assert_eq!(
+            validate_webp_output_dimensions(16_384, 100),
+            Err(RenderError::WebpDimensionLimit {
+                width: 16_384,
+                height: 100
+            })
+        );
+        assert_eq!(
+            validate_webp_output_dimensions(100, 16_384),
+            Err(RenderError::WebpDimensionLimit {
+                width: 100,
+                height: 16_384
+            })
+        );
+    }
+
+    #[test]
+    fn png_row_pixel_returns_typed_error_instead_of_panicking_on_indexed() {
+        let err = png_row_pixel(&[0, 1, 2, 3], png::ColorType::Indexed, 0)
+            .expect_err("indexed PNG without EXPAND must return Err");
+        assert!(matches!(err, RenderError::Invalid(_)));
+    }
+
+    #[test]
+    fn png_row_pixel_normalize_and_16bit_tone_mapping_cover_all_color_types() {
+        // 8-bit png_row_pixel for every color type + truncated errors.
+        assert_eq!(
+            png_row_pixel(&[10, 20, 30, 40], png::ColorType::Rgba, 0).unwrap(),
+            Rgba([10, 20, 30, 40])
+        );
+        assert!(png_row_pixel(&[10, 20], png::ColorType::Rgba, 0).is_err());
+        assert_eq!(
+            png_row_pixel(&[11, 22, 33], png::ColorType::Rgb, 0).unwrap(),
+            Rgba([11, 22, 33, 255])
+        );
+        assert!(png_row_pixel(&[11, 22], png::ColorType::Rgb, 0).is_err());
+        assert_eq!(
+            png_row_pixel(&[90, 128], png::ColorType::GrayscaleAlpha, 0).unwrap(),
+            Rgba([90, 90, 90, 128])
+        );
+        assert!(png_row_pixel(&[90], png::ColorType::GrayscaleAlpha, 0).is_err());
+        assert_eq!(
+            png_row_pixel(&[77], png::ColorType::Grayscale, 0).unwrap(),
+            Rgba([77, 77, 77, 255])
+        );
+        assert!(png_row_pixel(&[], png::ColorType::Grayscale, 0).is_err());
+
+        // Row-batched 8-bit normalization across RGBA and non-RGBA layouts.
+        let mut row_rgba = Vec::new();
+        normalize_png_row_rgba(
+            &[1, 2, 3, 4, 5, 6, 7, 8],
+            png::ColorType::Rgba,
+            1,
+            2,
+            &stitch_formats::ColorNormalizer::Identity,
+            &mut row_rgba,
+        )
+        .unwrap();
+        assert_eq!(row_rgba, vec![5, 6, 7, 8]);
+        assert!(normalize_png_row_rgba(
+            &[1, 2],
+            png::ColorType::Rgba,
+            0,
+            2,
+            &stitch_formats::ColorNormalizer::Identity,
+            &mut row_rgba,
+        )
+        .is_err());
+        normalize_png_row_rgba(
+            &[10, 20, 30, 40, 50, 60],
+            png::ColorType::Rgb,
+            0,
+            2,
+            &stitch_formats::ColorNormalizer::Identity,
+            &mut row_rgba,
+        )
+        .unwrap();
+        assert_eq!(row_rgba, vec![10, 20, 30, 255, 40, 50, 60, 255]);
+
+        // 16-bit tone mapping (HDR PQ + Identity fallback) across all color types.
+        let mut row16 = Vec::new();
+        let rgba16_bytes: Vec<u8> = [0x8000u16, 0x4000, 0x2000, 0xffff]
+            .into_iter()
+            .flat_map(u16::to_be_bytes)
+            .collect();
+        tone_mapped_row16_into(
+            &rgba16_bytes,
+            png::ColorType::Rgba,
+            0,
+            1,
+            &stitch_formats::ColorNormalizer::Hdr(stitch_formats::HdrTransfer::Pq),
+            &mut row16,
+            &mut row_rgba,
+        )
+        .unwrap();
+        assert_eq!(row_rgba.len(), 4);
+        assert_eq!(row_rgba[3], 255);
+
+        tone_mapped_row16_into(
+            &rgba16_bytes,
+            png::ColorType::Rgba,
+            0,
+            1,
+            &stitch_formats::ColorNormalizer::Identity,
+            &mut row16,
+            &mut row_rgba,
+        )
+        .unwrap();
+        assert_eq!(row_rgba, vec![127, 63, 31, 255]);
+
+        let rgb16_bytes: Vec<u8> = [0xffffu16, 0x0000, 0x8000]
+            .into_iter()
+            .flat_map(u16::to_be_bytes)
+            .collect();
+        tone_mapped_row16_into(
+            &rgb16_bytes,
+            png::ColorType::Rgb,
+            0,
+            1,
+            &stitch_formats::ColorNormalizer::Identity,
+            &mut row16,
+            &mut row_rgba,
+        )
+        .unwrap();
+        assert_eq!(row_rgba, vec![255, 0, 127, 255]);
+
+        let gray16_bytes: Vec<u8> = 0x8000u16.to_be_bytes().to_vec();
+        tone_mapped_row16_into(
+            &gray16_bytes,
+            png::ColorType::Grayscale,
+            0,
+            1,
+            &stitch_formats::ColorNormalizer::Identity,
+            &mut row16,
+            &mut row_rgba,
+        )
+        .unwrap();
+        assert_eq!(row_rgba, vec![127, 127, 127, 255]);
+
+        let ga16_bytes: Vec<u8> = [0x8000u16, 0x4000]
+            .into_iter()
+            .flat_map(u16::to_be_bytes)
+            .collect();
+        tone_mapped_row16_into(
+            &ga16_bytes,
+            png::ColorType::GrayscaleAlpha,
+            0,
+            1,
+            &stitch_formats::ColorNormalizer::Identity,
+            &mut row16,
+            &mut row_rgba,
+        )
+        .unwrap();
+        assert_eq!(row_rgba, vec![127, 127, 127, 63]);
+
+        assert!(tone_mapped_row16_into(
+            &[0, 1],
+            png::ColorType::Indexed,
+            0,
+            1,
+            &stitch_formats::ColorNormalizer::Identity,
+            &mut row16,
+            &mut row_rgba,
+        )
+        .is_err());
+        assert!(tone_mapped_row16_into(
+            &[0],
+            png::ColorType::Grayscale,
+            0,
+            1,
+            &stitch_formats::ColorNormalizer::Identity,
+            &mut row16,
+            &mut row_rgba,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn source_cache_eviction_cross_evicts_and_render_region_evicts_sources_for_annotations() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let p0 = dir.path().join("s0.png");
+        let p1 = dir.path().join("s1.png");
+        let p_overlay = dir.path().join("overlay.png");
+        let p_jpg = dir.path().join("big.jpg");
+        RgbaImage::from_pixel(8, 8, Rgba([10, 20, 30, 255]))
+            .save(&p0)
+            .expect("save s0");
+        RgbaImage::from_pixel(8, 8, Rgba([40, 50, 60, 255]))
+            .save(&p1)
+            .expect("save s1");
+        RgbaImage::from_pixel(8, 8, Rgba([200, 10, 10, 255]))
+            .save(&p_overlay)
+            .expect("save overlay");
+        image::DynamicImage::ImageRgba8(RgbaImage::from_pixel(16, 16, Rgba([5, 5, 5, 255])))
+            .to_rgb8()
+            .save_with_format(&p_jpg, image::ImageFormat::Jpeg)
+            .expect("save jpg");
+
+        let make_source = |name: &str, w: u32, h: u32| SourceAsset {
+            id: Uuid::new_v4(),
+            content_hash: format!("sha256:{}", "a".repeat(64)),
+            local_path: name.into(),
+            original_reference: None,
+            captured_at_utc: None,
+            width: w,
+            height: h,
+            orientation: 1,
+            mime_type: "image/png".into(),
+            source_platform: "test".into(),
+        };
+        let s0 = make_source("s0.png", 8, 8);
+        let s1 = make_source("s1.png", 8, 8);
+
+        // Cache limit holds one 8x8 source (256 B); loading s1 evicts s0.
+        let mut cache = SourceCache::new(384, 1024);
+        assert_eq!(cache.budget_limit(), 1024);
+        assert!(cache.contains_or_load(0, &s0, &p0).unwrap());
+        assert!(cache.contains_or_load(0, &s0, &p0).unwrap());
+        assert!(cache.get(0).is_some());
+        assert!(cache.contains_or_load(1, &s1, &p1).unwrap());
+        assert!(!cache.entries.contains_key(&0));
+        assert!(cache.entries.contains_key(&1));
+
+        // Dimension mismatch returns SourceDecodeFailed.
+        let wrong_meta = make_source("s0.png", 4, 4);
+        assert!(matches!(
+            cache.contains_or_load(2, &wrong_meta, &p0),
+            Err(RenderError::SourceDecodeFailed { .. })
+        ));
+
+        // Corrupt PNG triggers decode failure & releases decode_peak budget.
+        let corrupt = dir.path().join("corrupt.png");
+        fs::write(&corrupt, b"not-an-image").expect("write corrupt");
+        assert!(cache.contains_or_load(3, &s0, &corrupt).is_err());
+
+        // Reconstruction reservation rejects oversized estimates cleanly.
+        assert!(matches!(
+            cache.reserve_reconstruction_bytes(4096),
+            Err(RenderError::MemoryBudgetExceeded(_))
+        ));
+        assert!(cache.reserve_temporary(4096).is_err());
+
+        // Exercise `render_region` cross-cache eviction: cached source `s0` (256 B)
+        // must be evicted by `evict_sources` when annotation overlay + pixmap need room.
+        let mut tight = SourceCache::new(512, 1100);
+        assert!(tight.contains_or_load(0, &s0, &p0).unwrap());
+        let overlay_ann = Annotation {
+            id: Uuid::new_v4(),
+            annotation_type: stitch_core::types::AnnotationType::ImageOverlay,
+            geometry: stitch_core::types::AnnotationGeometry {
+                x: 0.0,
+                y: 0.0,
+                width: 4.0,
+                height: 4.0,
+                points: None,
+                rotation: 0.0,
+            },
+            style: stitch_core::types::AnnotationStyle {
+                color: "#000000".into(),
+                stroke_width: 1.0,
+                fill_color: None,
+                font_size: None,
+                opacity: 1.0,
+                blur_radius: 0.0,
+                pixelate_block_size: 1.0,
+            },
+            text: Some("overlay.png".into()),
+            z_order: 0,
+            visible: true,
+        };
+        let layout = CanvasLayout {
+            width: 8,
+            height: 8,
+            placements: vec![PlacedSource {
+                source_index: 0,
+                x: 0,
+                y: 0,
+                incoming_stitch: None,
+                outgoing_stitch: None,
+            }],
+        };
+        let doc = ProjectDocument::empty();
+        let floating_policy = FloatingMaskPolicy::for_document(&doc);
+        let sources = vec![(s0.clone(), p0.clone())];
+        let view = ViewRect {
+            x: 0,
+            y: 0,
+            width: 8,
+            height: 8,
+        };
+        let rendered = render_region(
+            RegionRenderRequest {
+                asset_root: dir.path(),
+                sources: &sources,
+                stitches: &[],
+                annotations: &[overlay_ann],
+                reconstruction: &[],
+                layout: &layout,
+                view,
+                output_y_start: 0,
+                output_width: 8,
+                output_height: 8,
+                options: &CompositeOptions::default(),
+                floating_policy: &floating_policy,
+                include_document_border: false,
+            },
+            &mut tight,
+            &mut || false,
+        )
+        .expect("render_region should cross-evict cached source for annotation overlay");
+        assert_eq!(rendered.get_pixel(1, 1).0, [200, 10, 10, 255]);
+        assert!(
+            !tight.entries.contains_key(&0),
+            "annotation overlay scratch should have evicted cached source 0"
+        );
+        // Now calling evict_sources_until with 1024 B evicts the cached annotation asset too.
+        tight.evict_sources_until(1024);
+
+        // Oversized non-PNG source that cannot fit in budget fails with SourceDecodeFailed.
+        let big_jpg = make_source("big.jpg", 16, 16);
+        let jpg_sources = vec![(big_jpg, p_jpg)];
+        let mut tiny_jpg_cache = SourceCache::new(256, 512);
+        let jpg_layout = CanvasLayout {
+            width: 16,
+            height: 16,
+            placements: vec![PlacedSource {
+                source_index: 0,
+                x: 0,
+                y: 0,
+                incoming_stitch: None,
+                outgoing_stitch: None,
+            }],
+        };
+        let jpg_err = render_region(
+            RegionRenderRequest {
+                asset_root: dir.path(),
+                sources: &jpg_sources,
+                stitches: &[],
+                annotations: &[],
+                reconstruction: &[],
+                layout: &jpg_layout,
+                view: ViewRect {
+                    x: 0,
+                    y: 0,
+                    width: 4,
+                    height: 4,
+                },
+                output_y_start: 0,
+                output_width: 16,
+                output_height: 16,
+                options: &CompositeOptions::default(),
+                floating_policy: &floating_policy,
+                include_document_border: false,
+            },
+            &mut tiny_jpg_cache,
+            &mut || false,
+        )
+        .expect_err("oversized non-PNG must fail closed");
+        assert!(matches!(jpg_err, RenderError::SourceDecodeFailed { .. }));
+    }
+
+    #[test]
+    fn scaled_exports_cover_sliced_png_pdf_jpeg_webp_and_spool_cancellation() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let img = RgbaImage::from_fn(32, 64, |x, y| {
+            Rgba([
+                (x * 7) as u8,
+                (y * 3) as u8,
+                180,
+                if y < 8 { 128 } else { 255 },
+            ])
+        });
+        img.save(dir.path().join("src.png")).expect("save src");
+
+        let mut base_doc = ProjectDocument::empty();
+        base_doc.composition_mode = CompositionMode::Vertical;
+        base_doc.sources.push(SourceAsset {
+            id: Uuid::new_v4(),
+            content_hash: format!("sha256:{}", "b".repeat(64)),
+            local_path: "src.png".into(),
+            original_reference: None,
+            captured_at_utc: None,
+            width: 32,
+            height: 64,
+            orientation: 1,
+            mime_type: "image/png".into(),
+            source_platform: "test".into(),
+        });
+        base_doc.export_settings.max_dimension = Some(16);
+
+        // Scaled SlicedPng (success + slice_height == 0 rejection).
+        let mut sliced_doc = base_doc.clone();
+        sliced_doc.export_settings.format = ExportFormat::SlicedPng;
+        sliced_doc.export_settings.slice_height = Some(8);
+        let slices_dir = dir.path().join("scaled-slices");
+        render_to_file(
+            dir.path(),
+            &sliced_doc,
+            &slices_dir,
+            &CompositeOptions::default(),
+        )
+        .expect("scaled sliced PNG should succeed");
+        assert!(slices_dir.join("slice_0000.png").exists());
+        assert!(slices_dir.join("slice_0001.png").exists());
+
+        sliced_doc.export_settings.slice_height = Some(0);
+        assert!(matches!(
+            render_to_file(
+                dir.path(),
+                &sliced_doc,
+                &dir.path().join("bad-slices"),
+                &CompositeOptions::default(),
+            ),
+            Err(RenderError::Invalid(_))
+        ));
+
+        // Scaled PDF (success + slice_height == 0 rejection).
+        let mut pdf_doc = base_doc.clone();
+        pdf_doc.export_settings.format = ExportFormat::Pdf;
+        pdf_doc.export_settings.slice_height = Some(8);
+        let pdf_out = dir.path().join("scaled.pdf");
+        render_to_file(dir.path(), &pdf_doc, &pdf_out, &CompositeOptions::default())
+            .expect("scaled PDF should succeed");
+        assert!(pdf_out.exists());
+
+        pdf_doc.export_settings.slice_height = Some(0);
+        assert!(matches!(
+            render_to_file(
+                dir.path(),
+                &pdf_doc,
+                &dir.path().join("bad-scaled.pdf"),
+                &CompositeOptions::default(),
+            ),
+            Err(RenderError::Invalid(_))
+        ));
+
+        // Spool encoder cancellation paths across PNG, SlicedPng, RGB/JPEG, WebP, and PDF.
+        let rgba_spool = dir.path().join("test.rgba");
+        fs::write(&rgba_spool, vec![100u8; 8 * 8 * 4]).expect("write rgba spool");
+        assert_eq!(
+            write_png_from_rgba_spool(&rgba_spool, 8, 8, &dir.path().join("c.png"), &mut || true),
+            Err(RenderError::Cancelled)
+        );
+        assert_eq!(
+            write_slices_from_rgba_spool(
+                &rgba_spool,
+                8,
+                8,
+                4,
+                &dir.path().join("c-slices"),
+                &mut || true,
+            ),
+            Err(RenderError::Cancelled)
+        );
+        assert_eq!(
+            convert_rgba_spool_to_rgb(&rgba_spool, &dir.path().join("c.rgb"), 8, 8, &mut || true),
+            Err(RenderError::Cancelled)
+        );
+        assert_eq!(
+            encode_webp_from_rgba_spool(&rgba_spool, 8, 8, &dir.path().join("c.webp"), &mut || {
+                true
+            },),
+            Err(RenderError::Cancelled)
+        );
+
+        let rgb_spool = dir.path().join("test.rgb");
+        fs::write(&rgb_spool, vec![120u8; 8 * 8 * 3]).expect("write rgb spool");
+        let mut jpeg_cancel_calls = 0usize;
+        assert_eq!(
+            encode_jpeg_spool(&rgb_spool, 8, 8, 85, &dir.path().join("c.jpg"), &mut || {
+                jpeg_cancel_calls += 1;
+                jpeg_cancel_calls >= 2
+            },),
+            Err(RenderError::Cancelled)
+        );
+
+        // Scaled PDF cancellation during multipage_pdf_stream callback.
+        let mut pdf_cancel_doc = base_doc.clone();
+        pdf_cancel_doc.export_settings.format = ExportFormat::Pdf;
+        pdf_cancel_doc.export_settings.slice_height = Some(8);
+        let progress_done = std::cell::Cell::new(false);
+        let pdf_cancel_err = render_to_file_cancellable(
+            dir.path(),
+            &pdf_cancel_doc,
+            &dir.path().join("cancel-scaled.pdf"),
+            &CompositeOptions::default(),
+            |completed, total| {
+                if completed == total {
+                    progress_done.set(true);
+                }
+                true
+            },
+            || progress_done.get(),
+        );
+        assert_eq!(pdf_cancel_err, Err(RenderError::Cancelled));
+
+        // Validation guards on budget=0, max_dimension=0, and unscaled WebP over budget.
+        let zero_budget = CompositeOptions {
+            memory_budget_mb: 0,
+            ..CompositeOptions::default()
+        };
+        assert!(matches!(
+            render_to_file(
+                dir.path(),
+                &base_doc,
+                &dir.path().join("z.png"),
+                &zero_budget
+            ),
+            Err(RenderError::MemoryBudgetExceeded(_))
+        ));
+        let mut zero_max = base_doc.clone();
+        zero_max.export_settings.max_dimension = Some(0);
+        assert!(matches!(
+            render_to_file(
+                dir.path(),
+                &zero_max,
+                &dir.path().join("zm.png"),
+                &CompositeOptions::default(),
+            ),
+            Err(RenderError::Invalid(_))
+        ));
+
+        // Unscaled WebP exceeding 1 MiB budget fails fast before reading files.
+        let mut huge_webp = ProjectDocument::empty();
+        huge_webp.composition_mode = CompositionMode::Vertical;
+        huge_webp.export_settings.format = ExportFormat::Webp;
+        huge_webp.sources.push(SourceAsset {
+            id: Uuid::new_v4(),
+            content_hash: format!("sha256:{}", "c".repeat(64)),
+            local_path: "missing.png".into(),
+            original_reference: None,
+            captured_at_utc: None,
+            width: 1024,
+            height: 1024,
+            orientation: 1,
+            mime_type: "image/png".into(),
+            source_platform: "test".into(),
+        });
+        assert!(matches!(
+            render_to_file(
+                dir.path(),
+                &huge_webp,
+                &dir.path().join("oom.webp"),
+                &CompositeOptions {
+                    memory_budget_mb: 1,
+                    ..CompositeOptions::default()
+                },
+            ),
+            Err(RenderError::MemoryBudgetExceeded(_))
+        ));
+    }
+
+    #[test]
+    fn visibility_masks_scaled_reconstruction_and_dimension_guards_behave_cleanly() {
+        let mut doc = ProjectDocument::empty();
+        doc.composition_mode = CompositionMode::Horizontal;
+        let id_a = Uuid::new_v4();
+        let id_b = Uuid::new_v4();
+        let src_a = SourceAsset {
+            id: id_a,
+            content_hash: format!("sha256:{}", "d".repeat(64)),
+            local_path: "a.png".into(),
+            original_reference: None,
+            captured_at_utc: None,
+            width: 16,
+            height: 16,
+            orientation: 1,
+            mime_type: "image/png".into(),
+            source_platform: "test".into(),
+        };
+        let src_b = SourceAsset {
+            id: id_b,
+            ..src_a.clone()
+        };
+        let stitch = Stitch {
+            id: Uuid::new_v4(),
+            above_source_id: id_a,
+            below_source_id: id_b,
+            alignment: stitch_core::types::AlignmentResult {
+                offset_y: 8,
+                offset_x: 0,
+                confidence: 0.99,
+                ambiguity: 0.01,
+                overlap_height: 8,
+                content_coverage: 0.9,
+                fixed_overlay_coverage: 0.0,
+                status: stitch_core::types::AlignmentStatus::Accepted,
+            },
+            seam_path: vec![(4.0, 10.0)],
+            seam_origin: stitch_core::types::SeamOrigin::Auto,
+            floating_masks: vec![
+                MaskRegion {
+                    x: 2,
+                    y: 6,
+                    width: 6,
+                    height: 6,
+                    mask_type: MaskType::FloatingControl,
+                },
+                MaskRegion {
+                    x: 4,
+                    y: 8,
+                    width: 2,
+                    height: 2,
+                    mask_type: MaskType::Keep,
+                },
+                MaskRegion {
+                    x: 10,
+                    y: 2,
+                    width: 4,
+                    height: 4,
+                    mask_type: MaskType::Ignore,
+                },
+            ],
+            manual_offset_adjustment: (0, 0),
+            manual_override: false,
+            enabled: true,
+        };
+        doc.sources = vec![src_a.clone(), src_b.clone()];
+        doc.stitches = vec![stitch.clone()];
+
+        // Horizontal layout and PlacementVisibility with single-point seam + masks.
+        let horiz_layout = compute_layout(&doc.sources, &doc.stitches, CompositionMode::Horizontal)
+            .expect("horizontal layout");
+        assert_eq!((horiz_layout.width, horiz_layout.height), (32, 16));
+
+        let smart_layout =
+            compute_layout(&doc.sources, &doc.stitches, CompositionMode::SmartVertical)
+                .expect("smart layout");
+        let policy = FloatingMaskPolicy::for_document(&doc);
+        let vis_above = PlacementVisibility::new(
+            16,
+            &smart_layout.placements[0],
+            &doc.stitches,
+            &CompositeOptions::default(),
+            &policy,
+        );
+        assert!(!vis_above.allows(2, 6, 6)); // FloatingControl removed
+        assert!(vis_above.allows(4, 8, 8)); // Keep overrides FloatingControl
+        assert!(!vis_above.allows(10, 2, 2)); // Ignore removed
+        assert!(vis_above.allows(0, 0, 0)); // Outside masks
+
+        let vis_below = PlacementVisibility::new(
+            16,
+            &smart_layout.placements[1],
+            &doc.stitches,
+            &CompositeOptions::default(),
+            &policy,
+        );
+        assert!(!vis_below.allows(4, 1, 9)); // Above single-point seam y=10
+        assert!(vis_below.allows(4, 3, 11)); // Below single-point seam y=10
+
+        // Reconstruction byte estimation across overlapping sources.
+        let sources = vec![
+            (src_a, PathBuf::from("a.png")),
+            (src_b, PathBuf::from("b.png")),
+        ];
+        let est = estimate_reconstruction_bytes_for_view(
+            &sources,
+            &doc,
+            &smart_layout,
+            &CompositeOptions::default(),
+            Some(ViewRect {
+                x: 0,
+                y: 0,
+                width: 16,
+                height: 24,
+            }),
+        )
+        .expect("estimate bytes");
+        assert!(est > 0);
+        doc.floating_control_mode = FloatingControlMode::PreserveEverything;
+        assert_eq!(
+            estimate_reconstruction_bytes_for_view(
+                &sources,
+                &doc,
+                &smart_layout,
+                &CompositeOptions::default(),
+                None,
+            )
+            .unwrap(),
+            0
+        );
+
+        // Scaled reconstruction overlay (valid scale + invalid scale no-ops).
+        let mut canvas = RgbaImage::from_pixel(16, 16, Rgba([0, 0, 0, 255]));
+        let region = ReconstructedRegion {
+            document_x: 4,
+            document_y: 4,
+            pixels: RgbaImage::from_pixel(8, 8, Rgba([10, 200, 30, 255])),
+        };
+        let view = ViewRect {
+            x: 0,
+            y: 0,
+            width: 32,
+            height: 32,
+        };
+        apply_scaled_reconstruction_regions(&mut canvas, std::slice::from_ref(&region), view, 0.0);
+        assert_eq!(canvas.get_pixel(3, 3).0, [0, 0, 0, 255]);
+        apply_scaled_reconstruction_regions(&mut canvas, &[region], view, 0.5);
+        assert_eq!(canvas.get_pixel(3, 3).0, [10, 200, 30, 255]);
+
+        // Dimension validation guards.
+        assert!(validate_jpeg_output_dimensions(65_535, 65_535).is_ok());
+        assert_eq!(
+            validate_jpeg_output_dimensions(65_536, 10),
+            Err(RenderError::JpegDimensionLimit {
+                width: 65_536,
+                height: 10
+            })
+        );
+        assert!(validate_streaming_png_dimensions(Path::new("ok.png"), 100, 100).is_ok());
+        assert!(validate_streaming_png_dimensions(Path::new("zero.png"), 0, 10).is_err());
+        assert!(validate_streaming_png_dimensions(
+            Path::new("wide.png"),
+            stitch_formats::decode::MAX_IMAGE_DIMENSION + 1,
+            10,
+        )
+        .is_err());
     }
 }

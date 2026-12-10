@@ -67,10 +67,53 @@ void main() {
     });
   });
 
-  test('maps known and unknown native errors to typed wire codes', () {
+  test('maps all 43 known and unknown native errors to typed wire codes', () {
+    final wireNames = <String>{};
+    for (final code in AndroidMediaErrorCode.values) {
+      expect(
+        code.wireName,
+        matches(RegExp(r'^[a-z0-9_]+$')),
+        reason: '${code.name} wireName must be snake_case',
+      );
+      expect(
+        wireNames.add(code.wireName),
+        isTrue,
+        reason: 'duplicate wireName ${code.wireName}',
+      );
+      expect(AndroidMediaErrorCode.fromWire(code.wireName), code);
+    }
+    expect(AndroidMediaErrorCode.values, hasLength(43));
     expect(
       AndroidMediaErrorCode.fromWire('permission_required'),
       AndroidMediaErrorCode.permissionRequired,
+    );
+    expect(
+      AndroidMediaErrorCode.fromWire('live_capture_in_progress'),
+      AndroidMediaErrorCode.liveCaptureInProgress,
+    );
+    expect(
+      AndroidMediaErrorCode.fromWire('live_capture_not_found'),
+      AndroidMediaErrorCode.liveCaptureNotFound,
+    );
+    expect(
+      AndroidMediaErrorCode.fromWire('live_capture_audio_unsupported'),
+      AndroidMediaErrorCode.liveCaptureAudioUnsupported,
+    );
+    expect(
+      AndroidMediaErrorCode.fromWire('live_capture_start_failed'),
+      AndroidMediaErrorCode.liveCaptureStartFailed,
+    );
+    expect(
+      AndroidMediaErrorCode.fromWire('live_capture_failed'),
+      AndroidMediaErrorCode.liveCaptureFailed,
+    );
+    expect(
+      AndroidMediaErrorCode.fromWire('live_capture_cancelled'),
+      AndroidMediaErrorCode.liveCaptureCancelled,
+    );
+    expect(
+      AndroidMediaErrorCode.fromWire('media_permission_denied'),
+      AndroidMediaErrorCode.mediaPermissionDenied,
     );
     expect(
       AndroidMediaErrorCode.fromWire('future_native_code'),
@@ -109,23 +152,37 @@ void main() {
       final supported = await createBundle(true);
       expect(
         supported.capabilities,
-        contains(PlatformCapability.canImportVideo),
+        containsAll(const [
+          PlatformCapability.canImportPhotos,
+          PlatformCapability.canImportVideo,
+          PlatformCapability.canUseDeviceMockups,
+          PlatformCapability.hasConstrainedMemory,
+        ]),
       );
       expect(supported.videoImportService, isA<AndroidVideoImportService>());
+      expect(
+        supported.deviceMockupCatalogService,
+        isA<BuiltInDeviceMockupCatalogService>(),
+      );
+      expect(supported.deviceMockupCatalogService!.definitions, hasLength(4));
 
       final unsupported = await createBundle(false);
       expect(
         unsupported.capabilities,
         isNot(contains(PlatformCapability.canImportVideo)),
       );
+      expect(
+        unsupported.capabilities,
+        contains(PlatformCapability.canImportPhotos),
+      );
       expect(unsupported.videoImportService, isNull);
     },
   );
 
   test(
-    'does not install native services for an unknown host contract',
+    'does not install native services for an unknown host contract and disposes cleanly',
     () async {
-      final channel = const MethodChannel('test.invalid-capability-contract');
+      const channel = MethodChannel('test.invalid-capability-contract');
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(channel, (call) async {
             return <String, Object?>{
@@ -138,13 +195,31 @@ void main() {
             .setMockMethodCallHandler(channel, null),
       );
 
-      final bundle = await createAndroidPlatformServices(
-        mediaChannel: AndroidMediaChannel(channel: channel),
-      );
+      final media = AndroidMediaChannel(channel: channel);
+      final bundle = await createAndroidPlatformServices(mediaChannel: media);
 
       expect(bundle.importService, isNull);
       expect(bundle.videoImportService, isNull);
       expect(bundle.platformEventService, isNull);
+      expect(
+        bundle.capabilities,
+        isNot(contains(PlatformCapability.canImportPhotos)),
+      );
+      expect(
+        bundle.capabilities,
+        contains(PlatformCapability.canUseDeviceMockups),
+      );
+      expect(
+        bundle.deviceMockupCatalogService,
+        isA<BuiltInDeviceMockupCatalogService>(),
+      );
+
+      final done = Completer<void>();
+      media.events.listen(null, onDone: done.complete);
+      await bundle.dispose();
+      await done.future.timeout(const Duration(seconds: 2));
+      // Subsequent dispose calls are idempotent.
+      await bundle.dispose();
     },
   );
 
@@ -638,44 +713,47 @@ void main() {
     );
   });
 
-  test('stageVideoFile extracts frames from a local recording path without picker', () async {
-    const root = '/cache/normalized/video-import/staged-live';
-    final channel = const MethodChannel('test.video.stage-local');
-    MethodCall? received;
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(channel, (call) async {
-          received = call;
-          return <String, Object?>{
-            'displayName': 'live-capture.mp4',
-            'originalReference': root,
-            'durationMs': 500,
-            'frames': [
-              _videoFrame(root, index: 0, timestampMs: 0),
-              _videoFrame(root, index: 1, timestampMs: 499),
-            ],
-          };
-        });
-    addTearDown(
-      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(channel, null),
-    );
-    var pickerCalled = false;
-    final service = AndroidVideoImportService(
-      AndroidMediaChannel(channel: channel),
-      pickVideoFile: () async {
-        pickerCalled = true;
-        return null;
-      },
-    );
+  test(
+    'stageVideoFile extracts frames from a local recording path without picker',
+    () async {
+      const root = '/cache/normalized/video-import/staged-live';
+      final channel = const MethodChannel('test.video.stage-local');
+      MethodCall? received;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            received = call;
+            return <String, Object?>{
+              'displayName': 'live-capture.mp4',
+              'originalReference': root,
+              'durationMs': 500,
+              'frames': [
+                _videoFrame(root, index: 0, timestampMs: 0),
+                _videoFrame(root, index: 1, timestampMs: 499),
+              ],
+            };
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null),
+      );
+      var pickerCalled = false;
+      final service = AndroidVideoImportService(
+        AndroidMediaChannel(channel: channel),
+        pickVideoFile: () async {
+          pickerCalled = true;
+          return null;
+        },
+      );
 
-    final batch = await service.stageVideoFile('/cache/live-capture.mp4');
-    expect(pickerCalled, isFalse);
-    expect(received?.method, 'extractVideoFrames');
-    final arguments = received?.arguments as Map<Object?, Object?>;
-    expect(arguments['reference'], '/cache/live-capture.mp4');
-    expect(arguments['displayName'], 'live-capture.mp4');
-    expect(batch.frames, hasLength(2));
-  });
+      final batch = await service.stageVideoFile('/cache/live-capture.mp4');
+      expect(pickerCalled, isFalse);
+      expect(received?.method, 'extractVideoFrames');
+      final arguments = received?.arguments as Map<Object?, Object?>;
+      expect(arguments['reference'], '/cache/live-capture.mp4');
+      expect(arguments['displayName'], 'live-capture.mp4');
+      expect(batch.frames, hasLength(2));
+    },
+  );
 
   test('stageVideoFile rejects relative paths and invalid bounds', () async {
     final service = AndroidVideoImportService(
@@ -713,132 +791,157 @@ void main() {
     );
   });
 
-  test('AndroidLiveCaptureService handles start, stop, cancel, and contract mismatch', () async {
-    final channel = const MethodChannel('test.live.capture');
-    final calls = <MethodCall>[];
-    var mode = 'stop_ok';
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(channel, (call) async {
-          calls.add(call);
-          return switch (call.method) {
-            'startScreenCapture' =>
-              mode == 'missing_id'
-                  ? <String, Object?>{}
-                  : <String, Object?>{'captureId': 'cap-1'},
-            'stopScreenCapture' =>
-              mode == 'bad_path'
-                  ? <String, Object?>{'localPath': 'relative.mp4'}
-                  : <String, Object?>{
-                      'localPath': '/cache/live-captures/cap-1.mp4',
-                      'displayName': 'cap-1.mp4',
-                      'mimeType': 'video/mp4',
-                    },
-            'cancelScreenCapture' => null,
-            _ => null,
-          };
-        });
-    addTearDown(
-      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(channel, null),
-    );
+  test(
+    'AndroidLiveCaptureService handles start, stop, cancel, and contract mismatch',
+    () async {
+      final channel = const MethodChannel('test.live.capture');
+      final calls = <MethodCall>[];
+      var mode = 'stop_ok';
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            calls.add(call);
+            return switch (call.method) {
+              'startScreenCapture' =>
+                mode == 'missing_id'
+                    ? <String, Object?>{}
+                    : <String, Object?>{'captureId': 'cap-1'},
+              'stopScreenCapture' =>
+                mode == 'bad_path'
+                    ? <String, Object?>{'localPath': 'relative.mp4'}
+                    : <String, Object?>{
+                        'localPath': '/cache/live-captures/cap-1.mp4',
+                        'displayName': 'cap-1.mp4',
+                        'mimeType': 'video/mp4',
+                      },
+              'cancelScreenCapture' => null,
+              _ => null,
+            };
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null),
+      );
 
-    final service = AndroidLiveCaptureService(
-      AndroidMediaChannel(channel: channel),
-    );
-    expect(service.isAvailable, isTrue);
-    expect(service.backend, LiveCaptureBackend.androidMediaProjection);
+      final service = AndroidLiveCaptureService(
+        AndroidMediaChannel(channel: channel),
+      );
+      expect(service.isAvailable, isTrue);
+      expect(service.backend, LiveCaptureBackend.androidMediaProjection);
 
-    final handle = await service.start();
-    expect(handle.id, 'cap-1');
-    expect(handle.backend, LiveCaptureBackend.androidMediaProjection);
-    final media = await handle.stop();
-    expect(media.localPath, '/cache/live-captures/cap-1.mp4');
-    expect(media.mimeType, 'video/mp4');
+      final handle = await service.start();
+      expect(handle.id, 'cap-1');
+      expect(handle.backend, LiveCaptureBackend.androidMediaProjection);
+      final media = await handle.stop();
+      expect(media.localPath, '/cache/live-captures/cap-1.mp4');
+      expect(media.mimeType, 'video/mp4');
 
-    final cancelHandle = await service.start();
-    await expectLater(
-      cancelHandle.cancel(),
-      throwsA(
-        isA<PlatformServiceException>().having(
-          (e) => e.code,
-          'code',
-          'live_capture_cancelled',
+      final cancelHandle = await service.start();
+      await cancelHandle.cancel();
+      // Repeated cancel is idempotent and does not call native cancel twice.
+      await cancelHandle.cancel();
+      expect(
+        calls.where((call) => call.method == 'cancelScreenCapture'),
+        hasLength(1),
+      );
+      final stopCallsBefore = calls
+          .where((call) => call.method == 'stopScreenCapture')
+          .length;
+      await expectLater(
+        cancelHandle.stop(),
+        throwsA(
+          isA<PlatformServiceException>().having(
+            (e) => e.code,
+            'code',
+            'live_capture_cancelled',
+          ),
         ),
-      ),
-    );
+      );
+      expect(
+        calls.where((call) => call.method == 'stopScreenCapture'),
+        hasLength(stopCallsBefore),
+      );
 
-    mode = 'bad_path';
-    final badHandle = await service.start();
-    await expectLater(
-      badHandle.stop(),
-      throwsA(
-        isA<PlatformServiceException>().having(
-          (e) => e.code,
-          'code',
-          'live_capture_contract_mismatch',
+      mode = 'bad_path';
+      final badHandle = await service.start();
+      await expectLater(
+        badHandle.stop(),
+        throwsA(
+          isA<PlatformServiceException>().having(
+            (e) => e.code,
+            'code',
+            'live_capture_contract_mismatch',
+          ),
         ),
-      ),
-    );
+      );
 
-    mode = 'missing_id';
-    await expectLater(
-      service.start(),
-      throwsA(
-        isA<PlatformServiceException>().having(
-          (e) => e.code,
-          'code',
-          'live_capture_contract_mismatch',
+      mode = 'missing_id';
+      await expectLater(
+        service.start(),
+        throwsA(
+          isA<PlatformServiceException>().having(
+            (e) => e.code,
+            'code',
+            'live_capture_contract_mismatch',
+          ),
         ),
-      ),
-    );
-  });
+      );
+    },
+  );
 
-  test('Android share, temporary asset, and shared queue services forward calls', () async {
-    final channel = const MethodChannel('test.android.helpers');
-    final calls = <MethodCall>[];
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(channel, (call) async {
-          calls.add(call);
-          return switch (call.method) {
-            'releaseTemporaryAssets' => <String, Object?>{'deletedCount': 2},
-            'acknowledgeSharedImages' => <String, Object?>{
-              'acknowledgedCount': 1,
-            },
-            _ => null,
-          };
-        });
-    addTearDown(
-      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(channel, null),
-    );
+  test(
+    'Android share, temporary asset, and shared queue services forward calls',
+    () async {
+      final channel = const MethodChannel('test.android.helpers');
+      final calls = <MethodCall>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            calls.add(call);
+            return switch (call.method) {
+              'releaseTemporaryAssets' => <String, Object?>{'deletedCount': 2},
+              'acknowledgeSharedImages' => <String, Object?>{
+                'acknowledgedCount': 1,
+              },
+              _ => null,
+            };
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null),
+      );
 
-    final media = AndroidMediaChannel(channel: channel);
-    await AndroidShareService(media).shareFile('/cache/out.png', text: 'hi');
-    expect(
-      await AndroidTemporaryAssetService(media).releaseTemporaryAssets(const []),
-      0,
-    );
-    expect(
-      await AndroidTemporaryAssetService(media)
-          .releaseTemporaryAssets(const ['/cache/a.png', '/cache/b.png']),
-      2,
-    );
-    expect(
-      await AndroidSharedImageQueueService(media)
-          .acknowledgeSharedImages(const []),
-      0,
-    );
-    expect(
-      await AndroidSharedImageQueueService(media)
-          .acknowledgeSharedImages(const ['/cache/s.png']),
-      1,
-    );
-    expect(calls.map((c) => c.method), [
-      'shareFiles',
-      'releaseTemporaryAssets',
-      'acknowledgeSharedImages',
-    ]);
-  });
+      final media = AndroidMediaChannel(channel: channel);
+      await AndroidShareService(media).shareFile('/cache/out.png', text: 'hi');
+      expect(
+        await AndroidTemporaryAssetService(
+          media,
+        ).releaseTemporaryAssets(const []),
+        0,
+      );
+      expect(
+        await AndroidTemporaryAssetService(
+          media,
+        ).releaseTemporaryAssets(const ['/cache/a.png', '/cache/b.png']),
+        2,
+      );
+      expect(
+        await AndroidSharedImageQueueService(
+          media,
+        ).acknowledgeSharedImages(const []),
+        0,
+      );
+      expect(
+        await AndroidSharedImageQueueService(
+          media,
+        ).acknowledgeSharedImages(const ['/cache/s.png']),
+        1,
+      );
+      expect(calls.map((c) => c.method), [
+        'shareFiles',
+        'releaseTemporaryAssets',
+        'acknowledgeSharedImages',
+      ]);
+    },
+  );
 }
 
 Map<String, Object?> _videoFrame(

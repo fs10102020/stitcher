@@ -4,6 +4,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use image::{DynamicImage, GrayImage, Rgba, RgbaImage};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use tracing_subscriber::EnvFilter;
 
 mod fixture;
@@ -16,6 +17,7 @@ use stitch_core::grouping;
 use stitch_core::project;
 use stitch_core::seam;
 use stitch_core::types::*;
+use stitch_core::video;
 
 #[derive(Parser)]
 #[command(
@@ -46,10 +48,37 @@ enum BaselineAction {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+enum CliExportFormat {
+    Png,
+    Jpeg,
+    Webp,
+    Pdf,
+    Slices,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+enum CliFloatingMode {
+    Remove,
+    KeepOne,
+    Preserve,
+}
+
+impl From<CliFloatingMode> for FloatingControlMode {
+    fn from(value: CliFloatingMode) -> Self {
+        match value {
+            CliFloatingMode::Remove => Self::RemoveRepeated,
+            CliFloatingMode::KeepOne => Self::KeepOneRepresentative,
+            CliFloatingMode::Preserve => Self::PreserveEverything,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
 enum CliMockupPreset {
     PhonePortrait,
     TabletLandscape,
     BrowserWindow,
+    DesktopLaptop,
 }
 
 impl From<CliMockupPreset> for stitch_render::mockup::DeviceMockupPreset {
@@ -58,8 +87,56 @@ impl From<CliMockupPreset> for stitch_render::mockup::DeviceMockupPreset {
             CliMockupPreset::PhonePortrait => Self::PhonePortrait,
             CliMockupPreset::TabletLandscape => Self::TabletLandscape,
             CliMockupPreset::BrowserWindow => Self::BrowserWindow,
+            CliMockupPreset::DesktopLaptop => Self::DesktopLaptop,
         }
     }
+}
+
+struct RenderCommandOptions {
+    format: Option<CliExportFormat>,
+    quality: Option<u8>,
+    max_dimension: Option<u32>,
+    slice_height: Option<u32>,
+    borders: bool,
+    no_borders: bool,
+    no_annotations: bool,
+    memory_budget_mb: usize,
+}
+
+impl Default for RenderCommandOptions {
+    fn default() -> Self {
+        Self {
+            format: None,
+            quality: None,
+            max_dimension: None,
+            slice_height: None,
+            borders: false,
+            no_borders: false,
+            no_annotations: false,
+            memory_budget_mb: 256,
+        }
+    }
+}
+
+struct StitchCommandOptions<'a> {
+    mode: CompositionMode,
+    order: Option<&'a [usize]>,
+    format: CliExportFormat,
+    quality: u8,
+    max_dimension: Option<u32>,
+    slice_height: Option<u32>,
+    floating_mode: FloatingControlMode,
+    auto_order: bool,
+    announce: bool,
+}
+
+struct VideoCommandOptions {
+    frame_interval_ms: u64,
+    min_overlap: f64,
+    max_overlap: f64,
+    pause_ms: u64,
+    accept_review: bool,
+    json: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
@@ -111,6 +188,8 @@ enum Commands {
         directory: PathBuf,
         #[arg(long)]
         output: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
     },
     Stitch {
         directory: PathBuf,
@@ -118,8 +197,21 @@ enum Commands {
         output: PathBuf,
         #[arg(long, value_enum, default_value = "smart-vertical")]
         mode: CliCompositionMode,
-        #[arg(long)]
+        #[arg(long, conflicts_with = "auto_order")]
         order: Option<Vec<usize>>,
+        #[arg(long, value_enum, default_value = "png")]
+        format: CliExportFormat,
+        #[arg(long, default_value_t = 92)]
+        quality: u8,
+        #[arg(long)]
+        max_dimension: Option<u32>,
+        #[arg(long)]
+        slice_height: Option<u32>,
+        #[arg(long, value_enum, default_value = "remove")]
+        floating_mode: CliFloatingMode,
+        /// Automatically infer screenshot ordering using the visual grouping graph.
+        #[arg(long, conflicts_with = "order")]
+        auto_order: bool,
     },
     Benchmark {
         #[arg(default_value = "fixtures")]
@@ -193,6 +285,22 @@ enum Commands {
         project_dir: PathBuf,
         #[arg(long, default_value = "export.png")]
         output: PathBuf,
+        #[arg(long, value_enum)]
+        format: Option<CliExportFormat>,
+        #[arg(long)]
+        quality: Option<u8>,
+        #[arg(long)]
+        max_dimension: Option<u32>,
+        #[arg(long)]
+        slice_height: Option<u32>,
+        #[arg(long, conflicts_with = "no_borders")]
+        borders: bool,
+        #[arg(long, conflicts_with = "borders")]
+        no_borders: bool,
+        #[arg(long)]
+        no_annotations: bool,
+        #[arg(long, default_value_t = 256)]
+        memory_budget_mb: usize,
     },
     Mockup {
         #[arg(long)]
@@ -205,6 +313,26 @@ enum Commands {
         fit: CliMockupFitMode,
         #[arg(long)]
         no_annotations: bool,
+        #[arg(long, default_value_t = 256)]
+        memory_budget_mb: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect ordered decoded recording frames for keyframes, scroll direction, and pauses.
+    Video {
+        frames_dir: PathBuf,
+        #[arg(long, default_value_t = 100)]
+        frame_interval_ms: u64,
+        #[arg(long, default_value = "0.35")]
+        min_overlap: f64,
+        #[arg(long, default_value = "0.90")]
+        max_overlap: f64,
+        #[arg(long, default_value_t = 500)]
+        pause_ms: u64,
+        #[arg(long)]
+        accept_review: bool,
+        #[arg(long)]
+        json: bool,
     },
     Project {
         #[command(subcommand)]
@@ -218,6 +346,11 @@ enum ProjectCommand {
         paths: Vec<PathBuf>,
         #[arg(long)]
         output: Option<PathBuf>,
+    },
+    Analyze {
+        path: PathBuf,
+        #[arg(long)]
+        json: bool,
     },
     Load {
         path: PathBuf,
@@ -249,13 +382,37 @@ fn main() -> Result<(), anyhow::Error> {
 
     match cli.command {
         Commands::Inspect { paths } => cmd_inspect(&paths),
-        Commands::Group { directory, output } => cmd_group(&directory, output.as_deref()),
+        Commands::Group {
+            directory,
+            output,
+            json,
+        } => cmd_group(&directory, output.as_deref(), json),
         Commands::Stitch {
             directory,
             output,
             mode,
             order,
-        } => cmd_stitch_command(&directory, &output, mode.into(), order.as_deref()),
+            format,
+            quality,
+            max_dimension,
+            slice_height,
+            floating_mode,
+            auto_order,
+        } => cmd_stitch_project_with_options(
+            &directory,
+            &output,
+            StitchCommandOptions {
+                mode: mode.into(),
+                order: order.as_deref(),
+                format,
+                quality,
+                max_dimension,
+                slice_height,
+                floating_mode: floating_mode.into(),
+                auto_order,
+                announce: true,
+            },
+        ),
         Commands::Benchmark {
             fixtures_dir,
             json,
@@ -312,18 +469,69 @@ fn main() -> Result<(), anyhow::Error> {
         Commands::Render {
             project_dir,
             output,
-        } => cmd_render(&project_dir, &output),
+            format,
+            quality,
+            max_dimension,
+            slice_height,
+            borders,
+            no_borders,
+            no_annotations,
+            memory_budget_mb,
+        } => cmd_render(
+            &project_dir,
+            &output,
+            &RenderCommandOptions {
+                format,
+                quality,
+                max_dimension,
+                slice_height,
+                borders,
+                no_borders,
+                no_annotations,
+                memory_budget_mb,
+            },
+        ),
         Commands::Mockup {
             input,
             preset,
             output,
             fit,
             no_annotations,
-        } => cmd_mockup(&input, preset.into(), &output, fit.into(), !no_annotations),
+            memory_budget_mb,
+            json,
+        } => cmd_mockup(
+            &input,
+            preset.into(),
+            &output,
+            fit.into(),
+            !no_annotations,
+            memory_budget_mb,
+            json,
+        ),
+        Commands::Video {
+            frames_dir,
+            frame_interval_ms,
+            min_overlap,
+            max_overlap,
+            pause_ms,
+            accept_review,
+            json,
+        } => cmd_video(
+            &frames_dir,
+            &VideoCommandOptions {
+                frame_interval_ms,
+                min_overlap,
+                max_overlap,
+                pause_ms,
+                accept_review,
+                json,
+            },
+        ),
         Commands::Project { cmd } => match cmd {
             ProjectCommand::Create { paths, output } => {
                 cmd_project_create(&paths, output.as_deref())
             }
+            ProjectCommand::Analyze { path, json } => cmd_project_analyze(&path, json),
             ProjectCommand::Load { path } => cmd_project_load(&path),
             ProjectCommand::Validate { path } => cmd_project_validate(&path),
             ProjectCommand::Recover { path } => cmd_project_recover(&path),
@@ -375,6 +583,14 @@ fn cmd_inspect(paths: &[PathBuf]) -> Result<(), anyhow::Error> {
                         .unwrap_or_else(|| "unknown".into())
                 );
             }
+            Err(stitch_formats::FormatError::UnsupportedFormat(message)) => {
+                println!("{}", path.display());
+                if let Ok(probed) = stitch_formats::probe_image_metadata(path) {
+                    println!("  dimensions: {}x{}", probed.width, probed.height);
+                    println!("  mime type:  {}", probed.mime_type);
+                }
+                println!("  status:     UNSUPPORTED ({message})");
+            }
             Err(e) => println!("{}: ERROR {}", path.display(), e),
         }
         println!();
@@ -382,11 +598,42 @@ fn cmd_inspect(paths: &[PathBuf]) -> Result<(), anyhow::Error> {
     Ok(())
 }
 
-fn cmd_group(directory: &Path, output: Option<&Path>) -> Result<(), anyhow::Error> {
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CliGroupEntry {
+    source_indices: Vec<usize>,
+    paths: Vec<String>,
+    confidence: f64,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CliGroupReport {
+    image_count: usize,
+    paths: Vec<String>,
+    groups: Vec<CliGroupEntry>,
+    ungrouped: Vec<usize>,
+    ungrouped_paths: Vec<String>,
+    pair_evidence: Vec<grouping::PairEvidence>,
+}
+
+fn cmd_group(directory: &Path, output: Option<&Path>, json: bool) -> Result<(), anyhow::Error> {
     let image_paths = collect_image_paths(directory)?;
 
     if image_paths.is_empty() {
-        println!("No images found in {}", directory.display());
+        if json {
+            let empty = CliGroupReport {
+                image_count: 0,
+                paths: Vec::new(),
+                groups: Vec::new(),
+                ungrouped: Vec::new(),
+                ungrouped_paths: Vec::new(),
+                pair_evidence: Vec::new(),
+            };
+            println!("{}", serde_json::to_string_pretty(&empty)?);
+        } else {
+            println!("No images found in {}", directory.display());
+        }
         return Ok(());
     }
 
@@ -432,6 +679,38 @@ fn cmd_group(directory: &Path, output: Option<&Path>) -> Result<(), anyhow::Erro
         std::fs::write(output_path, data)?;
     }
 
+    if json {
+        let report = CliGroupReport {
+            image_count: sources.len(),
+            paths: image_paths
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect(),
+            groups: grouping_result
+                .groups
+                .iter()
+                .map(|group| CliGroupEntry {
+                    source_indices: group.source_indices.clone(),
+                    paths: group
+                        .source_indices
+                        .iter()
+                        .map(|&index| image_paths[index].to_string_lossy().into_owned())
+                        .collect(),
+                    confidence: group.confidence,
+                })
+                .collect(),
+            ungrouped: grouping_result.ungrouped.clone(),
+            ungrouped_paths: grouping_result
+                .ungrouped
+                .iter()
+                .map(|&index| image_paths[index].to_string_lossy().into_owned())
+                .collect(),
+            pair_evidence: grouping_result.pair_evidence,
+        };
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+
     println!("Found {} images in {} groups", sources.len(), groups.len());
     for (g_idx, group) in groups.iter().enumerate() {
         println!("\nGroup {} ({} images):", g_idx + 1, group.len());
@@ -449,22 +728,22 @@ fn cmd_group(directory: &Path, output: Option<&Path>) -> Result<(), anyhow::Erro
     Ok(())
 }
 
-fn cmd_stitch_command(
-    directory: &Path,
-    output: &Path,
-    mode: CompositionMode,
-    order: Option<&[usize]>,
-) -> Result<(), anyhow::Error> {
-    cmd_stitch_project(directory, output, mode, order)
-}
-
-fn cmd_stitch_project(
-    directory: &Path,
-    output: &Path,
-    mode: CompositionMode,
-    order: Option<&[usize]>,
-) -> Result<(), anyhow::Error> {
-    cmd_stitch_project_with_announce(directory, output, mode, order, true)
+fn resolve_export_format(
+    format: CliExportFormat,
+    quality: u8,
+) -> Result<ExportFormat, anyhow::Error> {
+    match format {
+        CliExportFormat::Png => Ok(ExportFormat::Png),
+        CliExportFormat::Jpeg => {
+            if !(1..=100).contains(&quality) {
+                anyhow::bail!("--quality must be between 1 and 100");
+            }
+            Ok(ExportFormat::Jpeg(quality))
+        }
+        CliExportFormat::Webp => Ok(ExportFormat::Webp),
+        CliExportFormat::Pdf => Ok(ExportFormat::Pdf),
+        CliExportFormat::Slices => Ok(ExportFormat::SlicedPng),
+    }
 }
 
 fn cmd_stitch_project_silent(
@@ -473,48 +752,148 @@ fn cmd_stitch_project_silent(
     mode: CompositionMode,
     order: Option<&[usize]>,
 ) -> Result<(), anyhow::Error> {
-    cmd_stitch_project_with_announce(directory, output, mode, order, false)
+    cmd_stitch_project_with_options(
+        directory,
+        output,
+        StitchCommandOptions {
+            mode,
+            order,
+            format: CliExportFormat::Png,
+            quality: 92,
+            max_dimension: None,
+            slice_height: None,
+            floating_mode: FloatingControlMode::RemoveRepeated,
+            auto_order: false,
+            announce: false,
+        },
+    )
 }
 
-fn cmd_stitch_project_with_announce(
+fn cmd_stitch_project_with_options(
     directory: &Path,
     output: &Path,
-    mode: CompositionMode,
-    order: Option<&[usize]>,
-    announce: bool,
+    options: StitchCommandOptions<'_>,
 ) -> Result<(), anyhow::Error> {
+    if options.max_dimension == Some(0) {
+        anyhow::bail!("--max-dimension must be greater than zero");
+    }
+    if options.slice_height == Some(0) {
+        anyhow::bail!("--slice-height must be greater than zero");
+    }
+    let export_format = resolve_export_format(options.format, options.quality)?;
+
     let mut image_paths = collect_image_paths(directory)?;
-    image_paths.retain(|path| path != output);
+    image_paths.retain(|path| !same_file_path(path, output));
     if image_paths.len() < 2 {
         anyhow::bail!("Need at least 2 images, found {}", image_paths.len());
     }
-    if let Some(order) = order {
+    if let Some(order) = options.order {
         image_paths = reorder_paths(&image_paths, order)?;
     }
 
-    let (mut document, images) = transient_document(&image_paths, mode)?;
-    if mode == CompositionMode::SmartVertical {
+    let (mut document, mut images) = transient_document(&image_paths, options.mode)?;
+    if options.auto_order && options.order.is_none() {
+        let inferred = infer_auto_order(&document.sources, &image_paths);
+        let reordered_sources: Vec<SourceAsset> = inferred
+            .iter()
+            .map(|&idx| document.sources[idx].clone())
+            .collect();
+        let reordered_images: Vec<DynamicImage> =
+            inferred.iter().map(|&idx| images[idx].clone()).collect();
+        document.sources = reordered_sources;
+        images = reordered_images;
+        document.rebuild_source_placements();
+    }
+
+    document.floating_control_mode = options.floating_mode;
+    document.export_settings.format = export_format;
+    document.export_settings.max_dimension = options.max_dimension;
+    document.export_settings.slice_height = options.slice_height;
+
+    if options.mode == CompositionMode::SmartVertical {
         document.stitches = analyze_transient_stitches(&document.sources, &images)?;
         document.rebuild_source_placements();
     }
 
-    let options = stitch_render::CompositeOptions {
+    let composite_options = stitch_render::CompositeOptions {
         enable_annotations: true,
         enable_seams: true,
         enable_floating_removal: true,
         ..stitch_render::CompositeOptions::default()
     };
-    stitch_render::tiled_canvas::render_to_file(Path::new("."), &document, output, &options)
-        .map_err(|error| anyhow::anyhow!("render: {error}"))?;
-    if announce {
+    stitch_render::tiled_canvas::render_to_file(
+        Path::new("."),
+        &document,
+        output,
+        &composite_options,
+    )
+    .map_err(|error| anyhow::anyhow!("render: {error}"))?;
+    if options.announce {
         println!(
-            "Stitched {} images via transient project ({:?}) to {}",
+            "Stitched {} images via transient project ({:?}, {:?}) to {}",
             document.sources.len(),
-            mode,
+            options.mode,
+            document.export_settings.format,
             output.display()
         );
     }
     Ok(())
+}
+
+fn infer_auto_order(sources: &[SourceAsset], image_paths: &[PathBuf]) -> Vec<usize> {
+    let result = grouping::group_screenshots_detailed(sources, image_paths);
+    if result.groups.is_empty() {
+        eprintln!(
+            "Warning: --auto-order found no visual sequence groups; falling back to timestamp order"
+        );
+        return grouping::time_based_sort(sources);
+    }
+    let mut order = Vec::with_capacity(sources.len());
+    let mut seen = vec![false; sources.len()];
+    let mut groups = result.groups;
+    groups.sort_by(|left, right| {
+        right
+            .source_indices
+            .len()
+            .cmp(&left.source_indices.len())
+            .then_with(|| right.confidence.total_cmp(&left.confidence))
+    });
+    for group in groups {
+        for idx in group.source_indices {
+            if idx < seen.len() && !seen[idx] {
+                seen[idx] = true;
+                order.push(idx);
+            }
+        }
+    }
+    for idx in grouping::time_based_sort(sources) {
+        if !seen[idx] {
+            seen[idx] = true;
+            order.push(idx);
+        }
+    }
+    order
+}
+
+fn canonicalize_best_effort(path: &Path) -> PathBuf {
+    if let Ok(canonical) = std::fs::canonicalize(path) {
+        return canonical;
+    }
+    if let (Some(parent), Some(file_name)) = (path.parent(), path.file_name()) {
+        let base = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        if let Ok(canonical_parent) = std::fs::canonicalize(base) {
+            return canonical_parent.join(file_name);
+        }
+    }
+    path.to_path_buf()
+}
+
+fn same_file_path(left: &Path, right: &Path) -> bool {
+    left == right || canonicalize_best_effort(left) == canonicalize_best_effort(right)
 }
 
 fn transient_document(
@@ -611,23 +990,47 @@ fn collect_image_paths(directory: &Path) -> Result<Vec<PathBuf>, anyhow::Error> 
     }
 
     let mut paths = Vec::new();
+    let mut skipped = Vec::new();
     for entry in std::fs::read_dir(directory)? {
         let path = entry?.path();
-        if path.is_file() && is_supported_image_path(&path) {
-            paths.push(path);
+        if !path.is_file() {
+            continue;
         }
+        if is_decodable_image_path(&path) {
+            paths.push(path);
+        } else if is_unsupported_container_path(&path) {
+            skipped.push(path);
+        }
+    }
+    skipped.sort();
+    for path in skipped {
+        eprintln!(
+            "Skipping unsupported image {} (no native decoder in this build)",
+            path.display()
+        );
     }
     paths.sort();
     Ok(paths)
 }
 
-fn is_supported_image_path(path: &Path) -> bool {
+fn is_decodable_image_path(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| {
             matches!(
                 extension.to_ascii_lowercase().as_str(),
-                "png" | "jpg" | "jpeg" | "webp" | "avif" | "heic" | "heif"
+                "png" | "jpg" | "jpeg" | "webp"
+            )
+        })
+}
+
+fn is_unsupported_container_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "avif" | "heic" | "heif"
             )
         })
 }
@@ -1196,34 +1599,49 @@ fn run_cancellation_probe(fixtures_dir: &Path, category: &str) -> Result<f64, an
     let (mut document, images) = transient_document(&paths, CompositionMode::SmartVertical)?;
     document.stitches = analyze_transient_stitches(&document.sources, &images)?;
     document.rebuild_source_placements();
+
+    // Force a multi-slice, tight-memory render so cancellation triggers
+    // genuinely mid-render (after the first slice, well before 100% completion)
+    // even on compact benchmark fixtures.
+    let canvas_height = document.total_canvas_height();
+    let slice_height = (canvas_height / 4)
+        .clamp(16, 256)
+        .min(canvas_height.saturating_sub(1).max(1));
+    document.export_settings.format = ExportFormat::SlicedPng;
+    document.export_settings.slice_height = Some(slice_height);
+
     let temporary = tempfile::tempdir().context("create cancellation probe directory")?;
-    let output = temporary.path().join("probe.png");
+    let output = temporary.path().join("probe-slices");
     let options = stitch_render::CompositeOptions {
+        memory_budget_mb: 16,
         enable_annotations: true,
         enable_seams: true,
         enable_floating_removal: true,
         ..stitch_render::CompositeOptions::default()
     };
+    let cancel_flag = AtomicBool::new(false);
     let mut cancel_requested_at: Option<std::time::Instant> = None;
-    let mut progress_ticks = 0u32;
+    let mut cancelled_at_rows: Option<(u32, u32)> = None;
     let probe_start = std::time::Instant::now();
-    let result = stitch_render::tiled_canvas::render_to_file_with_progress(
+    let result = stitch_render::tiled_canvas::render_to_file_cancellable(
         Path::new("."),
         &document,
         &output,
         &options,
-        |_, _| {
-            progress_ticks += 1;
-            // The first tick is the pre-render call; cancel on the second so
-            // the sample measures mid-render unwind, not the trivial
-            // before-any-work path.
-            if progress_ticks >= 2 {
+        |completed, total| {
+            // The initial tick reports completed == 0. Request cancellation on
+            // the first non-zero slice/stripe completion so we measure real
+            // mid-render unwind with remaining work still queued.
+            if completed > 0 {
                 cancel_requested_at.get_or_insert_with(std::time::Instant::now);
+                cancelled_at_rows.get_or_insert((completed, total));
+                cancel_flag.store(true, Ordering::Relaxed);
                 false
             } else {
                 true
             }
         },
+        || cancel_flag.load(Ordering::Relaxed),
     );
     let probe_finished = std::time::Instant::now();
     let latency = cancel_requested_at
@@ -1239,6 +1657,13 @@ fn run_cancellation_probe(fixtures_dir: &Path, category: &str) -> Result<f64, an
             "cancellation probe failed unexpectedly in {}: {error}",
             category
         ),
+    }
+    if let Some((completed, total)) =
+        cancelled_at_rows.filter(|&(completed, total)| total > 1 && completed >= total)
+    {
+        anyhow::bail!(
+            "cancellation probe triggered after 100% completion ({completed}/{total} rows) in {category}"
+        );
     }
     if !latency.is_finite() || latency < 0.0 {
         anyhow::bail!("cancellation probe produced an invalid latency sample");
@@ -1944,9 +2369,23 @@ fn dump_alignment_diagnostics(
     directory: &Path,
 ) -> Result<(), anyhow::Error> {
     std::fs::create_dir_all(directory)?;
-    let above_gray = above.to_luma8();
-    let below_gray = below.to_luma8();
-    let phase = alignment::phase_correlation::phase_correlate(&above_gray, &below_gray);
+    // Mirror `align_pair`: convert to Rec.709 luminance, build gradient-domain
+    // pyramid levels, and run phase correlation on the coarsest pyramid level
+    // so `correlation-peaks.png` reflects the true search plane.
+    let above_gray = to_rec709_gray_cli(above);
+    let below_gray = to_rec709_gray_cli(below);
+    let above_grad = gradient_domain_cli(&above_gray);
+    let below_grad = gradient_domain_cli(&below_gray);
+    let levels = diagnostic_pyramid_levels(
+        above_gray.width().min(below_gray.width()),
+        above_gray.height().min(below_gray.height()),
+        AlignmentOptions::default().pyramid_levels,
+    );
+    let pyr_above = alignment::pyramid::build_pyramid(&above_grad, levels);
+    let pyr_below = alignment::pyramid::build_pyramid(&below_grad, levels);
+    let coarsest = pyr_above.len().min(pyr_below.len()).saturating_sub(1);
+    let phase =
+        alignment::phase_correlation::phase_correlate(&pyr_above[coarsest], &pyr_below[coarsest]);
     let motion = alignment::compute_local_motion(
         &above_gray,
         &below_gray,
@@ -1966,7 +2405,7 @@ fn dump_alignment_diagnostics(
     )
     .map_err(|error| anyhow::anyhow!("save PNG: {error}"))?;
     stitch_render::atomic_save_png(
-        &build_seam_diagnostic(&above.to_rgba8(), &below_gray, result),
+        &build_seam_diagnostic(above, below, &above_gray, &below_gray, result),
         &directory.join("seam-overlay.png"),
     )
     .map_err(|error| anyhow::anyhow!("save PNG: {error}"))?;
@@ -1976,6 +2415,56 @@ fn dump_alignment_diagnostics(
     )
     .map_err(|error| anyhow::anyhow!("save PNG: {error}"))?;
     Ok(())
+}
+
+fn to_rec709_gray_cli(image: &DynamicImage) -> GrayImage {
+    let rgba = image.to_rgba8();
+    let mut gray = GrayImage::new(rgba.width(), rgba.height());
+    for (x, y, pixel) in rgba.enumerate_pixels() {
+        let luma = (f64::from(pixel[0]) * 0.2126
+            + f64::from(pixel[1]) * 0.7152
+            + f64::from(pixel[2]) * 0.0722)
+            .round() as u8;
+        gray.put_pixel(x, y, image::Luma([luma]));
+    }
+    gray
+}
+
+fn gradient_domain_cli(image: &GrayImage) -> GrayImage {
+    let width = image.width();
+    let height = image.height();
+    let mut output = GrayImage::new(width, height);
+    if width == 0 || height == 0 {
+        return output;
+    }
+    for y in 0..height {
+        for x in 0..width {
+            let left = i16::from(image.get_pixel(x.saturating_sub(1), y)[0]);
+            let right = i16::from(image.get_pixel((x + 1).min(width - 1), y)[0]);
+            let above = i16::from(image.get_pixel(x, y.saturating_sub(1))[0]);
+            let below = i16::from(image.get_pixel(x, (y + 1).min(height - 1))[0]);
+            let magnitude = (right - left).abs().saturating_add((below - above).abs());
+            output.put_pixel(x, y, image::Luma([magnitude.min(255) as u8]));
+        }
+    }
+    output
+}
+
+fn diagnostic_pyramid_levels(width: u32, height: u32, requested: u32) -> u32 {
+    let mut required = 1;
+    let mut w = width;
+    let mut h = height;
+    while w.max(h) > 768 {
+        let next_w = w / 2;
+        let next_h = h / 2;
+        if next_w < 16 || next_h < 16 {
+            break;
+        }
+        w = next_w;
+        h = next_h;
+        required += 1;
+    }
+    requested.max(required).clamp(1, 32)
 }
 
 fn build_difference_diagnostic(
@@ -2039,17 +2528,30 @@ fn build_correlation_diagnostic(
 }
 
 fn build_seam_diagnostic(
-    above: &RgbaImage,
-    below: &GrayImage,
+    above: &DynamicImage,
+    below: &DynamicImage,
+    above_gray: &GrayImage,
+    below_gray: &GrayImage,
     result: &AlignmentResult,
 ) -> RgbaImage {
-    let mut output = above.clone();
+    let mut output = above.to_rgba8();
     if result.status == AlignmentStatus::Accepted {
-        let seam_path = seam::compute_auto_seam_path(
-            &image::DynamicImage::ImageRgba8(above.clone()).to_luma8(),
+        let masks =
+            floating::classify_tiles(above_gray, below_gray, result.offset_y, result.offset_x, 32);
+        let expanded = floating::expand_masks_residual_aware(
+            &masks,
+            above_gray,
+            below_gray,
+            result.offset_y,
+            result.offset_x,
+            32,
+        );
+        let seam_path = seam::compute_auto_seam_path_rgb(
+            above,
             below,
             result.offset_y,
             result.offset_x,
+            &expanded,
         );
         draw_polyline(&mut output, &seam_path, Rgba([255, 0, 255, 255]));
     }
@@ -2166,20 +2668,77 @@ fn draw_rect_outline(
     }
 }
 
-fn cmd_render(project_dir: &Path, output: &Path) -> Result<(), anyhow::Error> {
-    let doc =
+fn cmd_render(
+    project_dir: &Path,
+    output: &Path,
+    options: &RenderCommandOptions,
+) -> Result<(), anyhow::Error> {
+    if !(1..=8192).contains(&options.memory_budget_mb) {
+        anyhow::bail!("--memory-budget-mb must be between 1 and 8192");
+    }
+    if options.max_dimension == Some(0) {
+        anyhow::bail!("--max-dimension must be greater than zero");
+    }
+    if options.slice_height == Some(0) {
+        anyhow::bail!("--slice-height must be greater than zero");
+    }
+
+    let mut doc =
         project::load_project(project_dir).map_err(|e| anyhow::anyhow!("load project: {:?}", e))?;
 
-    stitch_render::tiled_canvas::render_to_file(
-        project_dir,
-        &doc,
-        output,
-        &stitch_render::CompositeOptions::default(),
-    )
-    .map_err(|e| anyhow::anyhow!("render: {}", e))?;
+    if let Some(format) = options.format {
+        let quality = options.quality.unwrap_or(92);
+        doc.export_settings.format = resolve_export_format(format, quality)?;
+    } else if let Some(quality) = options.quality {
+        if !(1..=100).contains(&quality) {
+            anyhow::bail!("--quality must be between 1 and 100");
+        }
+        match doc.export_settings.format {
+            ExportFormat::Jpeg(_) => doc.export_settings.format = ExportFormat::Jpeg(quality),
+            _ => anyhow::bail!(
+                "--quality requires --format jpeg or a project configured for JPEG export"
+            ),
+        }
+    }
+    if let Some(max_dimension) = options.max_dimension {
+        doc.export_settings.max_dimension = Some(max_dimension);
+    }
+    if let Some(slice_height) = options.slice_height {
+        doc.export_settings.slice_height = Some(slice_height);
+    }
+    if options.borders {
+        doc.export_settings.include_borders = true;
+    } else if options.no_borders {
+        doc.export_settings.include_borders = false;
+    }
+
+    let enable_annotations = if options.no_annotations {
+        false
+    } else {
+        doc.export_settings.flatten_annotations
+    };
+    let composite_options = stitch_render::CompositeOptions {
+        memory_budget_mb: options.memory_budget_mb,
+        enable_annotations,
+        enable_seams: true,
+        enable_floating_removal: true,
+        ..stitch_render::CompositeOptions::default()
+    };
+
+    stitch_render::tiled_canvas::render_to_file(project_dir, &doc, output, &composite_options)
+        .map_err(|e| anyhow::anyhow!("render: {}", e))?;
 
     println!("Rendered to {}", output.display());
     Ok(())
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CliMockupReport {
+    mockup_id: String,
+    width: u32,
+    height: u32,
+    output_path: String,
 }
 
 fn cmd_mockup(
@@ -2188,7 +2747,12 @@ fn cmd_mockup(
     output: &Path,
     fit: stitch_render::mockup::MockupFitMode,
     include_annotations: bool,
+    memory_budget_mb: usize,
+    json: bool,
 ) -> Result<(), anyhow::Error> {
+    if !(32..=8192).contains(&memory_budget_mb) {
+        anyhow::bail!("--memory-budget-mb must be between 32 and 8192");
+    }
     let result = if input.is_dir() {
         let doc = project::load_project(input)
             .map_err(|e| anyhow::anyhow!("load project {}: {:?}", input.display(), e))?;
@@ -2199,7 +2763,7 @@ fn cmd_mockup(
             fit,
             include_annotations,
             output,
-            256 * 1024 * 1024,
+            memory_budget_mb * 1024 * 1024,
         )
         .map_err(|e| anyhow::anyhow!("render project mockup: {}", e))?
     } else {
@@ -2207,13 +2771,302 @@ fn cmd_mockup(
             .map_err(|e| anyhow::anyhow!("render image mockup: {}", e))?
     };
 
+    if json {
+        let report = CliMockupReport {
+            mockup_id: result.mockup_id,
+            width: result.width,
+            height: result.height,
+            output_path: result.output_path.to_string_lossy().into_owned(),
+        };
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        println!(
+            "Rendered {} mockup ({}x{}) to {}",
+            result.mockup_id,
+            result.width,
+            result.height,
+            result.output_path.display()
+        );
+    }
+    Ok(())
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CliVideoReport {
+    frames: Vec<String>,
+    selection: video::VideoKeyframeSelection,
+}
+
+fn cmd_video(frames_dir: &Path, options: &VideoCommandOptions) -> Result<(), anyhow::Error> {
+    if options.frame_interval_ms == 0 {
+        anyhow::bail!("--frame-interval-ms must be greater than zero");
+    }
+    let frame_paths = collect_image_paths(frames_dir)?;
+    if frame_paths.is_empty() {
+        anyhow::bail!("No decodable frames found in {}", frames_dir.display());
+    }
+    let decoded_images: Vec<DynamicImage> = frame_paths
+        .iter()
+        .map(|path| {
+            stitch_formats::decode_image(path)
+                .map_err(|error| anyhow::anyhow!("failed to decode {}: {error}", path.display()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let borrowed: Vec<video::DecodedVideoFrame<'_>> = decoded_images
+        .iter()
+        .enumerate()
+        .map(|(index, image)| video::DecodedVideoFrame {
+            timestamp_ms: (index as u64).saturating_mul(options.frame_interval_ms),
+            image,
+        })
+        .collect();
+    let kf_options = video::VideoKeyframeOptions {
+        minimum_overlap_ratio: options.min_overlap,
+        maximum_overlap_ratio: options.max_overlap,
+        pause_duration_ms: options.pause_ms,
+        accept_review_recommended: options.accept_review,
+        ..video::VideoKeyframeOptions::default()
+    };
+    let selection = video::select_video_keyframes(&borrowed, &kf_options)
+        .map_err(|error| anyhow::anyhow!("video keyframe analysis failed: {error}"))?;
+
+    if options.json {
+        let report = CliVideoReport {
+            frames: frame_paths
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect(),
+            selection,
+        };
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+
     println!(
-        "Rendered {} mockup ({}x{}) to {}",
-        result.mockup_id,
-        result.width,
-        result.height,
-        result.output_path.display()
+        "Analyzed {} frames ({} duplicates removed) -> {} keyframes across {} segments",
+        selection.input_frame_count,
+        selection.removed_duplicate_count,
+        selection.selected_frame_indices.len(),
+        selection.segments.len()
     );
+    for (idx, segment) in selection.segments.iter().enumerate() {
+        println!(
+            "  Segment {} ({:?}, {}ms..{}ms): {} keyframes",
+            idx + 1,
+            segment.direction,
+            segment.start_timestamp_ms,
+            segment.end_timestamp_ms,
+            segment.keyframe_indices.len()
+        );
+        for &frame_idx in &segment.keyframe_indices {
+            println!("    [{}] {}", frame_idx, frame_paths[frame_idx].display());
+        }
+    }
+    if !selection.boundaries.is_empty() {
+        println!("Boundaries ({}):", selection.boundaries.len());
+        for boundary in &selection.boundaries {
+            println!(
+                "  {:?} {} -> {} at {}ms ({:?} -> {:?})",
+                boundary.kind,
+                boundary.from_frame_index,
+                boundary.to_frame_index,
+                boundary.timestamp_ms,
+                boundary.from_direction,
+                boundary.to_direction
+            );
+        }
+    }
+    Ok(())
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CliAnalyzeStitchSummary {
+    id: uuid::Uuid,
+    above_source_id: uuid::Uuid,
+    below_source_id: uuid::Uuid,
+    status: AlignmentStatus,
+    offset_x: i32,
+    offset_y: i32,
+    confidence: f64,
+    seam_origin: SeamOrigin,
+    floating_mask_count: usize,
+    enabled: bool,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CliProjectAnalyzeReport {
+    project_dir: String,
+    source_count: usize,
+    canvas_width: u32,
+    canvas_height: u32,
+    crop_cleared: bool,
+    stitches: Vec<CliAnalyzeStitchSummary>,
+}
+
+fn resolve_project_source_path(project_dir: &Path, local_path: &str) -> PathBuf {
+    let path = Path::new(local_path);
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        project_dir.join(path)
+    }
+}
+
+fn cmd_project_analyze(project_dir: &Path, json: bool) -> Result<(), anyhow::Error> {
+    let mut doc =
+        project::load_project(project_dir).map_err(|e| anyhow::anyhow!("load project: {:?}", e))?;
+    let prior_stitches = doc.stitches.clone();
+    let images: Vec<DynamicImage> = doc
+        .sources
+        .iter()
+        .map(|source| {
+            let path = resolve_project_source_path(project_dir, &source.local_path);
+            stitch_formats::decode_image(&path).map_err(|error| {
+                anyhow::anyhow!("failed to decode source {}: {error}", path.display())
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut analyzed_stitches = Vec::with_capacity(images.len().saturating_sub(1));
+    let options = AlignmentOptions::default();
+    for (index, pair) in images.windows(2).enumerate() {
+        let above_source = &doc.sources[index];
+        let below_source = &doc.sources[index + 1];
+        let alignment_result = alignment::align_pair(&pair[0], &pair[1], &options)
+            .map_err(|error| anyhow::anyhow!("pair {} alignment failed: {error}", index + 1))?;
+
+        let above_gray = to_rec709_gray_cli(&pair[0]);
+        let below_gray = to_rec709_gray_cli(&pair[1]);
+        let detected_masks = if alignment_result.status == AlignmentStatus::Accepted {
+            let masks = floating::classify_tiles(
+                &above_gray,
+                &below_gray,
+                alignment_result.offset_y,
+                alignment_result.offset_x,
+                32,
+            );
+            floating::expand_masks_residual_aware(
+                &masks,
+                &above_gray,
+                &below_gray,
+                alignment_result.offset_y,
+                alignment_result.offset_x,
+                32,
+            )
+        } else {
+            Vec::new()
+        };
+        let automatic_seam = if alignment_result.status == AlignmentStatus::Accepted {
+            seam::compute_auto_seam_path_rgb(
+                &pair[0],
+                &pair[1],
+                alignment_result.offset_y,
+                alignment_result.offset_x,
+                &detected_masks,
+            )
+        } else {
+            Vec::new()
+        };
+
+        let previous = prior_stitches.iter().find(|stitch| {
+            stitch.above_source_id == above_source.id && stitch.below_source_id == below_source.id
+        });
+        let mut merged = analysis::merge_analyzed_stitch(
+            previous,
+            above_source.id,
+            below_source.id,
+            alignment_result,
+            automatic_seam,
+            detected_masks,
+        );
+        analysis::reconcile_manual_stitch_geometry(
+            &mut merged,
+            above_source.width,
+            above_source.height,
+            below_source.width,
+            below_source.height,
+        );
+        analyzed_stitches.push(merged);
+    }
+
+    doc.stitches = analyzed_stitches;
+    doc.rebuild_source_placements();
+    let total_width = doc.total_canvas_width();
+    let total_height = doc.total_canvas_height();
+    let mut crop_cleared = false;
+    if let Some(crop) = doc.crop {
+        let out_of_bounds = crop.width == 0
+            || crop.height == 0
+            || crop
+                .x
+                .checked_add(crop.width)
+                .is_none_or(|r| r > total_width)
+            || crop
+                .y
+                .checked_add(crop.height)
+                .is_none_or(|b| b > total_height);
+        if out_of_bounds {
+            doc.crop = None;
+            crop_cleared = true;
+        }
+    }
+
+    project::save_project(&doc, project_dir)
+        .map_err(|error| anyhow::anyhow!("save analyzed project: {error}"))?;
+
+    let summaries: Vec<CliAnalyzeStitchSummary> = doc
+        .stitches
+        .iter()
+        .map(|st| CliAnalyzeStitchSummary {
+            id: st.id,
+            above_source_id: st.above_source_id,
+            below_source_id: st.below_source_id,
+            status: st.alignment.status,
+            offset_x: st.alignment.offset_x,
+            offset_y: st.alignment.offset_y,
+            confidence: st.alignment.confidence,
+            seam_origin: st.seam_origin,
+            floating_mask_count: st.floating_masks.len(),
+            enabled: st.enabled,
+        })
+        .collect();
+
+    if json {
+        let report = CliProjectAnalyzeReport {
+            project_dir: project_dir.to_string_lossy().into_owned(),
+            source_count: doc.sources.len(),
+            canvas_width: total_width,
+            canvas_height: total_height,
+            crop_cleared,
+            stitches: summaries,
+        };
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        println!(
+            "Analyzed project {} ({} sources, {} stitches, canvas {}x{})",
+            project_dir.display(),
+            doc.sources.len(),
+            summaries.len(),
+            total_width,
+            total_height
+        );
+        for (idx, st) in summaries.iter().enumerate() {
+            println!(
+                "  Join {}: {:?} offset=({}, {}) conf={:.3} origin={:?} masks={} enabled={}",
+                idx + 1,
+                st.status,
+                st.offset_x,
+                st.offset_y,
+                st.confidence,
+                st.seam_origin,
+                st.floating_mask_count,
+                st.enabled
+            );
+        }
+    }
     Ok(())
 }
 
@@ -2894,12 +3747,14 @@ mod tests {
             &image_out,
             stitch_render::mockup::MockupFitMode::CoverTop,
             true,
+            256,
+            false,
         )
         .expect("standalone image mockup");
         let rendered_image = image::open(&image_out).unwrap().into_rgba8();
         assert_eq!(
             (rendered_image.width(), rendered_image.height()),
-            (400, 800)
+            (800, 1600)
         );
         let phone_spec = stitch_render::mockup::DeviceMockupPreset::PhonePortrait.spec();
         assert_eq!(
@@ -2908,6 +3763,23 @@ mod tests {
                 phone_spec.screen_top + phone_spec.screen_height / 2
             ),
             image::Rgba([25, 190, 220, 255])
+        );
+
+        let laptop_out = dir.path().join("laptop.png");
+        cmd_mockup(
+            &standalone,
+            stitch_render::mockup::DeviceMockupPreset::DesktopLaptop,
+            &laptop_out,
+            stitch_render::mockup::MockupFitMode::Contain,
+            true,
+            256,
+            true,
+        )
+        .expect("desktop-laptop mockup with JSON output");
+        let rendered_laptop = image::open(&laptop_out).unwrap().into_rgba8();
+        assert_eq!(
+            (rendered_laptop.width(), rendered_laptop.height()),
+            (1800, 1160)
         );
 
         let project_dir = dir.path().join("project");
@@ -2962,10 +3834,12 @@ mod tests {
             &proj_out_ann,
             stitch_render::mockup::MockupFitMode::Contain,
             true,
+            256,
+            false,
         )
         .expect("project mockup with annotations");
         let img_ann = image::open(&proj_out_ann).unwrap().into_rgba8();
-        assert_eq!((img_ann.width(), img_ann.height()), (1000, 700));
+        assert_eq!((img_ann.width(), img_ann.height()), (1600, 1120));
         assert_eq!(*img_ann.get_pixel(cx, cy), image::Rgba([0, 255, 0, 255]));
 
         let proj_out_no_ann = dir.path().join("browser-no-ann.png");
@@ -2975,6 +3849,8 @@ mod tests {
             &proj_out_no_ann,
             stitch_render::mockup::MockupFitMode::Contain,
             false,
+            256,
+            false,
         )
         .expect("project mockup without annotations");
         let img_no_ann = image::open(&proj_out_no_ann).unwrap().into_rgba8();
@@ -2982,5 +3858,338 @@ mod tests {
             *img_no_ann.get_pixel(cx, cy),
             image::Rgba([40, 80, 160, 255])
         );
+    }
+
+    #[test]
+    fn render_command_honors_flatten_annotations_and_export_override_flags() {
+        let cli = Cli::try_parse_from([
+            "stitch-cli",
+            "render",
+            "proj",
+            "--output",
+            "out.webp",
+            "--format",
+            "webp",
+            "--max-dimension",
+            "512",
+            "--borders",
+            "--no-annotations",
+            "--memory-budget-mb",
+            "64",
+        ])
+        .expect("render CLI flags should parse");
+        assert!(matches!(
+            cli.command,
+            Commands::Render {
+                format: Some(CliExportFormat::Webp),
+                max_dimension: Some(512),
+                borders: true,
+                no_annotations: true,
+                memory_budget_mb: 64,
+                ..
+            }
+        ));
+
+        let dir = TestDirectory::new();
+        let project_dir = dir.path().join("project");
+        let src = dir.path().join("src.png");
+        make_test_image(&src, 64, 64, [20, 40, 80, 255]);
+        let mut doc = project::create_project(
+            &[IngestSource {
+                source_path: src.to_string_lossy().into(),
+                source_platform: "cli".into(),
+                original_reference: None,
+                captured_at_utc: None,
+            }],
+            &project_dir,
+            true,
+            CompositionMode::Vertical,
+        )
+        .expect("create project");
+        doc.annotations.push(Annotation {
+            id: uuid::Uuid::new_v4(),
+            annotation_type: AnnotationType::Rectangle,
+            geometry: AnnotationGeometry {
+                x: 8.0,
+                y: 8.0,
+                width: 48.0,
+                height: 48.0,
+                points: None,
+                rotation: 0.0,
+            },
+            style: AnnotationStyle {
+                color: "#00ff00".into(),
+                stroke_width: 2.0,
+                fill_color: Some("#00ff00".into()),
+                font_size: None,
+                opacity: 1.0,
+                blur_radius: 0.0,
+                pixelate_block_size: 1.0,
+            },
+            text: None,
+            z_order: 0,
+            visible: true,
+        });
+        // Persist flatten_annotations = false; default render must honor it.
+        doc.export_settings.flatten_annotations = false;
+        project::save_project(&doc, &project_dir).expect("save project");
+
+        let unflattened_out = dir.path().join("unflattened.png");
+        cmd_render(
+            &project_dir,
+            &unflattened_out,
+            &RenderCommandOptions::default(),
+        )
+        .expect("render with flatten_annotations=false");
+        let unflattened = image::open(&unflattened_out).unwrap().into_rgba8();
+        assert_eq!(*unflattened.get_pixel(32, 32), Rgba([20, 40, 80, 255]));
+
+        // Persist flatten_annotations = true; render as WebP, and verify --no-annotations overrides.
+        doc.export_settings.flatten_annotations = true;
+        project::save_project(&doc, &project_dir).expect("save project");
+        let webp_out = dir.path().join("flattened.webp");
+        cmd_render(
+            &project_dir,
+            &webp_out,
+            &RenderCommandOptions {
+                format: Some(CliExportFormat::Webp),
+                ..RenderCommandOptions::default()
+            },
+        )
+        .expect("render WebP");
+        let probed = stitch_formats::probe_image_metadata(&webp_out).expect("probe WebP");
+        assert_eq!(probed.mime_type, "image/webp");
+        let webp_img = stitch_formats::decode_image(&webp_out)
+            .unwrap()
+            .into_rgba8();
+        assert_eq!(*webp_img.get_pixel(32, 32), Rgba([0, 255, 0, 255]));
+
+        let suppressed_out = dir.path().join("suppressed.png");
+        cmd_render(
+            &project_dir,
+            &suppressed_out,
+            &RenderCommandOptions {
+                no_annotations: true,
+                ..RenderCommandOptions::default()
+            },
+        )
+        .expect("render with --no-annotations");
+        let suppressed = image::open(&suppressed_out).unwrap().into_rgba8();
+        assert_eq!(*suppressed.get_pixel(32, 32), Rgba([20, 40, 80, 255]));
+    }
+
+    fn patterned_scroll_source(width: u32, height: u32) -> GrayImage {
+        GrayImage::from_fn(width, height, |x, y| {
+            let mut value = x
+                .wrapping_mul(747_796_405)
+                .wrapping_add(y.wrapping_mul(2_891_336_453))
+                .wrapping_add(29);
+            value ^= value >> 16;
+            value = value.wrapping_mul(2_246_822_519);
+            image::Luma([(value ^ (value >> 13)) as u8])
+        })
+    }
+
+    #[test]
+    fn stitch_supports_webp_floating_mode_auto_order_and_skips_unsupported_containers() {
+        let cli = Cli::try_parse_from([
+            "stitch-cli",
+            "stitch",
+            "shots",
+            "--output",
+            "out.webp",
+            "--format",
+            "webp",
+            "--floating-mode",
+            "keep-one",
+            "--auto-order",
+        ])
+        .expect("stitch CLI flags should parse");
+        assert!(matches!(
+            cli.command,
+            Commands::Stitch {
+                format: CliExportFormat::Webp,
+                floating_mode: CliFloatingMode::KeepOne,
+                auto_order: true,
+                ..
+            }
+        ));
+
+        let dir = TestDirectory::new();
+        let input_dir = dir.path().join("input");
+        std::fs::create_dir(&input_dir).unwrap();
+        let doc_img = patterned_scroll_source(96, 240);
+        // Deliberately save out of lexicographical order (bottom slice named "a", top named "b").
+        image::imageops::crop_imm(&doc_img, 0, 40, 96, 160)
+            .to_image()
+            .save(input_dir.join("a_second.png"))
+            .unwrap();
+        image::imageops::crop_imm(&doc_img, 0, 0, 96, 160)
+            .to_image()
+            .save(input_dir.join("b_first.png"))
+            .unwrap();
+        // Unsupported containers in the same directory must be skipped with a warning,
+        // not abort the batch.
+        std::fs::write(input_dir.join("ignored.avif"), b"not-decoded").unwrap();
+        std::fs::write(input_dir.join("ignored.heic"), b"not-decoded").unwrap();
+
+        let output = input_dir.join("stitched.webp");
+        // Seed an existing output file inside input_dir to verify canonical exclusion.
+        make_test_image(&output, 4, 4, [255, 0, 0, 255]);
+        let non_canonical_output = input_dir.join(".").join("stitched.webp");
+
+        cmd_stitch_project_with_options(
+            &input_dir,
+            &non_canonical_output,
+            StitchCommandOptions {
+                mode: CompositionMode::SmartVertical,
+                order: None,
+                format: CliExportFormat::Webp,
+                quality: 92,
+                max_dimension: None,
+                slice_height: None,
+                floating_mode: FloatingControlMode::KeepOneRepresentative,
+                auto_order: true,
+                announce: false,
+            },
+        )
+        .expect("auto-order WebP stitch should succeed");
+
+        let probed = stitch_formats::probe_image_metadata(&output).expect("probe stitched WebP");
+        assert_eq!(probed.mime_type, "image/webp");
+        assert_eq!(probed.width, 96);
+        assert!((probed.height as i32 - 200).abs() <= 2, "got {:?}", probed);
+    }
+
+    #[test]
+    fn project_analyze_and_video_and_group_json_commands_work_end_to_end() {
+        let cli_analyze =
+            Cli::try_parse_from(["stitch-cli", "project", "analyze", "proj", "--json"])
+                .expect("project analyze args");
+        assert!(matches!(
+            cli_analyze.command,
+            Commands::Project {
+                cmd: ProjectCommand::Analyze { json: true, .. }
+            }
+        ));
+        let cli_video = Cli::try_parse_from([
+            "stitch-cli",
+            "video",
+            "frames",
+            "--frame-interval-ms",
+            "150",
+            "--json",
+        ])
+        .expect("video args");
+        assert!(matches!(
+            cli_video.command,
+            Commands::Video {
+                frame_interval_ms: 150,
+                json: true,
+                ..
+            }
+        ));
+        let cli_group = Cli::try_parse_from(["stitch-cli", "group", "shots", "--json"])
+            .expect("group --json args");
+        assert!(matches!(
+            cli_group.command,
+            Commands::Group { json: true, .. }
+        ));
+        let cli_laptop = Cli::try_parse_from([
+            "stitch-cli",
+            "mockup",
+            "--input",
+            "in.png",
+            "--preset",
+            "desktop-laptop",
+            "--output",
+            "out.png",
+            "--json",
+        ])
+        .expect("mockup desktop-laptop --json args");
+        assert!(matches!(
+            cli_laptop.command,
+            Commands::Mockup {
+                preset: CliMockupPreset::DesktopLaptop,
+                json: true,
+                ..
+            }
+        ));
+
+        let dir = TestDirectory::new();
+        let doc_img = patterned_scroll_source(96, 260);
+        let frames_dir = dir.path().join("frames");
+        std::fs::create_dir(&frames_dir).unwrap();
+        let f0 = frames_dir.join("00.png");
+        let f1 = frames_dir.join("01.png");
+        let f2 = frames_dir.join("02.png");
+        let f3 = frames_dir.join("03.png");
+        image::imageops::crop_imm(&doc_img, 0, 0, 96, 160)
+            .to_image()
+            .save(&f0)
+            .unwrap();
+        image::imageops::crop_imm(&doc_img, 0, 0, 96, 160)
+            .to_image()
+            .save(&f1)
+            .unwrap();
+        image::imageops::crop_imm(&doc_img, 0, 40, 96, 160)
+            .to_image()
+            .save(&f2)
+            .unwrap();
+        image::imageops::crop_imm(&doc_img, 0, 80, 96, 160)
+            .to_image()
+            .save(&f3)
+            .unwrap();
+        // Unsupported container should be skipped cleanly in video/group scans.
+        std::fs::write(frames_dir.join("99.heif"), b"unsupported").unwrap();
+
+        cmd_video(
+            &frames_dir,
+            &VideoCommandOptions {
+                frame_interval_ms: 100,
+                min_overlap: 0.35,
+                max_overlap: 0.90,
+                pause_ms: 500,
+                accept_review: false,
+                json: true,
+            },
+        )
+        .expect("video command should analyze frames");
+
+        cmd_group(&frames_dir, None, true).expect("group --json should succeed");
+
+        let project_dir = dir.path().join("analyzed-project");
+        let initial = project::create_project(
+            &[
+                IngestSource {
+                    source_path: f0.to_string_lossy().into(),
+                    source_platform: "cli".into(),
+                    original_reference: None,
+                    captured_at_utc: None,
+                },
+                IngestSource {
+                    source_path: f2.to_string_lossy().into(),
+                    source_platform: "cli".into(),
+                    original_reference: None,
+                    captured_at_utc: None,
+                },
+            ],
+            &project_dir,
+            true,
+            CompositionMode::SmartVertical,
+        )
+        .expect("create project for analyze");
+        assert!(initial.stitches.is_empty());
+
+        cmd_project_analyze(&project_dir, true).expect("project analyze should succeed");
+        let analyzed = project::load_project(&project_dir).expect("reload analyzed project");
+        assert_eq!(analyzed.stitches.len(), 1);
+        assert_eq!(
+            analyzed.stitches[0].alignment.status,
+            AlignmentStatus::Accepted
+        );
+        assert!((analyzed.stitches[0].alignment.offset_y - 40).abs() <= 1);
+        assert!(!analyzed.stitches[0].seam_path.is_empty());
+        assert_eq!(analyzed.total_canvas_height(), 200);
     }
 }

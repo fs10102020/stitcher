@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/material.dart' show ThemeMode;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:stitcher_domain/stitcher_domain.dart';
 import 'package:stitcher_platform_api/stitcher_platform_api.dart';
@@ -10,7 +11,11 @@ import 'shared_image_intake.dart';
 import 'watched_folders.dart';
 
 final platformServicesProvider = Provider<PlatformServiceBundle>((ref) {
-  return PlatformServiceBundle.unsupported('Platform services not configured');
+  final bundle = PlatformServiceBundle.unsupported(
+    'Platform services not configured',
+  );
+  ref.onDispose(() => unawaited(bundle.dispose()));
+  return bundle;
 });
 
 /// Shared-image intake stays alive across startup loading and onboarding so a
@@ -43,6 +48,94 @@ final discoveryThumbnailProvider = FutureProvider.autoDispose
       return engine.requestDiscoveryThumbnail(sourcePath);
     });
 
+/// Key for bounded project preview requests that inherit the configured memory
+/// budget from [memoryBudgetMiBProvider].
+class ProjectPreviewRequest {
+  final String projectId;
+  final int maxDimension;
+  final bool includeAnnotations;
+
+  const ProjectPreviewRequest({
+    required this.projectId,
+    this.maxDimension = 4096,
+    this.includeAnnotations = true,
+  });
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ProjectPreviewRequest &&
+          projectId == other.projectId &&
+          maxDimension == other.maxDimension &&
+          includeAnnotations == other.includeAnnotations;
+
+  @override
+  int get hashCode => Object.hash(projectId, maxDimension, includeAnnotations);
+}
+
+final projectPreviewPathProvider = FutureProvider.autoDispose
+    .family<String, ProjectPreviewRequest>((ref, request) {
+      final engine = ref.watch(stitchEngineProvider);
+      final memoryBudgetMiB = ref.watch(memoryBudgetMiBProvider);
+      return engine.requestPreviewPath(
+        request.projectId,
+        maxDimension: request.maxDimension,
+        includeAnnotations: request.includeAnnotations,
+        memoryBudgetMiB: memoryBudgetMiB,
+      );
+    });
+
+/// Key for bounded interactive device mockup preview requests (`<= 800` px)
+/// that inherit the configured memory budget from [memoryBudgetMiBProvider].
+class MockupPreviewRequest {
+  final String projectId;
+  final String presetId;
+  final MockupFitMode fitMode;
+  final bool includeAnnotations;
+  final int maxDimension;
+
+  const MockupPreviewRequest({
+    required this.projectId,
+    required this.presetId,
+    this.fitMode = MockupFitMode.coverTop,
+    this.includeAnnotations = true,
+    this.maxDimension = mockupPreviewMaxDimension,
+  });
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MockupPreviewRequest &&
+          projectId == other.projectId &&
+          presetId == other.presetId &&
+          fitMode == other.fitMode &&
+          includeAnnotations == other.includeAnnotations &&
+          maxDimension == other.maxDimension;
+
+  @override
+  int get hashCode => Object.hash(
+    projectId,
+    presetId,
+    fitMode,
+    includeAnnotations,
+    maxDimension,
+  );
+}
+
+final mockupPreviewProvider = FutureProvider.autoDispose
+    .family<MockupExportReceipt, MockupPreviewRequest>((ref, request) {
+      final engine = ref.watch(stitchEngineProvider);
+      final memoryBudgetMiB = ref.watch(memoryBudgetMiBProvider);
+      return engine.requestMockupPreview(
+        request.projectId,
+        presetId: request.presetId,
+        fitMode: request.fitMode,
+        includeAnnotations: request.includeAnnotations,
+        maxDimension: request.maxDimension,
+        memoryBudgetMiB: memoryBudgetMiB,
+      );
+    });
+
 final appIndexRepositoryProvider = Provider<AppIndexRepository>((ref) {
   final storage = ref
       .watch(platformServicesProvider)
@@ -72,11 +165,18 @@ final appIndexBootstrapProvider =
 
 final watchedFoldersProvider =
     StateNotifierProvider<WatchedFoldersController, WatchedFoldersState>((ref) {
-      return WatchedFoldersController(
+      final controller = WatchedFoldersController(
         ref.watch(platformServicesProvider),
         ref.watch(appIndexRepositoryProvider),
         bootstrapReady: ref.watch(appIndexBootstrapProvider.notifier).ready,
       );
+      ref.listen<ProjectIndexBootstrapState>(appIndexBootstrapProvider, (
+        _,
+        next,
+      ) {
+        controller.applyBootstrap(next);
+      });
+      return controller;
     });
 
 final projectListProvider =
@@ -99,13 +199,20 @@ final currentProjectProvider = StateProvider<ProjectSummary?>((ref) => null);
 final appSettingsProvider =
     StateNotifierProvider<AppSettingsController, AppSettingsState>((ref) {
       final services = ref.watch(platformServicesProvider);
-      return AppSettingsController(
+      final controller = AppSettingsController(
         ref.watch(appIndexRepositoryProvider),
         constrainedMemory: services.supports(
           PlatformCapability.hasConstrainedMemory,
         ),
         bootstrapReady: ref.watch(appIndexBootstrapProvider.notifier).ready,
       );
+      ref.listen<ProjectIndexBootstrapState>(appIndexBootstrapProvider, (
+        _,
+        next,
+      ) {
+        controller.applyBootstrap(next);
+      });
+      return controller;
     });
 
 final copySourcesIntoProjectProvider = Provider<bool>(
@@ -132,6 +239,20 @@ final memoryBudgetMiBProvider = Provider<int>(
   (ref) => ref.watch(
     appSettingsProvider.select((settings) => settings.memoryBudgetMiB),
   ),
+);
+
+final themePreferenceProvider = Provider<AppThemePreference>(
+  (ref) => ref.watch(
+    appSettingsProvider.select((settings) => settings.themePreference),
+  ),
+);
+
+final themeModeProvider = Provider<ThemeMode>(
+  (ref) => switch (ref.watch(themePreferenceProvider)) {
+    AppThemePreference.system => ThemeMode.system,
+    AppThemePreference.light => ThemeMode.light,
+    AppThemePreference.dark => ThemeMode.dark,
+  },
 );
 
 /// Shared operation state for analysis, import, and export flows.
@@ -244,6 +365,7 @@ class AppSettingsState {
   final bool automaticDiscoveryEnabled;
   final bool floatingUiRemovalEnabled;
   final int memoryBudgetMiB;
+  final AppThemePreference themePreference;
   final bool onboardingCompleted;
   final bool loaded;
   final String? persistenceError;
@@ -254,6 +376,7 @@ class AppSettingsState {
     required this.automaticDiscoveryEnabled,
     required this.floatingUiRemovalEnabled,
     required this.memoryBudgetMiB,
+    this.themePreference = AppThemePreference.system,
     this.onboardingCompleted = false,
     this.loaded = false,
     this.persistenceError,
@@ -266,6 +389,7 @@ class AppSettingsState {
       automaticDiscoveryEnabled: true,
       floatingUiRemovalEnabled: true,
       memoryBudgetMiB: constrainedMemory ? 128 : 512,
+      themePreference: AppThemePreference.system,
       onboardingCompleted: false,
     );
   }
@@ -275,6 +399,7 @@ class AppSettingsState {
     bool? automaticDiscoveryEnabled,
     bool? floatingUiRemovalEnabled,
     int? memoryBudgetMiB,
+    AppThemePreference? themePreference,
     bool? onboardingCompleted,
     bool? loaded,
     String? persistenceError,
@@ -289,6 +414,7 @@ class AppSettingsState {
       floatingUiRemovalEnabled:
           floatingUiRemovalEnabled ?? this.floatingUiRemovalEnabled,
       memoryBudgetMiB: memoryBudgetMiB ?? this.memoryBudgetMiB,
+      themePreference: themePreference ?? this.themePreference,
       onboardingCompleted: onboardingCompleted ?? this.onboardingCompleted,
       loaded: loaded ?? this.loaded,
       persistenceError: clearPersistenceError
@@ -306,11 +432,13 @@ class AppSettingsController extends StateNotifier<AppSettingsState> {
   static const automaticDiscoveryKey = 'automaticDiscoveryEnabled';
   static const floatingUiRemovalKey = 'floatingUiRemovalEnabled';
   static const memoryBudgetKey = 'memoryBudgetMiB';
+  static const themeModeKey = 'themeMode';
   static const onboardingCompletedKey = 'onboardingCompleted';
 
   final AppIndexRepository _repository;
   final Future<void> _bootstrapReady;
   int _localRevision = 0;
+  int _bootstrapGeneration = 1;
 
   AppSettingsController(
     this._repository, {
@@ -318,21 +446,45 @@ class AppSettingsController extends StateNotifier<AppSettingsState> {
     Future<void>? bootstrapReady,
   }) : _bootstrapReady = bootstrapReady ?? Future<void>.value(),
        super(AppSettingsState.defaults(constrainedMemory: constrainedMemory)) {
-    unawaited(_restore());
+    unawaited(_restore(waitForBootstrap: true));
   }
 
-  Future<void> _restore() async {
+  void applyBootstrap(ProjectIndexBootstrapState bootstrap) {
+    if (bootstrap.phase == ProjectIndexBootstrapPhase.failed) {
+      if (!state.loaded && mounted) {
+        state = state.copyWith(loaded: true);
+      }
+      return;
+    }
+    if (bootstrap.phase != ProjectIndexBootstrapPhase.ready ||
+        bootstrap.generation <= _bootstrapGeneration) {
+      return;
+    }
+    _bootstrapGeneration = bootstrap.generation;
+    unawaited(_restore(waitForBootstrap: false));
+  }
+
+  Future<void> _restore({required bool waitForBootstrap}) async {
     final revision = _localRevision;
     try {
-      await _bootstrapReady;
+      if (waitForBootstrap) {
+        await _bootstrapReady;
+      }
       final values = await _repository.readSettings(const [
         copySourcesKey,
         automaticDiscoveryKey,
         floatingUiRemovalKey,
         memoryBudgetKey,
+        themeModeKey,
         onboardingCompletedKey,
       ]);
-      if (!mounted || revision != _localRevision) return;
+      if (!mounted) return;
+      if (revision != _localRevision) {
+        if (!state.loaded) {
+          state = state.copyWith(loaded: true);
+        }
+        return;
+      }
       final memory = values[memoryBudgetKey];
       state = state.copyWith(
         copySourcesIntoProject: values[copySourcesKey] is bool
@@ -347,6 +499,7 @@ class AppSettingsController extends StateNotifier<AppSettingsState> {
         memoryBudgetMiB: memory is int && _validMemoryBudgets.contains(memory)
             ? memory
             : null,
+        themePreference: AppThemePreference.tryFromJson(values[themeModeKey]),
         onboardingCompleted: values[onboardingCompletedKey] is bool
             ? values[onboardingCompletedKey] as bool
             : null,
@@ -354,7 +507,13 @@ class AppSettingsController extends StateNotifier<AppSettingsState> {
         clearPersistenceError: true,
       );
     } catch (_) {
-      if (!mounted || revision != _localRevision) return;
+      if (!mounted) return;
+      if (revision != _localRevision) {
+        if (!state.loaded) {
+          state = state.copyWith(loaded: true);
+        }
+        return;
+      }
       state = state.copyWith(
         loaded: true,
         persistenceError: 'Saved settings could not be loaded.',
@@ -367,6 +526,7 @@ class AppSettingsController extends StateNotifier<AppSettingsState> {
     _localRevision += 1;
     state = state.copyWith(
       copySourcesIntoProject: value,
+      loaded: true,
       clearPersistenceError: true,
     );
     unawaited(_write(copySourcesKey, value));
@@ -376,6 +536,7 @@ class AppSettingsController extends StateNotifier<AppSettingsState> {
     _localRevision += 1;
     state = state.copyWith(
       automaticDiscoveryEnabled: value,
+      loaded: true,
       clearPersistenceError: true,
     );
     unawaited(_write(automaticDiscoveryKey, value));
@@ -385,6 +546,7 @@ class AppSettingsController extends StateNotifier<AppSettingsState> {
     _localRevision += 1;
     state = state.copyWith(
       floatingUiRemovalEnabled: value,
+      loaded: true,
       clearPersistenceError: true,
     );
     unawaited(_write(floatingUiRemovalKey, value));
@@ -393,15 +555,30 @@ class AppSettingsController extends StateNotifier<AppSettingsState> {
   void setMemoryBudgetMiB(int value) {
     if (!_validMemoryBudgets.contains(value)) return;
     _localRevision += 1;
-    state = state.copyWith(memoryBudgetMiB: value, clearPersistenceError: true);
+    state = state.copyWith(
+      memoryBudgetMiB: value,
+      loaded: true,
+      clearPersistenceError: true,
+    );
     unawaited(_write(memoryBudgetKey, value));
   }
 
+  void setThemePreference(AppThemePreference value) {
+    _localRevision += 1;
+    state = state.copyWith(
+      themePreference: value,
+      loaded: true,
+      clearPersistenceError: true,
+    );
+    unawaited(_write(themeModeKey, value.toJson()));
+  }
+
   Future<void> completeOnboarding() async {
-    if (state.onboardingCompleted) return;
+    if (state.onboardingCompleted && state.loaded) return;
     _localRevision += 1;
     state = state.copyWith(
       onboardingCompleted: true,
+      loaded: true,
       clearPersistenceError: true,
     );
     await _write(onboardingCompletedKey, true);
@@ -458,14 +635,14 @@ class UnavailableStitchEngineGateway implements StitchEngineGateway {
   }
 
   @override
-  Future<void> cancelOperation(String operationId) {
-    throw EngineUnavailableException(_availabilityMessage);
-  }
+  Future<void> cancelOperation(String operationId) =>
+      Future<void>.error(EngineUnavailableException(_availabilityMessage));
 
   @override
-  Future<ProjectSummary> createProject(ProjectCreationRequest request) {
-    throw EngineUnavailableException(_availabilityMessage);
-  }
+  Future<ProjectSummary> createProject(ProjectCreationRequest request) =>
+      Future<ProjectSummary>.error(
+        EngineUnavailableException(_availabilityMessage),
+      );
 
   @override
   Future<void> deleteProject(String projectId) =>
@@ -499,14 +676,26 @@ class UnavailableStitchEngineGateway implements StitchEngineGateway {
   }
 
   @override
-  Future<MockupExportReceipt> exportProjectMockup(
+  Future<MockupExportReceipt> requestMockupPreview(
+    String projectId, {
+    required String presetId,
+    MockupFitMode fitMode = MockupFitMode.coverTop,
+    bool includeAnnotations = true,
+    int maxDimension = mockupPreviewMaxDimension,
+    int? memoryBudgetMiB,
+  }) => Future<MockupExportReceipt>.error(
+    EngineUnavailableException(_availabilityMessage),
+  );
+
+  @override
+  Stream<MockupOperationUpdate> exportProjectMockup(
     String projectId, {
     required String mockupId,
     required String outputPath,
     MockupFitMode fitMode = MockupFitMode.coverTop,
     bool includeAnnotations = true,
     int? memoryBudgetMiB,
-  }) => Future<MockupExportReceipt>.error(
+  }) => Stream<MockupOperationUpdate>.error(
     EngineUnavailableException(_availabilityMessage),
   );
 
@@ -515,9 +704,8 @@ class UnavailableStitchEngineGateway implements StitchEngineGateway {
     String projectId, {
     int maxDimension = 4096,
     bool includeAnnotations = true,
-  }) {
-    throw EngineUnavailableException(_availabilityMessage);
-  }
+    int? memoryBudgetMiB,
+  }) => Future<String>.error(EngineUnavailableException(_availabilityMessage));
 
   @override
   Future<String> requestDiscoveryThumbnail(
@@ -560,11 +748,11 @@ class UnavailableStitchEngineGateway implements StitchEngineGateway {
   );
 
   @override
-  Future<SeamUpdateResult> updateSeam(
+  Future<ProjectDescriptor> updateSeam(
     String projectId,
     String seamId,
     SeamAdjustment adjustment,
-  ) => Future<SeamUpdateResult>.error(
+  ) => Future<ProjectDescriptor>.error(
     EngineUnavailableException(_availabilityMessage),
   );
 
@@ -609,14 +797,20 @@ class UnavailableStitchEngineGateway implements StitchEngineGateway {
   );
 
   @override
-  Future<void> setCompositionMode(String projectId, CompositionMode mode) =>
-      Future<void>.error(EngineUnavailableException(_availabilityMessage));
+  Future<ProjectDescriptor> setCompositionMode(
+    String projectId,
+    CompositionMode mode,
+  ) => Future<ProjectDescriptor>.error(
+    EngineUnavailableException(_availabilityMessage),
+  );
 
   @override
-  Future<void> setFloatingControlMode(
+  Future<ProjectDescriptor> setFloatingControlMode(
     String projectId,
     FloatingControlMode mode,
-  ) => Future<void>.error(EngineUnavailableException(_availabilityMessage));
+  ) => Future<ProjectDescriptor>.error(
+    EngineUnavailableException(_availabilityMessage),
+  );
 
   @override
   Future<ProjectDescriptor> setExportSettings(

@@ -57,6 +57,7 @@ class ToolsEndpointConfigDialog extends StatefulWidget {
 class _ToolsEndpointConfigDialogState extends State<ToolsEndpointConfigDialog> {
   late final TextEditingController _endpointController;
   final TextEditingController _tokenController = TextEditingController();
+  bool _obscureToken = true;
   String? _errorMessage;
 
   @override
@@ -123,29 +124,47 @@ class _ToolsEndpointConfigDialogState extends State<ToolsEndpointConfigDialog> {
                 enableSuggestions: false,
                 decoration: InputDecoration(
                   labelText: widget.endpointLabel,
-                  hintText: 'https://example.com',
+                  hintText: strings.advancedToolsWebUrlHint,
                 ),
               ),
               const SizedBox(height: 12),
               TextField(
                 key: const Key('tools-config-token-field'),
                 controller: _tokenController,
-                obscureText: true,
+                obscureText: _obscureToken,
                 autocorrect: false,
                 enableSuggestions: false,
                 decoration: InputDecoration(
                   labelText: widget.tokenLabel,
                   helperText: widget.tokenHelper,
                   helperMaxLines: 2,
+                  suffixIcon: IconButton(
+                    key: const Key('tools-config-token-visibility'),
+                    tooltip: _obscureToken
+                        ? strings.advancedToolsShowToken
+                        : strings.advancedToolsHideToken,
+                    icon: Icon(
+                      _obscureToken
+                          ? Icons.visibility_outlined
+                          : Icons.visibility_off_outlined,
+                    ),
+                    onPressed: () =>
+                        setState(() => _obscureToken = !_obscureToken),
+                  ),
                 ),
                 onSubmitted: (_) => _submit(),
               ),
               if (_errorMessage case final String error) ...[
                 const SizedBox(height: 12),
-                Text(
-                  error,
-                  key: const Key('tools-config-error'),
-                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    error,
+                    key: const Key('tools-config-error'),
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
                 ),
               ],
             ],

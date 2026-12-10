@@ -26,6 +26,10 @@ const MAX_VIDEO_FRAME_CANDIDATES: usize = 120;
 const VIDEO_ANALYSIS_MAX_DIMENSION: u32 = 512;
 const MAX_ANNOTATION_ASSET_DIMENSION: u32 = 16_384;
 const MAX_ANNOTATION_ASSET_PIXELS: u64 = 64 * 1024 * 1024;
+const DEFAULT_JPEG_QUALITY: u8 = 92;
+const DEFAULT_MEMORY_BUDGET_MB: usize = 256;
+const MIN_MEMORY_BUDGET_MB: usize = 32;
+const MAX_MEMORY_BUDGET_MB: usize = 8192;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -281,6 +285,7 @@ pub struct JoinDescriptor {
     pub below_source_id: String,
     pub status: BridgeJoinStatus,
     pub enabled: bool,
+    pub manual_override: bool,
     pub confidence: f64,
     pub offset_x: i32,
     pub offset_y: i32,
@@ -431,17 +436,6 @@ pub struct ConfirmedSeamUpdate {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ConfirmedSeamUpdateResult {
-    pub seam_id: String,
-    pub enabled: bool,
-    pub manual_override: bool,
-    pub offset_x: i32,
-    pub offset_y: i32,
-    pub revision: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct AlignmentOptionsDto {
     pub max_horizontal_shift: Option<i32>,
     pub min_overlap_ratio: Option<f64>,
@@ -486,6 +480,7 @@ impl AlignmentOptionsDto {
 pub enum BridgeExportFormat {
     Png,
     Jpeg,
+    Webp,
     Pdf,
     SlicedPng,
 }
@@ -531,7 +526,7 @@ pub struct BridgeExportOptions {
 
 impl BridgeExportOptions {
     fn resolve(&self) -> Result<(ExportSettings, usize), BridgeError> {
-        let quality = self.quality.unwrap_or(92);
+        let quality = self.quality.unwrap_or(DEFAULT_JPEG_QUALITY);
         if !(1..=100).contains(&quality) {
             return Err(BridgeError::recoverable(
                 "invalidExportQuality",
@@ -544,16 +539,11 @@ impl BridgeExportOptions {
                 "export dimensions must be greater than zero",
             ));
         }
-        let memory_budget_mb = self.memory_budget_mb.unwrap_or(256);
-        if !(32..=8192).contains(&memory_budget_mb) {
-            return Err(BridgeError::recoverable(
-                "invalidMemoryBudget",
-                "memory budget must be between 32MB and 8192MB",
-            ));
-        }
+        let memory_budget_mb = resolve_memory_budget_mb(self.memory_budget_mb)?;
         let format = match self.format {
             BridgeExportFormat::Png => ExportFormat::Png,
             BridgeExportFormat::Jpeg => ExportFormat::Jpeg(quality),
+            BridgeExportFormat::Webp => ExportFormat::Webp,
             BridgeExportFormat::Pdf => ExportFormat::Pdf,
             BridgeExportFormat::SlicedPng => ExportFormat::SlicedPng,
         };
@@ -580,17 +570,7 @@ pub fn create_project(
             "choose at least one image",
         ));
     }
-    if !request.copy_sources_into_project
-        && request
-            .sources
-            .iter()
-            .any(|source| source.source_platform.eq_ignore_ascii_case("android"))
-    {
-        return Err(BridgeError::recoverable(
-            "androidManagedCopiesRequired",
-            "Android sources must be copied into the managed project workspace",
-        ));
-    }
+    validate_managed_copy_policy(&request.sources, request.copy_sources_into_project)?;
     let ingest_sources = request
         .sources
         .iter()
@@ -624,7 +604,7 @@ pub fn create_project(
         request.copy_sources_into_project,
         request.composition_mode.into(),
     )
-    .map_err(|error| core_error("projectCreateFailed", error))?;
+    .map_err(|error| project_ingest_error("projectCreateFailed", error))?;
     descriptor(&project_dir, &document)
 }
 
@@ -643,16 +623,7 @@ pub fn add_project_sources(
             "choose at least one image",
         ));
     }
-    if !copy_sources_into_project
-        && sources
-            .iter()
-            .any(|source| source.source_platform.eq_ignore_ascii_case("android"))
-    {
-        return Err(BridgeError::recoverable(
-            "androidManagedCopiesRequired",
-            "Android sources must be copied into the managed project workspace",
-        ));
-    }
+    validate_managed_copy_policy(&sources, copy_sources_into_project)?;
 
     let ingest_sources = sources
         .into_iter()
@@ -688,7 +659,7 @@ pub fn add_project_sources(
         &project_dir,
         copy_sources_into_project,
     )
-    .map_err(|error| core_error("projectAppendSourcesFailed", error))?;
+    .map_err(|error| project_ingest_error("projectAppendSourcesFailed", error))?;
     descriptor(&project_dir, &document)
 }
 
@@ -725,8 +696,7 @@ pub fn delete_project(
 ) -> Result<(), BridgeError> {
     let project_dir = PathBuf::from(project_dir);
     let managed_projects_root = PathBuf::from(managed_projects_root);
-    validate_delete_project_path(&project_dir)?;
-    validate_managed_projects_root(&managed_projects_root)?;
+    validate_managed_project_path(&project_dir, &managed_projects_root)?;
     let project_access = crate::project_access::for_project(&project_dir)?;
     let _project_write = project_access
         .write()
@@ -777,13 +747,16 @@ pub fn import_annotation_asset(
 
     let probed = stitch_formats::probe_image_metadata(&source_path)
         .map_err(annotation_asset_decode_error)?;
-    if !matches!(
-        probed.mime_type,
-        "image/png" | "image/jpeg" | "image/webp" | "image/avif"
-    ) {
+    if probed.mime_type == "image/avif" {
+        return Err(BridgeError::recoverable(
+            "annotationAssetDecoderUnavailable",
+            "the selected annotation image needs a native codec that is unavailable on this host",
+        ));
+    }
+    if !matches!(probed.mime_type, "image/png" | "image/jpeg" | "image/webp") {
         return Err(BridgeError::recoverable(
             "annotationAssetFormatUnsupported",
-            "image overlays support PNG, JPEG, WebP, and AVIF images",
+            "image overlays support PNG, JPEG, and WebP images",
         ));
     }
     let pixels = u64::from(probed.width)
@@ -812,11 +785,11 @@ pub fn import_annotation_asset(
         .map_err(annotation_asset_decode_error)?;
     if !matches!(
         decoded.format,
-        ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP | ImageFormat::Avif
+        ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP
     ) {
         return Err(BridgeError::recoverable(
             "annotationAssetFormatUnsupported",
-            "image overlays support PNG, JPEG, WebP, and AVIF images",
+            "image overlays support PNG, JPEG, and WebP images",
         ));
     }
 
@@ -1063,9 +1036,10 @@ pub fn group_assets(assets: Vec<GroupingAssetInput>) -> Result<OperationHandle, 
 
     spawn_operation("grouping", move |reporter| {
         reporter.check_cancelled()?;
-        let mut sources = Vec::with_capacity(assets.len());
-        let mut image_paths = Vec::with_capacity(assets.len());
-        let mut asset_ids: Vec<String> = Vec::with_capacity(assets.len());
+        let total_assets = assets.len();
+        let mut sources = Vec::with_capacity(total_assets);
+        let mut image_paths = Vec::with_capacity(total_assets);
+        let mut asset_ids: Vec<String> = Vec::with_capacity(total_assets);
         let mut skipped_ids: Vec<String> = Vec::new();
         for (index, (asset, captured_at_utc)) in assets.into_iter().zip(captured_at_utc).enumerate()
         {
@@ -1076,8 +1050,11 @@ pub fn group_assets(assets: Vec<GroupingAssetInput>) -> Result<OperationHandle, 
                 Err(_) => {
                     reporter.emit(
                         BridgeOperationState::InProgress,
-                        0.05 + 0.10 * (index + 1) as f64 / asset_ids.len().max(1) as f64,
-                        format!("skipped unreadable screenshot {}", index + 1),
+                        0.05 + 0.10 * (index + 1) as f64 / total_assets as f64,
+                        format!(
+                            "skipped unreadable screenshot {} of {total_assets}",
+                            index + 1
+                        ),
                         None,
                     );
                     skipped_ids.push(asset.source_id.clone());
@@ -1100,8 +1077,8 @@ pub fn group_assets(assets: Vec<GroupingAssetInput>) -> Result<OperationHandle, 
             image_paths.push(path);
             reporter.emit(
                 BridgeOperationState::InProgress,
-                0.05 + 0.10 * (index + 1) as f64 / asset_ids.len() as f64,
-                format!("inspected {} of {} screenshots", index + 1, asset_ids.len()),
+                0.05 + 0.10 * (index + 1) as f64 / total_assets as f64,
+                format!("inspected {} of {total_assets} screenshots", index + 1),
                 None,
             );
         }
@@ -1117,7 +1094,7 @@ pub fn group_assets(assets: Vec<GroupingAssetInput>) -> Result<OperationHandle, 
             || reporter.is_cancelled(),
         )
         .map_err(|error| {
-            if error == "operationCancelled" {
+            if reporter.is_cancelled() {
                 BridgeError::recoverable("operationCancelled", "operation cancelled")
             } else {
                 BridgeError::new("groupingFailed", error)
@@ -1317,12 +1294,7 @@ pub fn request_preview(
     memory_budget_mb: Option<usize>,
 ) -> Result<PreviewDescriptor, BridgeError> {
     let max_dimension = max_dimension.clamp(1, MAX_PREVIEW_DIMENSION);
-    let memory_budget_bytes = memory_budget_mb
-        .unwrap_or(256)
-        .checked_mul(1024 * 1024)
-        .ok_or_else(|| {
-            BridgeError::recoverable("invalidMemoryBudget", "preview memory budget is invalid")
-        })?;
+    let memory_budget_bytes = memory_budget_bytes(resolve_memory_budget_mb(memory_budget_mb)?)?;
     let project_dir = PathBuf::from(project_dir);
     let project_access = crate::project_access::for_project(&project_dir)?;
     let _project_read = project_access
@@ -1422,7 +1394,7 @@ pub fn update_seam_confirmed(
     project_dir: String,
     seam_id: String,
     adjustment: ConfirmedSeamUpdate,
-) -> Result<ConfirmedSeamUpdateResult, BridgeError> {
+) -> Result<ProjectDescriptor, BridgeError> {
     let project_dir = PathBuf::from(project_dir);
     let project_access = crate::project_access::for_project(&project_dir)?;
     let _project_write = project_access
@@ -1442,22 +1414,11 @@ pub fn update_seam_confirmed(
             manual_override: adjustment.manual_override,
         },
     )?;
-    let stitch = document
-        .stitches
-        .iter()
-        .find(|stitch| stitch.id == seam_id)
-        .expect("seam update located its stitch");
-    let result = ConfirmedSeamUpdateResult {
-        seam_id: stitch.id.to_string(),
-        enabled: stitch.enabled,
-        manual_override: stitch.manual_override,
-        offset_x: stitch.manual_offset_adjustment.0,
-        offset_y: stitch.manual_offset_adjustment.1,
-        revision: Uuid::new_v4().to_string(),
-    };
+    document.rebuild_source_placements();
+    reconcile_crop_for_canvas(&mut document);
     stitch_core::project::save_project(&document, &project_dir)
         .map_err(|error| core_error("projectSaveFailed", error))?;
-    Ok(result)
+    descriptor(&project_dir, &document)
 }
 
 struct SeamEdit {
@@ -1701,6 +1662,7 @@ fn reanalyze_join_inner(
     );
     document.stitches[stitch_index] = replacement;
     document.rebuild_source_placements();
+    reconcile_crop_for_canvas(document);
     stitch_core::project::save_project(document, project_dir)
         .map_err(|error| core_error("projectSaveFailed", error))?;
     descriptor(project_dir, document)
@@ -1831,13 +1793,23 @@ pub fn export_project(
     spawn_operation("export", move |reporter| {
         reporter.check_cancelled()?;
         let project_access = crate::project_access::for_project(&project_dir)?;
-        let _project_write = project_access
-            .write()
-            .map_err(|_| crate::project_access::write_failed())?;
+        {
+            let _project_write = project_access
+                .write()
+                .map_err(|_| crate::project_access::write_failed())?;
+            let mut document = load_document(&project_dir)?;
+            preflight_export_document(&document, &settings)
+                .map_err(|error| render_bridge_error("exportRenderFailed", error))?;
+            document.export_settings = settings.clone();
+            stitch_core::project::save_project(&document, &project_dir)
+                .map_err(|error| core_error("projectSaveFailed", error))?;
+        }
+        reporter.check_cancelled()?;
+        let _project_read = project_access
+            .read()
+            .map_err(|_| crate::project_access::read_failed())?;
         let mut document = load_document(&project_dir)?;
         document.export_settings = settings;
-        stitch_core::project::save_project(&document, &project_dir)
-            .map_err(|error| core_error("projectSaveFailed", error))?;
         reporter.emit(
             BridgeOperationState::InProgress,
             0.0,
@@ -1854,7 +1826,7 @@ pub fn export_project(
             ..stitch_render::CompositeOptions::default()
         };
         reporter.check_cancelled()?;
-        let render_result = stitch_render::tiled_canvas::render_to_file_with_progress(
+        let render_result = stitch_render::render_to_file_cancellable(
             &project_dir,
             &document,
             &destination,
@@ -1876,6 +1848,7 @@ pub fn export_project(
                 );
                 true
             },
+            || reporter.is_cancelled(),
         );
         if let Err(error) = render_result {
             if matches!(error, stitch_render::RenderError::Cancelled) {
@@ -1892,7 +1865,7 @@ pub fn export_project(
             "export finalized",
             None,
         );
-        // `render_to_file_with_progress` commits the destination atomically
+        // `render_to_file_cancellable` commits the destination atomically
         // before returning. A cancellation racing with that final commit is
         // therefore a successful export, never a cancelled operation after
         // the destination has become visible.
@@ -1900,14 +1873,73 @@ pub fn export_project(
     })
 }
 
+/// Renders a bounded interactive device mockup preview PNG (longest edge
+/// clamped to `stitch_render::MAX_MOCKUP_PREVIEW_DIMENSION`, 800 px) under
+/// `project_dir/previews/`. Full-resolution pixel buffers never cross FRB.
+pub fn request_mockup_preview(
+    project_dir: String,
+    preset_id: String,
+    fit_mode: BridgeMockupFitMode,
+    include_annotations: bool,
+    max_dimension: u32,
+    memory_budget_mb: Option<u32>,
+) -> Result<BridgeMockupExportResult, BridgeError> {
+    let preset =
+        stitch_render::mockup::DeviceMockupPreset::from_id(&preset_id).ok_or_else(|| {
+            BridgeError::recoverable(
+                "invalidMockupPreset",
+                format!("unknown device mockup preset: {preset_id}"),
+            )
+        })?;
+    if max_dimension == 0 {
+        return Err(BridgeError::recoverable(
+            "invalidPreviewDimension",
+            "mockup preview maximum dimension must be greater than zero",
+        ));
+    }
+    let max_dimension = max_dimension.min(stitch_render::MAX_MOCKUP_PREVIEW_DIMENSION);
+    let project_dir = validate_project_read_path(&project_dir)?;
+    let memory_budget_bytes = resolve_memory_budget_u32_bytes(memory_budget_mb)?;
+
+    let project_access = crate::project_access::for_project(&project_dir)?;
+    let _project_read = project_access
+        .read()
+        .map_err(|_| crate::project_access::read_failed())?;
+    let document = load_document(&project_dir)?;
+
+    let rendered = stitch_render::render_project_mockup_preview(
+        &document,
+        &project_dir,
+        preset,
+        fit_mode.into(),
+        include_annotations,
+        max_dimension,
+        memory_budget_bytes,
+    )
+    .map_err(|error| render_bridge_error("mockupPreviewFailed", error))?;
+
+    Ok(BridgeMockupExportResult {
+        output_path: rendered.output_path.to_string_lossy().into_owned(),
+        width: rendered.width,
+        height: rendered.height,
+        mockup_id: rendered.mockup_id,
+    })
+}
+
+/// Exports a stitched project framed inside a procedural high-DPI device mockup
+/// PNG as an asynchronous, cancellable operation.
+///
+/// The [`BridgeMockupExportResult`] receipt is stored as the operation's
+/// one-shot JSON result and retrieved with `take_operation_result` after
+/// observing `BridgeOperationState::Completed`.
 pub fn export_project_mockup(
     project_dir: String,
     mockup_id: String,
     output_path: String,
     fit_mode: BridgeMockupFitMode,
     include_annotations: bool,
-    memory_budget_mib: Option<u32>,
-) -> Result<BridgeMockupExportResult, BridgeError> {
+    memory_budget_mb: Option<u32>,
+) -> Result<OperationHandle, BridgeError> {
     let preset =
         stitch_render::mockup::DeviceMockupPreset::from_id(&mockup_id).ok_or_else(|| {
             BridgeError::recoverable(
@@ -1917,46 +1949,55 @@ pub fn export_project_mockup(
         })?;
     let project_dir = validate_project_read_path(&project_dir)?;
     let output_path = validate_mockup_output_path(&output_path)?;
+    let memory_budget_bytes = resolve_memory_budget_u32_bytes(memory_budget_mb)?;
 
-    let memory_budget_mib = memory_budget_mib.unwrap_or(256);
-    if !(32..=8192).contains(&memory_budget_mib) {
-        return Err(BridgeError::recoverable(
-            "invalidMemoryBudget",
-            "memory budget must be between 32MB and 8192MB",
-        ));
+    {
+        let project_access = crate::project_access::for_project(&project_dir)?;
+        let _project_read = project_access
+            .read()
+            .map_err(|_| crate::project_access::read_failed())?;
+        load_document(&project_dir)?;
     }
-    let memory_budget_bytes = usize::try_from(memory_budget_mib)
-        .ok()
-        .and_then(|mib| mib.checked_mul(1024 * 1024))
-        .ok_or_else(|| {
-            BridgeError::recoverable(
-                "invalidMemoryBudget",
-                "memory budget overflows this platform",
-            )
-        })?;
 
-    let project_access = crate::project_access::for_project(&project_dir)?;
-    let _project_read = project_access
-        .read()
-        .map_err(|_| crate::project_access::read_failed())?;
-    let document = load_document(&project_dir)?;
-
-    let rendered = stitch_render::mockup::render_project_mockup(
-        &document,
-        &project_dir,
-        preset,
-        fit_mode.into(),
-        include_annotations,
-        &output_path,
-        memory_budget_bytes,
-    )
-    .map_err(|error| render_bridge_error("mockupExportFailed", error))?;
-
-    Ok(BridgeMockupExportResult {
-        output_path: rendered.output_path.to_string_lossy().into_owned(),
-        width: rendered.width,
-        height: rendered.height,
-        mockup_id: rendered.mockup_id,
+    spawn_operation("mockup export", move |reporter| {
+        reporter.check_cancelled()?;
+        let project_access = crate::project_access::for_project(&project_dir)?;
+        let _project_read = project_access
+            .read()
+            .map_err(|_| crate::project_access::read_failed())?;
+        let document = load_document(&project_dir)?;
+        reporter.emit(
+            BridgeOperationState::InProgress,
+            0.1,
+            format!("rendering {} device mockup", preset.id()),
+            None,
+        );
+        reporter.check_cancelled()?;
+        let rendered = stitch_render::render_project_mockup_cancellable(
+            &document,
+            &project_dir,
+            preset,
+            fit_mode.into(),
+            include_annotations,
+            &output_path,
+            memory_budget_bytes,
+            || reporter.is_cancelled(),
+        )
+        .map_err(|error| render_bridge_error("mockupExportFailed", error))?;
+        let receipt = BridgeMockupExportResult {
+            output_path: rendered.output_path.to_string_lossy().into_owned(),
+            width: rendered.width,
+            height: rendered.height,
+            mockup_id: rendered.mockup_id,
+        };
+        reporter.set_result(&receipt)?;
+        reporter.emit(
+            BridgeOperationState::InProgress,
+            1.0,
+            "mockup export finalized",
+            None,
+        );
+        Ok(())
     })
 }
 
@@ -1972,6 +2013,8 @@ fn analyze_project_worker(
     let mut document = load_document(project_dir)?;
     if document.sources.len() < 2 {
         document.stitches.clear();
+        document.rebuild_source_placements();
+        reconcile_crop_for_canvas(&mut document);
         stitch_core::project::save_project(&document, project_dir)
             .map_err(|error| core_error("projectSaveFailed", error))?;
         return Ok(());
@@ -2061,6 +2104,7 @@ fn analyze_project_worker(
     }
     document.stitches = stitches;
     document.rebuild_source_placements();
+    reconcile_crop_for_canvas(&mut document);
     reporter.check_cancelled()?;
     stitch_core::project::save_project(&document, project_dir)
         .map_err(|error| core_error("projectSaveFailed", error))?;
@@ -2142,6 +2186,7 @@ fn descriptor(
                 below_source_id: stitch.below_source_id.to_string(),
                 status: stitch.alignment.status.into(),
                 enabled: stitch.enabled,
+                manual_override: stitch.manual_override,
                 confidence: stitch.alignment.confidence,
                 offset_x: stitch.alignment.offset_x,
                 offset_y: stitch.alignment.offset_y,
@@ -2165,12 +2210,13 @@ fn descriptor(
             format: match document.export_settings.format {
                 ExportFormat::Png => BridgeExportFormat::Png,
                 ExportFormat::Jpeg(_) => BridgeExportFormat::Jpeg,
+                ExportFormat::Webp => BridgeExportFormat::Webp,
                 ExportFormat::Pdf => BridgeExportFormat::Pdf,
                 ExportFormat::SlicedPng => BridgeExportFormat::SlicedPng,
             },
             quality: Some(match document.export_settings.format {
                 ExportFormat::Jpeg(quality) => quality,
-                _ => 92,
+                _ => DEFAULT_JPEG_QUALITY,
             }),
             include_borders: document.export_settings.include_borders,
             max_dimension: document.export_settings.max_dimension,
@@ -2178,6 +2224,178 @@ fn descriptor(
             flatten_annotations: document.export_settings.flatten_annotations,
         }),
     })
+}
+
+fn validate_managed_copy_policy(
+    sources: &[CreateProjectSource],
+    copy_sources_into_project: bool,
+) -> Result<(), BridgeError> {
+    if copy_sources_into_project {
+        return Ok(());
+    }
+    if sources
+        .iter()
+        .any(|source| source.source_platform.eq_ignore_ascii_case("android"))
+    {
+        return Err(BridgeError::recoverable(
+            "androidManagedCopiesRequired",
+            "Android sources must be copied into the managed project workspace",
+        ));
+    }
+    if sources
+        .iter()
+        .any(|source| source.source_platform.eq_ignore_ascii_case("ios"))
+    {
+        return Err(BridgeError::recoverable(
+            "iosManagedCopiesRequired",
+            "iOS sources must be copied into the managed project workspace",
+        ));
+    }
+    Ok(())
+}
+
+fn resolve_memory_budget_mb(memory_budget_mb: Option<usize>) -> Result<usize, BridgeError> {
+    let budget_mb = memory_budget_mb.unwrap_or(DEFAULT_MEMORY_BUDGET_MB);
+    if !(MIN_MEMORY_BUDGET_MB..=MAX_MEMORY_BUDGET_MB).contains(&budget_mb) {
+        return Err(BridgeError::recoverable(
+            "invalidMemoryBudget",
+            "memory budget must be between 32MB and 8192MB",
+        ));
+    }
+    Ok(budget_mb)
+}
+
+fn memory_budget_bytes(budget_mb: usize) -> Result<usize, BridgeError> {
+    budget_mb.checked_mul(1024 * 1024).ok_or_else(|| {
+        BridgeError::recoverable(
+            "invalidMemoryBudget",
+            "memory budget overflows this platform",
+        )
+    })
+}
+
+fn resolve_memory_budget_u32_bytes(memory_budget_mb: Option<u32>) -> Result<usize, BridgeError> {
+    let budget_mb = memory_budget_mb
+        .map(|mb| {
+            usize::try_from(mb).map_err(|_| {
+                BridgeError::recoverable(
+                    "invalidMemoryBudget",
+                    "memory budget overflows this platform",
+                )
+            })
+        })
+        .transpose()?;
+    memory_budget_bytes(resolve_memory_budget_mb(budget_mb)?)
+}
+
+/// Reconciles a persisted crop after a seam or alignment update changes the
+/// document canvas bounds. Valid in-bounds crops are preserved; crops that
+/// extend past the new canvas edge are clamped to stay inside the canvas; crops
+/// whose origin lies outside the new canvas (or collapse to zero area) are
+/// cleared.
+fn reconcile_crop_for_canvas(document: &mut ProjectDocument) {
+    let Some(crop) = document.crop else {
+        return;
+    };
+    let canvas_width = document.total_canvas_width();
+    let canvas_height = document.total_canvas_height();
+    if canvas_width == 0 || canvas_height == 0 || crop.x >= canvas_width || crop.y >= canvas_height
+    {
+        document.crop = None;
+        return;
+    }
+    let clamped_width = crop.width.min(canvas_width - crop.x);
+    let clamped_height = crop.height.min(canvas_height - crop.y);
+    if clamped_width == 0 || clamped_height == 0 {
+        document.crop = None;
+    } else {
+        document.crop = Some(CropRect {
+            x: crop.x,
+            y: crop.y,
+            width: clamped_width,
+            height: clamped_height,
+        });
+    }
+}
+
+fn preflight_export_document(
+    document: &ProjectDocument,
+    settings: &ExportSettings,
+) -> Result<(), stitch_render::RenderError> {
+    if document.sources.is_empty() {
+        return Err(stitch_render::RenderError::invalid(
+            "cannot render a project without sources",
+        ));
+    }
+    for stitch in document.stitches.iter().filter(|stitch| stitch.enabled) {
+        if stitch.alignment.status.is_rejected() && !stitch.manual_override {
+            return Err(stitch_render::RenderError::invalid(format!(
+                "enabled stitch {} has rejected alignment status {:?} without manual override",
+                stitch.id, stitch.alignment.status
+            )));
+        }
+        if stitch
+            .seam_path
+            .iter()
+            .any(|(x, y)| !x.is_finite() || !y.is_finite())
+        {
+            return Err(stitch_render::RenderError::invalid(format!(
+                "stitch {} has a non-finite seam path",
+                stitch.id
+            )));
+        }
+    }
+    if document.composition_mode == CompositionMode::SmartVertical {
+        for pair in document.sources.windows(2) {
+            let above = &pair[0];
+            let below = &pair[1];
+            let has_enabled_stitch = document.stitches.iter().any(|stitch| {
+                stitch.enabled
+                    && stitch.above_source_id == above.id
+                    && stitch.below_source_id == below.id
+            });
+            if !has_enabled_stitch {
+                return Err(stitch_render::RenderError::JoinRequiresReview {
+                    above_source: above.id.to_string(),
+                    below_source: below.id.to_string(),
+                });
+            }
+        }
+    }
+    let view_width = document
+        .crop
+        .map_or_else(|| document.total_canvas_width(), |crop| crop.width);
+    let view_height = document
+        .crop
+        .map_or_else(|| document.total_canvas_height(), |crop| crop.height);
+    if view_width == 0 || view_height == 0 {
+        return Err(stitch_render::RenderError::invalid(
+            "output canvas must have non-zero dimensions",
+        ));
+    }
+    let (output_width, output_height) = match settings.max_dimension {
+        Some(maximum) if view_width.max(view_height) > maximum => {
+            let scale = f64::from(maximum) / f64::from(view_width.max(view_height));
+            (
+                ((f64::from(view_width) * scale).round() as u32).max(1),
+                ((f64::from(view_height) * scale).round() as u32).max(1),
+            )
+        }
+        _ => (view_width, view_height),
+    };
+    match settings.format {
+        ExportFormat::Jpeg(_) => {
+            stitch_render::tiled_canvas::validate_jpeg_output_dimensions(
+                output_width,
+                output_height,
+            )?;
+        }
+        ExportFormat::Webp => {
+            stitch_render::validate_webp_output_dimensions(output_width, output_height)?;
+        }
+        ExportFormat::Png | ExportFormat::SlicedPng | ExportFormat::Pdf => {}
+    }
+    Ok(())
 }
 
 fn parse_uuid(value: &str, code: &str) -> Result<Uuid, BridgeError> {
@@ -2352,6 +2570,12 @@ fn validate_project_read_path(project_dir: &str) -> Result<PathBuf, BridgeError>
             "project path cannot traverse parent directories",
         ));
     }
+    if !path.is_absolute() {
+        return Err(BridgeError::recoverable(
+            "projectPathInvalid",
+            "project directory must be an absolute path",
+        ));
+    }
     if let Ok(metadata) = fs::symlink_metadata(&path) {
         if metadata.file_type().is_symlink() {
             return Err(BridgeError::recoverable(
@@ -2384,6 +2608,12 @@ fn validate_mockup_output_path(output_path: &str) -> Result<PathBuf, BridgeError
         return Err(BridgeError::recoverable(
             "exportPathEscape",
             "export destination cannot traverse parent directories",
+        ));
+    }
+    if !path.is_absolute() {
+        return Err(BridgeError::recoverable(
+            "invalidOutputPath",
+            "export destination must be an absolute path",
         ));
     }
     if path.file_name().is_none() {
@@ -2428,16 +2658,37 @@ fn project_delete_error(error: stitch_core::StitchError) -> BridgeError {
         stitch_core::StitchError::Io(error) if error.kind() == std::io::ErrorKind::NotFound => {
             BridgeError::recoverable("projectNotFound", "the managed project was not found")
         }
-        stitch_core::StitchError::InvalidProject(message)
-            if message.contains("outside the managed projects root") =>
-        {
-            BridgeError::recoverable(
-                "projectPathEscape",
-                "project deletion cannot escape managed storage",
-            )
-        }
         error => core_error("projectDeleteFailed", error),
     }
+}
+
+fn project_ingest_error(fallback_code: &str, error: stitch_core::StitchError) -> BridgeError {
+    let message = error.to_string();
+    let (code, recoverable) = match &error {
+        stitch_core::StitchError::UnsupportedFormat(_) => ("unsupportedImageFormat", true),
+        stitch_core::StitchError::ImageDecode(_) => ("sourceDecodeFailed", true),
+        stitch_core::StitchError::Io(io_error)
+            if io_error.kind() == std::io::ErrorKind::NotFound =>
+        {
+            ("sourceNotFound", true)
+        }
+        stitch_core::StitchError::InvalidProject(_) => (fallback_code, true),
+        stitch_core::StitchError::Cancelled => ("operationCancelled", true),
+        stitch_core::StitchError::ProjectSchemaIncompatible { .. } => {
+            ("projectSchemaIncompatible", false)
+        }
+        stitch_core::StitchError::ProjectFileMissing(_) => ("projectPrimaryMissing", true),
+        stitch_core::StitchError::Io(_)
+        | stitch_core::StitchError::Serialization(_)
+        | stitch_core::StitchError::InsufficientOverlap
+        | stitch_core::StitchError::AlignmentFailed(_) => (fallback_code, false),
+    };
+    let mapped = if recoverable {
+        BridgeError::recoverable(code, message.clone())
+    } else {
+        BridgeError::new(code, message.clone())
+    };
+    mapped.with_details(message)
 }
 
 fn core_error(code: &str, error: impl std::fmt::Display) -> BridgeError {
@@ -2446,22 +2697,21 @@ fn core_error(code: &str, error: impl std::fmt::Display) -> BridgeError {
 
 fn annotation_asset_decode_error(error: stitch_formats::FormatError) -> BridgeError {
     let details = error.to_string();
-    let decoder_unavailable = matches!(
-        &error,
-        stitch_formats::FormatError::UnsupportedFormat(message)
-            if message.starts_with("avif_decoder_unavailable")
-                || message.starts_with("heif_decoder_unavailable")
-    );
-    let (code, message) = if decoder_unavailable {
-        (
+    let (code, message) = match error {
+        stitch_formats::FormatError::UnsupportedFormat(_) => (
             "annotationAssetDecoderUnavailable",
-            "the selected annotation image needs a native codec that is unavailable on this host",
-        )
-    } else {
-        (
+            "the selected annotation image format is not supported by an available codec on this host",
+        ),
+        stitch_formats::FormatError::Io { .. } => (
+            "annotationAssetSourceUnavailable",
+            "the selected annotation image could not be read",
+        ),
+        stitch_formats::FormatError::InvalidInput(_)
+        | stitch_formats::FormatError::Metadata(_)
+        | stitch_formats::FormatError::Encoding { .. } => (
             "annotationAssetInvalid",
             "the selected annotation image could not be decoded",
-        )
+        ),
     };
     BridgeError::recoverable(code, message).with_details(details)
 }
@@ -2470,22 +2720,23 @@ fn render_bridge_error(code: &str, error: stitch_render::RenderError) -> BridgeE
     // Exhaustive typed mapping: every render failure category maps to a
     // stable wire code here, never by substring matching.
     let message = error.to_string();
-    let (mapped_code, recoverable) = match &error {
-        stitch_render::RenderError::Cancelled => ("operationCancelled", true),
-        stitch_render::RenderError::JoinRequiresReview { .. } => ("joinRequiresReview", true),
-        stitch_render::RenderError::JpegDimensionLimit { .. } => ("jpegDimensionLimit", true),
-        stitch_render::RenderError::MemoryBudgetExceeded(_) => ("memoryBudgetExceeded", true),
-        stitch_render::RenderError::SourceDecodeFailed { .. } => ("sourceDecodeFailed", true),
-        stitch_render::RenderError::Io { .. } => (code, false),
-        stitch_render::RenderError::Invalid(_) => (code, true),
-        stitch_render::RenderError::Overflow(_) => (code, false),
+    let mapped_code = match &error {
+        stitch_render::RenderError::Cancelled => "operationCancelled",
+        stitch_render::RenderError::JoinRequiresReview { .. } => "joinRequiresReview",
+        stitch_render::RenderError::JpegDimensionLimit { .. } => "jpegDimensionLimit",
+        stitch_render::RenderError::WebpDimensionLimit { .. } => "webpDimensionLimit",
+        stitch_render::RenderError::MemoryBudgetExceeded(_) => "memoryBudgetExceeded",
+        stitch_render::RenderError::SourceDecodeFailed { .. } => "sourceDecodeFailed",
+        stitch_render::RenderError::Io { .. }
+        | stitch_render::RenderError::Invalid(_)
+        | stitch_render::RenderError::Overflow(_) => code,
     };
-    let error = if recoverable {
+    let bridge_error = if error.is_recoverable() {
         BridgeError::recoverable(mapped_code, message.clone())
     } else {
         BridgeError::new(mapped_code, message.clone())
     };
-    error.with_details(message)
+    bridge_error.with_details(message)
 }
 
 fn project_load_error(error: stitch_core::StitchError) -> BridgeError {
@@ -3561,7 +3812,7 @@ mod tests {
         stitch_core::project::save_project(&document, directory.path())
             .expect("project should save");
 
-        update_seam_confirmed(
+        let updated = update_seam_confirmed(
             directory.path().to_string_lossy().into_owned(),
             stitch_id.to_string(),
             ConfirmedSeamUpdate {
@@ -3575,6 +3826,15 @@ mod tests {
         )
         .expect("seam nudge should save");
 
+        assert_eq!(updated.joins[0].seam_origin, "manual");
+        assert_eq!(
+            (
+                updated.joins[0].manual_offset_x,
+                updated.joins[0].manual_offset_y
+            ),
+            (2, -1)
+        );
+        assert!(!updated.joins[0].manual_override);
         let loaded = stitch_core::project::load_project(directory.path()).expect("project loads");
         assert_eq!(loaded.stitches[0].seam_origin, SeamOrigin::Manual);
         assert_eq!(loaded.stitches[0].manual_offset_adjustment, (2, -1));
@@ -3653,7 +3913,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.code, "rejectedSeamRequiresManualOverride");
 
-        update_seam_confirmed(
+        let updated = update_seam_confirmed(
             path,
             stitch_id.to_string(),
             ConfirmedSeamUpdate {
@@ -3666,6 +3926,8 @@ mod tests {
             },
         )
         .expect("explicit rejected override should save");
+        assert!(updated.joins[0].enabled);
+        assert!(updated.joins[0].manual_override);
         let loaded = stitch_core::project::load_project(directory.path()).unwrap();
         assert!(loaded.stitches[0].enabled);
         assert!(loaded.stitches[0].manual_override);
@@ -3789,12 +4051,16 @@ mod tests {
         )
         .expect("wide selected preview");
 
-        // The derived viewport is bounded to the preview dimension so a long
-        // overlap never decodes in full; the reported overlap stays complete.
+        // Automatic wide overlaps keep the full viewport covering both edges
+        // while downsampling the rendered preview PNG to MAX_PREVIEW_DIMENSION.
         assert_eq!(preview.overlap.width, 5_000);
-        assert_eq!(preview.viewport.width, MAX_PREVIEW_DIMENSION);
+        assert_eq!(preview.viewport.width, 5_000);
+        assert_eq!(preview.viewport.height, 10);
         assert_eq!(preview.width, MAX_PREVIEW_DIMENSION);
-        assert_eq!(preview.height, preview.viewport.height);
+        assert_eq!(
+            preview.height,
+            (10.0 * f64::from(MAX_PREVIEW_DIMENSION) / 5_000.0).round() as u32
+        );
     }
 
     #[test]
@@ -4299,6 +4565,17 @@ mod tests {
         assert_eq!(error.details.as_deref(), Some(error.message.as_str()));
 
         let error = render_bridge_error(
+            "exportRenderFailed",
+            stitch_render::RenderError::WebpDimensionLimit {
+                width: 20_000,
+                height: 100,
+            },
+        );
+        assert_eq!(error.code, "webpDimensionLimit");
+        assert!(error.recoverable);
+        assert_eq!(error.details.as_deref(), Some(error.message.as_str()));
+
+        let error = render_bridge_error(
             "previewRenderFailed",
             stitch_render::RenderError::MemoryBudgetExceeded(
                 "configured 1024-byte memory budget cannot hold one encoded row".into(),
@@ -4307,15 +4584,37 @@ mod tests {
         assert_eq!(error.code, "memoryBudgetExceeded");
         assert!(error.recoverable);
 
-        // Exhaustive coverage: every variant maps to a stable code.
-        for (error, expected) in [
-            (stitch_render::RenderError::Cancelled, "operationCancelled"),
+        // Exhaustive coverage: every variant maps to a stable code and matches
+        // `RenderError::is_recoverable()`.
+        for (error, expected_code, expected_recoverable) in [
+            (
+                stitch_render::RenderError::Cancelled,
+                "operationCancelled",
+                true,
+            ),
             (
                 stitch_render::RenderError::JoinRequiresReview {
                     above_source: "a".into(),
                     below_source: "b".into(),
                 },
                 "joinRequiresReview",
+                true,
+            ),
+            (
+                stitch_render::RenderError::JpegDimensionLimit {
+                    width: 65_536,
+                    height: 10,
+                },
+                "jpegDimensionLimit",
+                true,
+            ),
+            (
+                stitch_render::RenderError::WebpDimensionLimit {
+                    width: 16_384,
+                    height: 10,
+                },
+                "webpDimensionLimit",
+                true,
             ),
             (
                 stitch_render::RenderError::SourceDecodeFailed {
@@ -4323,32 +4622,38 @@ mod tests {
                     detail: "bad".into(),
                 },
                 "sourceDecodeFailed",
+                false,
             ),
             (
                 stitch_render::RenderError::io("/tmp/x", "denied"),
                 "exportRenderFailed",
+                false,
             ),
             (
                 stitch_render::RenderError::invalid("bad input"),
                 "exportRenderFailed",
+                true,
             ),
             (
                 stitch_render::RenderError::Overflow("overflow".into()),
                 "exportRenderFailed",
+                false,
             ),
         ] {
+            assert_eq!(error.is_recoverable(), expected_recoverable);
             let mapped = render_bridge_error("exportRenderFailed", error);
-            assert_eq!(mapped.code, expected);
+            assert_eq!(mapped.code, expected_code);
+            assert_eq!(mapped.recoverable, expected_recoverable);
         }
     }
 
     #[test]
     fn export_project_mockup_renders_and_validates_inputs() {
-        let directory = synthetic_project(2, 304, 500);
+        let directory = synthetic_project(2, 688, 800);
         let project_path = directory.path().to_string_lossy().into_owned();
         let output_path = directory.path().join("exports/phone.png");
 
-        let receipt = export_project_mockup(
+        let handle = export_project_mockup(
             project_path.clone(),
             "phone-portrait".into(),
             output_path.to_string_lossy().into_owned(),
@@ -4356,15 +4661,22 @@ mod tests {
             true,
             None,
         )
-        .expect("mockup export should succeed");
+        .expect("mockup export operation should start");
+        wait_until_completed(&handle.operation_id);
+        let encoded = take_operation_result(handle.operation_id.clone())
+            .expect("mockup receipt read")
+            .expect("mockup receipt payload");
+        let receipt: BridgeMockupExportResult =
+            serde_json::from_str(&encoded).expect("mockup receipt JSON");
+        forget_operation(handle.operation_id).expect("operation cleanup");
 
         assert_eq!(receipt.mockup_id, "phone-portrait");
-        assert_eq!((receipt.width, receipt.height), (400, 800));
+        assert_eq!((receipt.width, receipt.height), (800, 1600));
         assert_eq!(Path::new(&receipt.output_path), output_path.as_path());
         let rendered = image::open(&output_path)
             .expect("rendered mockup PNG should decode")
             .into_rgba8();
-        assert_eq!((rendered.width(), rendered.height()), (400, 800));
+        assert_eq!((rendered.width(), rendered.height()), (800, 1600));
 
         // Verify the screen center reflects the project's top source rather than
         // the opaque mockup frame placeholder.
@@ -4379,7 +4691,59 @@ mod tests {
             source0.get_pixel(spec.screen_width / 2, spec.screen_height / 2)
         );
 
-        // Invalid preset, traversal, invalid memory budget, and missing project errors.
+        // Verify the desktop-laptop preset renders at its high-DPI frame dimensions.
+        let laptop_output = directory.path().join("exports/laptop.png");
+        let laptop_handle = export_project_mockup(
+            project_path.clone(),
+            "desktop-laptop".into(),
+            laptop_output.to_string_lossy().into_owned(),
+            BridgeMockupFitMode::Contain,
+            true,
+            Some(128),
+        )
+        .expect("desktop-laptop export should start");
+        wait_until_completed(&laptop_handle.operation_id);
+        let laptop_json = take_operation_result(laptop_handle.operation_id.clone())
+            .expect("laptop receipt read")
+            .expect("laptop receipt");
+        let laptop_receipt: BridgeMockupExportResult =
+            serde_json::from_str(&laptop_json).expect("laptop receipt JSON");
+        forget_operation(laptop_handle.operation_id).expect("operation cleanup");
+        assert_eq!(laptop_receipt.mockup_id, "desktop-laptop");
+        assert_eq!((laptop_receipt.width, laptop_receipt.height), (1800, 1160));
+        assert!(laptop_output.exists());
+
+        // Interactive bounded mockup preview stays under project_dir/previews/ and <= 800 px.
+        let preview = request_mockup_preview(
+            project_path.clone(),
+            "desktop-laptop".into(),
+            BridgeMockupFitMode::CoverTop,
+            true,
+            1200,
+            Some(128),
+        )
+        .expect("mockup preview should render");
+        assert_eq!(preview.mockup_id, "desktop-laptop");
+        assert!(preview.width.max(preview.height) <= stitch_render::MAX_MOCKUP_PREVIEW_DIMENSION);
+        let preview_path = Path::new(&preview.output_path);
+        assert!(preview_path.exists());
+        assert_eq!(
+            preview_path.parent(),
+            Some(directory.path().join("previews").as_path())
+        );
+
+        let zero_preview = request_mockup_preview(
+            project_path.clone(),
+            "phone-portrait".into(),
+            BridgeMockupFitMode::Contain,
+            false,
+            0,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(zero_preview.code, "invalidPreviewDimension");
+
+        // Invalid preset, traversal, relative path, invalid memory budget, and missing project errors.
         let invalid_preset = export_project_mockup(
             project_path.clone(),
             "smartwatch".into(),
@@ -4402,6 +4766,28 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(invalid_budget.code, "invalidMemoryBudget");
+
+        let relative_project = export_project_mockup(
+            "relative/project".into(),
+            "phone-portrait".into(),
+            output_path.to_string_lossy().into_owned(),
+            BridgeMockupFitMode::CoverTop,
+            true,
+            Some(64),
+        )
+        .unwrap_err();
+        assert_eq!(relative_project.code, "projectPathInvalid");
+
+        let relative_output = export_project_mockup(
+            project_path.clone(),
+            "phone-portrait".into(),
+            "relative/out.png".into(),
+            BridgeMockupFitMode::CoverTop,
+            true,
+            Some(64),
+        )
+        .unwrap_err();
+        assert_eq!(relative_output.code, "invalidOutputPath");
 
         let escape = export_project_mockup(
             project_path,
@@ -4429,5 +4815,395 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(missing.code, "projectPrimaryMissing");
+    }
+
+    #[test]
+    fn ios_referenced_projects_and_appends_are_rejected_before_ingestion() {
+        let create_error = create_project(
+            "unused".into(),
+            CreateProjectRequest {
+                sources: vec![source("iOS")],
+                composition_mode: BridgeCompositionMode::SmartVertical,
+                copy_sources_into_project: false,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(create_error.code, "iosManagedCopiesRequired");
+        assert!(create_error.recoverable);
+
+        let append_error =
+            add_project_sources("unused".into(), vec![source("ios")], false).unwrap_err();
+        assert_eq!(append_error.code, "iosManagedCopiesRequired");
+        assert!(append_error.recoverable);
+    }
+
+    #[test]
+    fn project_ingest_error_maps_typed_core_errors_without_flattening() {
+        let unsupported = project_ingest_error(
+            "projectCreateFailed",
+            stitch_core::StitchError::UnsupportedFormat("heif".into()),
+        );
+        assert_eq!(
+            (unsupported.code.as_str(), unsupported.recoverable),
+            ("unsupportedImageFormat", true)
+        );
+
+        let decode = project_ingest_error(
+            "projectCreateFailed",
+            stitch_core::StitchError::ImageDecode("corrupt".into()),
+        );
+        assert_eq!(
+            (decode.code.as_str(), decode.recoverable),
+            ("sourceDecodeFailed", true)
+        );
+
+        let missing = project_ingest_error(
+            "projectAppendSourcesFailed",
+            stitch_core::StitchError::Io(std::io::Error::new(std::io::ErrorKind::NotFound, "gone")),
+        );
+        assert_eq!(
+            (missing.code.as_str(), missing.recoverable),
+            ("sourceNotFound", true)
+        );
+
+        // End-to-end create_project surfaces typed recoverable errors for missing and corrupt files.
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let missing_path = directory.path().join("does-not-exist.png");
+        let missing_err = create_project(
+            directory
+                .path()
+                .join("project-a")
+                .to_string_lossy()
+                .into_owned(),
+            CreateProjectRequest {
+                sources: vec![CreateProjectSource {
+                    local_path: missing_path.to_string_lossy().into_owned(),
+                    original_reference: None,
+                    captured_at_utc: None,
+                    source_platform: "linux".into(),
+                }],
+                composition_mode: BridgeCompositionMode::Vertical,
+                copy_sources_into_project: true,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            (missing_err.code.as_str(), missing_err.recoverable),
+            ("sourceNotFound", true)
+        );
+
+        let corrupt_path = directory.path().join("corrupt.png");
+        fs::write(&corrupt_path, b"not a valid image").expect("write corrupt bytes");
+        let corrupt_err = create_project(
+            directory
+                .path()
+                .join("project-b")
+                .to_string_lossy()
+                .into_owned(),
+            CreateProjectRequest {
+                sources: vec![CreateProjectSource {
+                    local_path: corrupt_path.to_string_lossy().into_owned(),
+                    original_reference: None,
+                    captured_at_utc: None,
+                    source_platform: "linux".into(),
+                }],
+                composition_mode: BridgeCompositionMode::Vertical,
+                copy_sources_into_project: true,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            (corrupt_err.code.as_str(), corrupt_err.recoverable),
+            ("sourceDecodeFailed", true)
+        );
+    }
+
+    #[test]
+    fn delete_project_rejects_sibling_outside_managed_root_without_parent_traversal() {
+        let managed_root = tempfile::tempdir().expect("managed root");
+        let other_root = tempfile::tempdir().expect("other root");
+        let project_id = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+        let external_project = other_root.path().join(project_id);
+        fs::create_dir_all(&external_project).expect("external project");
+
+        let error = delete_project(
+            external_project.to_string_lossy().into_owned(),
+            managed_root.path().to_string_lossy().into_owned(),
+        )
+        .expect_err("project outside managed root must be rejected");
+        assert_eq!(
+            (error.code.as_str(), error.recoverable),
+            ("projectPathEscape", true)
+        );
+        assert!(external_project.exists());
+    }
+
+    #[test]
+    fn request_preview_validates_memory_budget_range() {
+        let directory = synthetic_project(1, 32, 32);
+        let project_path = directory.path().to_string_lossy().into_owned();
+        for invalid in [Some(0), Some(16), Some(16_384)] {
+            let error = request_preview(project_path.clone(), 128, Some(true), invalid)
+                .expect_err("out-of-range preview memory budget must fail");
+            assert_eq!(
+                (error.code.as_str(), error.recoverable),
+                ("invalidMemoryBudget", true)
+            );
+        }
+    }
+
+    #[test]
+    fn seam_update_reconciles_out_of_bounds_crop_before_saving() {
+        let directory = synthetic_project(2, 40, 100);
+        let mut document = stitch_core::project::load_project(directory.path()).unwrap();
+        document.composition_mode = CompositionMode::SmartVertical;
+        let stitch_id = Uuid::new_v4();
+        document.stitches.push(Stitch {
+            id: stitch_id,
+            above_source_id: document.sources[0].id,
+            below_source_id: document.sources[1].id,
+            alignment: AlignmentResult {
+                offset_y: 80,
+                offset_x: 0,
+                confidence: 0.9,
+                ambiguity: 0.1,
+                overlap_height: 20,
+                content_coverage: 0.8,
+                fixed_overlay_coverage: 0.0,
+                status: AlignmentStatus::Accepted,
+            },
+            seam_path: vec![(0.0, 85.0), (39.0, 85.0)],
+            seam_origin: SeamOrigin::Auto,
+            floating_masks: Vec::new(),
+            manual_offset_adjustment: (0, 0),
+            manual_override: false,
+            enabled: true,
+        });
+        document.rebuild_source_placements();
+        assert_eq!(document.total_canvas_height(), 180);
+        // Crop extends all the way to y = 180.
+        document.crop = Some(CropRect {
+            x: 0,
+            y: 120,
+            width: 40,
+            height: 60,
+        });
+        stitch_core::project::save_project(&document, directory.path()).unwrap();
+
+        // Nudge the join upward by 30px -> new canvas height becomes 150.
+        // The crop at y=120..180 must be clamped to y=120..150 (height=30).
+        let updated = update_seam_confirmed(
+            directory.path().to_string_lossy().into_owned(),
+            stitch_id.to_string(),
+            ConfirmedSeamUpdate {
+                offset_x: 0,
+                offset_y: -30,
+                enabled: true,
+                seam_path: None,
+                floating_masks: None,
+                manual_override: false,
+            },
+        )
+        .expect("seam update must reconcile overlapping crop");
+        assert_eq!(updated.document_height, 150);
+        let clamped_crop = updated.crop.expect("partially overlapping crop is clamped");
+        assert_eq!(
+            (
+                clamped_crop.x,
+                clamped_crop.y,
+                clamped_crop.width,
+                clamped_crop.height
+            ),
+            (0, 120, 40, 30)
+        );
+
+        // Move crop origin near the bottom (y=140, h=10) then shrink canvas below 140 -> crop clears.
+        update_crop(
+            directory.path().to_string_lossy().into_owned(),
+            Some(BridgeCropRect {
+                x: 0,
+                y: 140,
+                width: 40,
+                height: 10,
+            }),
+        )
+        .expect("bottom crop saves");
+        let cleared = update_seam_confirmed(
+            directory.path().to_string_lossy().into_owned(),
+            stitch_id.to_string(),
+            ConfirmedSeamUpdate {
+                offset_x: 0,
+                offset_y: -50,
+                enabled: true,
+                seam_path: None,
+                floating_masks: None,
+                manual_override: false,
+            },
+        )
+        .expect("seam update must clear out-of-canvas crop");
+        assert_eq!(cleared.document_height, 130);
+        assert!(cleared.crop.is_none());
+    }
+
+    #[test]
+    fn webp_export_settings_and_async_export_round_trip_and_preflight() {
+        let directory = synthetic_project(2, 32, 48);
+        let project_path = directory.path().to_string_lossy().into_owned();
+        let updated = set_export_settings(
+            project_path.clone(),
+            BridgeExportOptions {
+                format: BridgeExportFormat::Webp,
+                quality: None,
+                max_dimension: None,
+                slice_height: None,
+                include_borders: false,
+                flatten_annotations: true,
+                memory_budget_mb: Some(64),
+            },
+        )
+        .expect("WebP export settings should save");
+        let settings = updated
+            .export_settings
+            .expect("descriptor exposes export settings");
+        assert_eq!(settings.format, BridgeExportFormat::Webp);
+        assert_eq!(settings.quality, Some(DEFAULT_JPEG_QUALITY));
+
+        let output_path = directory.path().join("exports/stitched.webp");
+        let handle = export_project(
+            project_path,
+            output_path.to_string_lossy().into_owned(),
+            BridgeExportOptions {
+                format: BridgeExportFormat::Webp,
+                quality: None,
+                max_dimension: None,
+                slice_height: None,
+                include_borders: false,
+                flatten_annotations: true,
+                memory_budget_mb: Some(64),
+            },
+        )
+        .expect("WebP export operation should start");
+        wait_until_completed(&handle.operation_id);
+        forget_operation(handle.operation_id).expect("operation cleanup");
+        let decoded = image::open(&output_path).expect("WebP export decodes");
+        assert_eq!((decoded.width(), decoded.height()), (32, 96));
+
+        // Verify preflight rejects >16383 WebP dimensions before mutating project.json.
+        let mut oversized = stitch_core::project::load_project(directory.path()).unwrap();
+        oversized.sources[0].width = 16_384;
+        oversized.rebuild_source_placements();
+        let preflight_error = preflight_export_document(
+            &oversized,
+            &ExportSettings {
+                format: ExportFormat::Webp,
+                max_dimension: None,
+                slice_height: None,
+                include_borders: false,
+                flatten_annotations: true,
+            },
+        )
+        .expect_err("oversized WebP must fail preflight");
+        assert!(matches!(
+            preflight_error,
+            stitch_render::RenderError::WebpDimensionLimit {
+                width: 16_384,
+                height: 96
+            }
+        ));
+    }
+
+    #[test]
+    fn grouping_progress_reports_accurate_total_asset_count() {
+        let directory = tempfile::tempdir().expect("grouping directory");
+        let valid_a = directory.path().join("a.png");
+        let valid_b = directory.path().join("b.png");
+        let invalid = directory.path().join("bad.png");
+        image::GrayImage::from_fn(48, 64, |x, y| {
+            image::Luma([((x * 13 + y * 29) % 251) as u8])
+        })
+        .save(&valid_a)
+        .unwrap();
+        image::GrayImage::from_fn(48, 64, |x, y| image::Luma([((x * 5 + y * 11) % 251) as u8]))
+            .save(&valid_b)
+            .unwrap();
+        fs::write(&invalid, b"not-an-image").unwrap();
+
+        let handle = group_assets(vec![
+            GroupingAssetInput {
+                source_id: "id-bad".into(),
+                local_path: invalid.to_string_lossy().into_owned(),
+                captured_at_utc: None,
+                source_platform: "test".into(),
+            },
+            GroupingAssetInput {
+                source_id: "id-a".into(),
+                local_path: valid_a.to_string_lossy().into_owned(),
+                captured_at_utc: None,
+                source_platform: "test".into(),
+            },
+            GroupingAssetInput {
+                source_id: "id-b".into(),
+                local_path: valid_b.to_string_lossy().into_owned(),
+                captured_at_utc: None,
+                source_platform: "test".into(),
+            },
+        ])
+        .expect("grouping starts");
+
+        let started = Instant::now();
+        let mut messages = Vec::new();
+        let mut completed = false;
+        while !completed {
+            for event in poll_operation(handle.operation_id.clone()).unwrap() {
+                assert!(
+                    (0.0..=1.0).contains(&event.progress),
+                    "progress must remain within [0, 1], got {}",
+                    event.progress
+                );
+                messages.push(event.message.clone());
+                if event.state == BridgeOperationState::Completed {
+                    completed = true;
+                }
+            }
+            if !completed {
+                assert!(started.elapsed() < Duration::from_secs(30));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        forget_operation(handle.operation_id).unwrap();
+        assert!(messages
+            .iter()
+            .any(|msg| msg == "skipped unreadable screenshot 1 of 3"));
+        assert!(messages
+            .iter()
+            .any(|msg| msg == "inspected 2 of 3 screenshots"));
+        assert!(messages
+            .iter()
+            .any(|msg| msg == "inspected 3 of 3 screenshots"));
+    }
+
+    #[test]
+    fn load_rejects_v6_and_v8_schemas_without_mutating_project_files() {
+        assert_eq!(stitch_core::PROJECT_SCHEMA_VERSION, "7");
+        for rejected_version in ["6", "8"] {
+            let directory = synthetic_project(1, 16, 16);
+            let primary_path = directory.path().join("project.json");
+            let recovery_path = directory.path().join("project.json.recovery");
+            let mut value: serde_json::Value =
+                serde_json::from_slice(&fs::read(&primary_path).unwrap()).unwrap();
+            value["version"] = rejected_version.into();
+            let raw = serde_json::to_vec_pretty(&value).unwrap();
+            fs::write(&primary_path, &raw).unwrap();
+            fs::write(&recovery_path, &raw).unwrap();
+
+            let error = load_project(directory.path().to_string_lossy().into_owned()).unwrap_err();
+            assert_eq!(
+                (error.code.as_str(), error.recoverable),
+                ("projectSchemaIncompatible", false)
+            );
+            assert!(error.message.contains(rejected_version));
+            assert_eq!(fs::read(&primary_path).unwrap(), raw);
+            assert_eq!(fs::read(&recovery_path).unwrap(), raw);
+        }
     }
 }

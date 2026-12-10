@@ -23,6 +23,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
+from verify_release_version import workspace_version
+
 
 ROOT = Path(__file__).resolve().parent.parent
 POLICY_PATH = ROOT / "packaging" / "dependency_policy.json"
@@ -494,11 +496,12 @@ def generate_document(root: Path, commit_sha: str, source_date_epoch: int, flutt
         raise ValueError("source date epoch must be non-negative")
     if not VERSION_PATTERN.fullmatch(flutter_version):
         raise ValueError("Flutter version must be semantic numeric version")
+    app_version = workspace_version((root / "Cargo.toml").read_text(encoding="utf-8"))
     components: dict[str, dict[str, Any]] = {}
     application = new_component(
         ecosystem="generic",
         name="cross-platform-stitch",
-        version="0.1.0",
+        version=app_version,
         component_type="application",
         license_expression="MIT",
         source="workspace",

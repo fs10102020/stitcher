@@ -7,8 +7,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:stitcher/l10n/app_localizations.dart';
 import 'package:stitcher_domain/stitcher_domain.dart';
 import 'package:stitcher_platform_api/stitcher_platform_api.dart';
+import 'package:stitcher_widgets/stitcher_widgets.dart';
 
+import '../../application/operation_consumer.dart';
 import '../../application/providers.dart';
+import '../../design/tokens.dart';
 import '../manual_import/manual_import_screen.dart';
 import 'tools_runtime_config_dialog.dart';
 
@@ -34,22 +37,50 @@ class AdvancedToolsScreen extends ConsumerStatefulWidget {
 class _AdvancedToolsScreenState extends ConsumerState<AdvancedToolsScreen> {
   final _webUrlController = TextEditingController(text: 'https://example.com');
   final Set<String> _handedOffPaths = {};
+  final Set<ServiceCancellationToken> _activeTokens = {};
   LiveCaptureHandle? _captureHandle;
   CapturedMedia? _lastCapture;
   CapturedMedia? _lastWebCapture;
   TemporaryAssetService? _temporaryAssetService;
   OcrResult? _lastOcr;
+  List<String> _ocrLanguages = const ['eng'];
+  String _selectedOcrLanguage = 'eng';
+  int _ocrLoadGeneration = 0;
   MockupFitMode _mockupFitMode = MockupFitMode.coverTop;
   MockupExportReceipt? _lastMockupExport;
+  OperationConsumer<MockupOperationUpdate>? _mockupExportConsumer;
+  OperationStatus? _mockupExportStatus;
   List<PluginManifest> _plugins = const [];
+  List<InstalledPlugin> _installedPlugins = const [];
+  int _pluginLoadGeneration = 0;
   int _handoffCounter = 0;
   bool _busy = false;
+  String? _errorMessage;
+
+  @override
+  void initState() {
+    super.initState();
+    final services = ref.read(platformServicesProvider);
+    unawaited(_loadOcrLanguages(services.ocrService));
+    unawaited(_loadInstalledPlugins(services.pluginCatalogService));
+  }
 
   @override
   void dispose() {
+    for (final token in _activeTokens) {
+      token.cancel();
+    }
+    _activeTokens.clear();
+    final mockupConsumer = _mockupExportConsumer;
+    _mockupExportConsumer = null;
+    if (mockupConsumer != null) {
+      unawaited(mockupConsumer.cancel().catchError((Object _) {}));
+    }
     _webUrlController.dispose();
     final handle = _captureHandle;
-    if (handle != null) unawaited(handle.cancel());
+    if (handle != null) {
+      unawaited(handle.cancel().catchError((Object _) {}));
+    }
     final temporaryService = _temporaryAssetService;
     if (temporaryService != null) {
       unawaited(_releaseTemporaryMedia(temporaryService, _lastCapture));
@@ -58,34 +89,184 @@ class _AdvancedToolsScreenState extends ConsumerState<AdvancedToolsScreen> {
     super.dispose();
   }
 
+  Future<void> _loadOcrLanguages(OcrService? service) async {
+    final generation = ++_ocrLoadGeneration;
+    if (service == null || !service.isAvailable) {
+      if (!mounted || generation != _ocrLoadGeneration) return;
+      setState(() {
+        _ocrLanguages = const ['eng'];
+        _selectedOcrLanguage = 'eng';
+      });
+      return;
+    }
+    try {
+      final available = await service.listAvailableLanguages();
+      if (!mounted || generation != _ocrLoadGeneration) return;
+      final normalized = <String>[
+        for (final lang in available)
+          if (lang.trim().isNotEmpty) lang.trim(),
+      ];
+      final languages = normalized.isEmpty
+          ? const ['eng']
+          : List<String>.unmodifiable(normalized.toSet());
+      setState(() {
+        _ocrLanguages = languages;
+        if (!languages.contains(_selectedOcrLanguage)) {
+          _selectedOcrLanguage = languages.first;
+        }
+      });
+    } catch (_) {
+      if (!mounted || generation != _ocrLoadGeneration) return;
+      setState(() {
+        _ocrLanguages = const ['eng'];
+        _selectedOcrLanguage = 'eng';
+      });
+    }
+  }
+
+  Future<void> _loadInstalledPlugins(PluginCatalogService? service) async {
+    final generation = ++_pluginLoadGeneration;
+    if (service == null) {
+      if (!mounted || generation != _pluginLoadGeneration) return;
+      setState(() => _installedPlugins = const []);
+      return;
+    }
+    try {
+      final installed = await service.listInstalled();
+      if (!mounted || generation != _pluginLoadGeneration) return;
+      setState(
+        () => _installedPlugins = List<InstalledPlugin>.unmodifiable(installed),
+      );
+    } catch (_) {
+      if (!mounted || generation != _pluginLoadGeneration) return;
+      setState(() => _installedPlugins = const []);
+    }
+  }
+
+  Future<T> _withCancellationToken<T>(
+    Future<T> Function(ServiceCancellationToken token) work,
+  ) async {
+    final token = ServiceCancellationToken();
+    _activeTokens.add(token);
+    try {
+      return await work(token);
+    } finally {
+      _activeTokens.remove(token);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final strings = AppLocalizations.of(context);
+    final colors = Theme.of(context).colorScheme;
     final services = ref.watch(platformServicesProvider);
+    ref.listen<PlatformServiceBundle>(platformServicesProvider, (
+      previous,
+      next,
+    ) {
+      if (!identical(previous?.ocrService, next.ocrService)) {
+        unawaited(_loadOcrLanguages(next.ocrService));
+      }
+      if (!identical(
+        previous?.pluginCatalogService,
+        next.pluginCatalogService,
+      )) {
+        unawaited(_loadInstalledPlugins(next.pluginCatalogService));
+      }
+    });
     _temporaryAssetService = services.temporaryAssetService;
-    final body = ListView(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
-      children: [
-        Text(
-          strings.advancedToolsTitle,
-          style: Theme.of(context).textTheme.headlineSmall,
-        ),
-        const SizedBox(height: 8),
-        Text(strings.advancedToolsDescription),
-        const SizedBox(height: 20),
-        _captureCard(context, strings, services),
-        const SizedBox(height: 12),
-        _webCaptureCard(context, strings, services),
-        const SizedBox(height: 12),
-        _ocrCard(context, strings, services),
-        const SizedBox(height: 12),
-        _mockupCard(context, strings, services),
-        const SizedBox(height: 12),
-        _syncCard(context, strings, services),
-        const SizedBox(height: 12),
-        _pluginCard(context, strings, services),
-      ],
+
+    final body = LayoutBuilder(
+      builder: (context, constraints) {
+        final expanded = constraints.maxWidth >= StitcherBreakpoints.expanded;
+        final captureCard = _captureCard(context, strings, services);
+        final webCaptureCard = _webCaptureCard(context, strings, services);
+        final ocrCard = _ocrCard(context, strings, services);
+        final mockupCard = _mockupCard(context, strings, services);
+        final syncCard = _syncCard(context, strings, services);
+        final pluginCard = _pluginCard(context, strings, services);
+
+        return SingleChildScrollView(
+          child: ConstrainedContent(
+            maxWidth: StitcherBreakpoints.maxContentWidth,
+            padding: const EdgeInsetsDirectional.fromSTEB(16, 16, 16, 32),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Semantics(
+                  header: true,
+                  child: Text(
+                    strings.advancedToolsTitle,
+                    style: Theme.of(context).textTheme.headlineSmall,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  strings.advancedToolsDescription,
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+                if (_errorMessage case final String error) ...[
+                  const SizedBox(height: 16),
+                  StatusBanner(
+                    key: const Key('tools-error-banner'),
+                    title: strings.advancedToolsErrorBannerTitle,
+                    message: error,
+                    icon: Icons.error_outline,
+                    isError: true,
+                    action: IconButton(
+                      tooltip: MaterialLocalizations.of(
+                        context,
+                      ).closeButtonTooltip,
+                      onPressed: () => setState(() => _errorMessage = null),
+                      icon: const Icon(Icons.close),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 20),
+                if (expanded) ...[
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(child: captureCard),
+                      const SizedBox(width: 12),
+                      Expanded(child: webCaptureCard),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  mockupCard,
+                  const SizedBox(height: 12),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(child: ocrCard),
+                      const SizedBox(width: 12),
+                      Expanded(child: syncCard),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  pluginCard,
+                ] else ...[
+                  captureCard,
+                  const SizedBox(height: 12),
+                  webCaptureCard,
+                  const SizedBox(height: 12),
+                  ocrCard,
+                  const SizedBox(height: 12),
+                  mockupCard,
+                  const SizedBox(height: 12),
+                  syncCard,
+                  const SizedBox(height: 12),
+                  pluginCard,
+                ],
+              ],
+            ),
+          ),
+        );
+      },
     );
+
     if (widget.embedded) return body;
     return Scaffold(
       appBar: AppBar(title: Text(strings.tools)),
@@ -164,6 +345,7 @@ class _AdvancedToolsScreenState extends ConsumerState<AdvancedToolsScreen> {
       message: strings.advancedToolsWebMessage,
       icon: Icons.language_outlined,
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           TextField(
             controller: _webUrlController,
@@ -171,11 +353,12 @@ class _AdvancedToolsScreenState extends ConsumerState<AdvancedToolsScreen> {
             keyboardType: TextInputType.url,
             decoration: InputDecoration(
               labelText: strings.advancedToolsWebUrlLabel,
+              hintText: strings.advancedToolsWebUrlHint,
             ),
           ),
           const SizedBox(height: 8),
           Align(
-            alignment: Alignment.centerLeft,
+            alignment: AlignmentDirectional.centerStart,
             child: FilledButton.icon(
               onPressed: !available || _busy
                   ? null
@@ -186,21 +369,24 @@ class _AdvancedToolsScreenState extends ConsumerState<AdvancedToolsScreen> {
           ),
           if (!available)
             Align(
-              alignment: Alignment.centerLeft,
+              alignment: AlignmentDirectional.centerStart,
               child: Padding(
-                padding: const EdgeInsets.only(top: 8),
+                padding: const EdgeInsetsDirectional.only(top: 8),
                 child: Text(
                   strings.advancedToolsUnavailable(
                     strings.advancedToolsWebTitle,
+                  ),
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
                   ),
                 ),
               ),
             ),
           if (_lastWebCapture case final media?)
             Align(
-              alignment: Alignment.centerLeft,
+              alignment: AlignmentDirectional.centerStart,
               child: Padding(
-                padding: const EdgeInsets.only(top: 8),
+                padding: const EdgeInsetsDirectional.only(top: 8),
                 child: Wrap(
                   spacing: 12,
                   runSpacing: 8,
@@ -230,6 +416,9 @@ class _AdvancedToolsScreenState extends ConsumerState<AdvancedToolsScreen> {
     PlatformServiceBundle services,
   ) {
     final available = services.supports(PlatformCapability.canOcr);
+    final selectedLanguage = _ocrLanguages.contains(_selectedOcrLanguage)
+        ? _selectedOcrLanguage
+        : _ocrLanguages.first;
     return _ToolCard(
       title: strings.advancedToolsOcrTitle,
       message: strings.advancedToolsOcrMessage,
@@ -237,6 +426,37 @@ class _AdvancedToolsScreenState extends ConsumerState<AdvancedToolsScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (available) ...[
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 260),
+              child: KeyedSubtree(
+                key: ValueKey('ocr-langs:${_ocrLanguages.join(',')}'),
+                child: DropdownButtonFormField<String>(
+                  key: const Key('ocr-language-selector'),
+                  initialValue: selectedLanguage,
+                  isExpanded: true,
+                  decoration: InputDecoration(
+                    labelText: strings.advancedToolsOcrLanguageLabel,
+                  ),
+                  items: [
+                    for (final language in _ocrLanguages)
+                      DropdownMenuItem<String>(
+                        value: language,
+                        child: Text(language),
+                      ),
+                  ],
+                  onChanged: _busy
+                      ? null
+                      : (value) {
+                          if (value != null) {
+                            setState(() => _selectedOcrLanguage = value);
+                          }
+                        },
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
           FilledButton.icon(
             onPressed: !available || _busy ? null : () => _runOcr(services),
             icon: const Icon(Icons.document_scanner_outlined),
@@ -244,18 +464,26 @@ class _AdvancedToolsScreenState extends ConsumerState<AdvancedToolsScreen> {
           ),
           if (!available)
             Padding(
-              padding: const EdgeInsets.only(top: 8),
+              padding: const EdgeInsetsDirectional.only(top: 8),
               child: Text(
                 strings.advancedToolsUnavailable(strings.advancedToolsOcrTitle),
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
               ),
             ),
           if (_lastOcr case final result? when result.text.isNotEmpty)
             Padding(
-              padding: const EdgeInsets.only(top: 8),
+              padding: const EdgeInsetsDirectional.only(top: 8),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('${strings.advancedToolsOcrResult}: ${result.text}'),
+                  Text(
+                    strings.advancedToolsOcrResultLine(
+                      strings.advancedToolsOcrResult,
+                      result.text,
+                    ),
+                  ),
                   const SizedBox(height: 4),
                   TextButton.icon(
                     onPressed: _busy
@@ -286,12 +514,11 @@ class _AdvancedToolsScreenState extends ConsumerState<AdvancedToolsScreen> {
     final available = services.supports(PlatformCapability.canUseDeviceMockups);
     final project = ref.watch(currentProjectProvider);
     final engine = ref.watch(stitchEngineProvider);
+    final colors = Theme.of(context).colorScheme;
     final destinationAvailable = services.exportDestinationService != null;
-    final canExport =
-        project != null &&
-        engine.availability == EngineAvailability.ready &&
-        destinationAvailable &&
-        !_busy;
+    final canPreview =
+        project != null && engine.availability == EngineAvailability.ready;
+    final canExport = canPreview && destinationAvailable && !_busy;
     final hint = project == null
         ? strings.advancedToolsMockupOpenProjectHint
         : engine.availability != EngineAvailability.ready
@@ -308,6 +535,7 @@ class _AdvancedToolsScreenState extends ConsumerState<AdvancedToolsScreen> {
               strings.advancedToolsUnavailable(
                 strings.advancedToolsMockupsTitle,
               ),
+              style: TextStyle(color: colors.onSurfaceVariant),
             )
           : Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -343,70 +571,124 @@ class _AdvancedToolsScreenState extends ConsumerState<AdvancedToolsScreen> {
                   children: [
                     for (final definition in catalog.definitions)
                       SizedBox(
-                        width: 180,
-                        child: Card(
-                          clipBehavior: Clip.antiAlias,
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              SizedBox(
-                                height: 120,
-                                width: double.infinity,
-                                child: Image.asset(
-                                  definition.assetPath,
-                                  package: 'stitcher_desktop',
-                                  fit: BoxFit.contain,
-                                  errorBuilder: (_, __, ___) =>
-                                      const Icon(Icons.devices),
+                        width: 210,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: colors.surfaceContainerLow,
+                            borderRadius: BorderRadius.circular(
+                              StitcherTokens.radiusControl,
+                            ),
+                            border: Border.all(color: colors.outline),
+                          ),
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(
+                              StitcherTokens.radiusControl,
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                SizedBox(
+                                  height: 136,
+                                  width: double.infinity,
+                                  child: _MockupPreviewTile(
+                                    definition: definition,
+                                    projectId: canPreview ? project.id : null,
+                                    fitMode: _mockupFitMode,
+                                  ),
                                 ),
-                              ),
-                              Padding(
-                                padding: const EdgeInsets.all(8),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      '${definition.label}\n${strings.advancedToolsMockupBounds(definition.screenWidth.round(), definition.screenHeight.round())}',
-                                    ),
-                                    const SizedBox(height: 8),
-                                    SizedBox(
-                                      width: double.infinity,
-                                      child: OutlinedButton.icon(
-                                        key: Key(
-                                          'mockup-export-${definition.id}',
+                                Padding(
+                                  padding: const EdgeInsets.all(10),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        definition.label,
+                                        style: Theme.of(
+                                          context,
+                                        ).textTheme.titleSmall,
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        strings.advancedToolsMockupBounds(
+                                          definition.screenWidth.round(),
+                                          definition.screenHeight.round(),
                                         ),
-                                        onPressed: canExport
-                                            ? () => _exportMockup(
-                                                services,
-                                                project,
-                                                definition,
-                                              )
-                                            : null,
-                                        icon: const Icon(
-                                          Icons.download_outlined,
-                                        ),
-                                        label: Text(
-                                          strings.advancedToolsMockupExport,
+                                        style: StitcherTypography.tabular(
+                                          Theme.of(
+                                            context,
+                                          ).textTheme.bodySmall?.copyWith(
+                                            color: colors.onSurfaceVariant,
+                                          ),
                                         ),
                                       ),
-                                    ),
-                                  ],
+                                      const SizedBox(height: 8),
+                                      SizedBox(
+                                        width: double.infinity,
+                                        child: OutlinedButton.icon(
+                                          key: Key(
+                                            'mockup-export-${definition.id}',
+                                          ),
+                                          onPressed: canExport
+                                              ? () => _exportMockup(
+                                                  services,
+                                                  project,
+                                                  definition,
+                                                )
+                                              : null,
+                                          icon: const Icon(
+                                            Icons.download_outlined,
+                                          ),
+                                          label: Text(
+                                            strings.advancedToolsMockupExport,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 ),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
                         ),
                       ),
                   ],
                 ),
-                if (hint != null) ...[
-                  const SizedBox(height: 8),
-                  Text(
-                    hint,
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                if (_mockupExportStatus case final status?) ...[
+                  const SizedBox(height: 12),
+                  Semantics(
+                    liveRegion: true,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                status.message.isEmpty
+                                    ? strings.advancedToolsMockupExporting
+                                    : status.message,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            OutlinedButton(
+                              key: const Key('mockup-export-cancel-button'),
+                              onPressed: _cancelMockupExport,
+                              child: Text(
+                                strings.advancedToolsMockupCancelExport,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        LinearProgressIndicator(value: status.progress),
+                      ],
                     ),
                   ),
+                ],
+                if (hint != null) ...[
+                  const SizedBox(height: 8),
+                  Text(hint, style: TextStyle(color: colors.onSurfaceVariant)),
                 ],
                 if (_lastMockupExport case final receipt?) ...[
                   const SizedBox(height: 12),
@@ -460,7 +742,9 @@ class _AdvancedToolsScreenState extends ConsumerState<AdvancedToolsScreen> {
     final message = !available
         ? (configurable != null
               ? strings.advancedToolsCloudConfigureHint
-              : strings.advancedToolsUnavailable(strings.advancedToolsCloudTitle))
+              : strings.advancedToolsUnavailable(
+                  strings.advancedToolsCloudTitle,
+                ))
         : project != null
         ? project.displayName
         : strings.advancedToolsCloudNeedsProjectHint;
@@ -576,9 +860,34 @@ class _AdvancedToolsScreenState extends ConsumerState<AdvancedToolsScreen> {
                 ),
             ],
           ),
+          if (_installedPlugins.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            SectionHeading(
+              title: strings.advancedToolsPluginsInstalledTitle,
+              padding: const EdgeInsetsDirectional.fromSTEB(0, 4, 0, 4),
+            ),
+            for (final installed in _installedPlugins)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(
+                  '${installed.manifest.name} ${installed.manifest.version}',
+                ),
+                subtitle: Text(installed.manifest.id),
+                trailing: IconButton(
+                  key: Key('plugin-uninstall-${installed.manifest.id}'),
+                  icon: const Icon(Icons.delete_outline),
+                  color: Theme.of(context).colorScheme.error,
+                  tooltip: strings.advancedToolsPluginUninstallTooltip(
+                    installed.manifest.name,
+                  ),
+                  onPressed: _busy || service == null
+                      ? null
+                      : () => _uninstallPlugin(services, installed),
+                ),
+              ),
+          ],
           for (final plugin in _plugins)
             ListTile(
-              dense: true,
               contentPadding: EdgeInsets.zero,
               title: Text('${plugin.name} ${plugin.version}'),
               subtitle: Text(plugin.id),
@@ -599,14 +908,20 @@ class _AdvancedToolsScreenState extends ConsumerState<AdvancedToolsScreen> {
     final service = services.liveCaptureService;
     if (service == null) return;
     await _whileBusy(() async {
-      final handle = await service.start(
-        options: const LiveCaptureOptions(
-          maxDuration: Duration(minutes: 5),
-          maxWidth: 1920,
-          maxHeight: 1080,
-        ),
-      );
-      if (mounted) setState(() => _captureHandle = handle);
+      try {
+        final handle = await service.start(
+          options: const LiveCaptureOptions(
+            maxDuration: Duration(minutes: 5),
+            maxWidth: 1920,
+            maxHeight: 1080,
+          ),
+        );
+        if (mounted) setState(() => _captureHandle = handle);
+      } on PlatformServiceException catch (error) {
+        _showError(error);
+      } catch (error) {
+        _showErrorMessage(error.toString());
+      }
     });
   }
 
@@ -637,6 +952,9 @@ class _AdvancedToolsScreenState extends ConsumerState<AdvancedToolsScreen> {
       } on PlatformServiceException catch (error) {
         if (mounted) setState(() => _captureHandle = null);
         _showError(error);
+      } catch (error) {
+        if (mounted) setState(() => _captureHandle = null);
+        _showErrorMessage(error.toString());
       }
     });
   }
@@ -651,18 +969,30 @@ class _AdvancedToolsScreenState extends ConsumerState<AdvancedToolsScreen> {
     });
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => ManualImportScreen(initialVideoPath: media.localPath),
+        builder: (_) => ManualImportScreen(
+          initialVideoPath: media.localPath,
+          initialVideoIsTemporary: media.isTemporary,
+        ),
       ),
     );
   }
 
   Future<void> _captureWebPage(PlatformServiceBundle services) async {
     final service = services.webPageCaptureService;
-    final uri = Uri.tryParse(_webUrlController.text.trim());
-    if (service == null || uri == null) return;
+    if (service == null) return;
+    final rawUrl = _webUrlController.text.trim();
+    final uri = Uri.tryParse(rawUrl);
+    if (rawUrl.isEmpty || uri == null || !uri.hasScheme || uri.host.isEmpty) {
+      _showErrorMessage(
+        AppLocalizations.of(context).advancedToolsConfigInvalidUrl,
+      );
+      return;
+    }
     await _whileBusy(() async {
       try {
-        final media = await service.capture(uri);
+        final media = await _withCancellationToken(
+          (token) => service.capture(uri, cancellationToken: token),
+        );
         if (!mounted) {
           await _releaseTemporaryMedia(services.temporaryAssetService, media);
           return;
@@ -671,9 +1001,12 @@ class _AdvancedToolsScreenState extends ConsumerState<AdvancedToolsScreen> {
           services.temporaryAssetService,
           _lastWebCapture,
         );
+        if (!mounted) return;
         setState(() => _lastWebCapture = media);
       } on PlatformServiceException catch (error) {
         _showError(error);
+      } catch (error) {
+        _showErrorMessage(error.toString());
       }
     });
   }
@@ -713,6 +1046,12 @@ class _AdvancedToolsScreenState extends ConsumerState<AdvancedToolsScreen> {
     );
   }
 
+  void _cancelMockupExport() {
+    final consumer = _mockupExportConsumer;
+    if (consumer == null) return;
+    unawaited(consumer.cancel().catchError((Object _) {}));
+  }
+
   Future<void> _exportMockup(
     PlatformServiceBundle services,
     ProjectSummary project,
@@ -731,14 +1070,58 @@ class _AdvancedToolsScreenState extends ConsumerState<AdvancedToolsScreen> {
           extension: 'png',
         );
         if (destination == null || !mounted) return;
-        var receipt = await engine.exportProjectMockup(
-          project.id,
-          mockupId: definition.id,
-          outputPath: destination,
-          fitMode: _mockupFitMode,
-          includeAnnotations: true,
-          memoryBudgetMiB: ref.read(memoryBudgetMiBProvider),
+        MockupExportReceipt? terminalReceipt;
+        final consumer = OperationConsumer<MockupOperationUpdate>(
+          stream: engine.exportProjectMockup(
+            project.id,
+            mockupId: definition.id,
+            outputPath: destination,
+            fitMode: _mockupFitMode,
+            includeAnnotations: true,
+            memoryBudgetMiB: ref.read(memoryBudgetMiBProvider),
+          ),
+          cancelOperation: engine.cancelOperation,
+          statusOf: (update) => update.status,
+          onValue: (update) {
+            if (update.receipt != null) {
+              terminalReceipt = update.receipt;
+            }
+          },
+          onStatus: (status) {
+            if (mounted) {
+              setState(() => _mockupExportStatus = status);
+            }
+          },
+          incompleteCode: 'mockup_export_incomplete',
+          incompleteMessage: 'Mockup export ended without a result.',
+          commitWins: true,
         );
+        _mockupExportConsumer = consumer;
+        if (mounted) {
+          setState(
+            () => _mockupExportStatus = const OperationStatus(
+              phase: OperationPhase.queued,
+            ),
+          );
+        }
+        try {
+          await consumer.future;
+        } finally {
+          if (identical(_mockupExportConsumer, consumer)) {
+            _mockupExportConsumer = null;
+          }
+          if (mounted) {
+            setState(() => _mockupExportStatus = null);
+          }
+        }
+        var receipt = terminalReceipt;
+        if (receipt == null) {
+          throw const StitchEngineException(
+            code: 'mockup_export_incomplete',
+            message: 'Mockup export completed without a receipt.',
+            recoverable: true,
+          );
+        }
         if (services.supports(PlatformCapability.requiresExportFinalization)) {
           final finalizedPath = await destinationService.finalizeEngineOutput(
             receipt.outputPath,
@@ -762,9 +1145,18 @@ class _AdvancedToolsScreenState extends ConsumerState<AdvancedToolsScreen> {
       } on PlatformServiceException catch (error) {
         _showError(error);
       } on StitchEngineException catch (error) {
-        _showMessage(error.message);
+        if (!mounted) return;
+        if (error.code == 'operation_cancelled') {
+          _showMessage(
+            AppLocalizations.of(context).advancedToolsMockupExportCancelled,
+          );
+        } else {
+          _showErrorMessage(error.message);
+        }
       } on EngineUnavailableException catch (error) {
-        _showMessage(error.message);
+        _showErrorMessage(error.message);
+      } catch (error) {
+        _showErrorMessage(error.toString());
       }
     });
   }
@@ -779,6 +1171,8 @@ class _AdvancedToolsScreenState extends ConsumerState<AdvancedToolsScreen> {
       await openLocation.openContainingFolder(path);
     } on PlatformServiceException catch (error) {
       _showError(error);
+    } catch (error) {
+      _showErrorMessage(error.toString());
     }
   }
 
@@ -798,7 +1192,9 @@ class _AdvancedToolsScreenState extends ConsumerState<AdvancedToolsScreen> {
 
   Future<void> _writeSavedEndpoint(String settingKey, String? endpoint) async {
     try {
-      await ref.read(appIndexRepositoryProvider).writeSetting(settingKey, endpoint);
+      await ref
+          .read(appIndexRepositoryProvider)
+          .writeSetting(settingKey, endpoint);
     } catch (_) {
       // Endpoint persistence is best effort and never stores credentials.
     }
@@ -824,7 +1220,7 @@ class _AdvancedToolsScreenState extends ConsumerState<AdvancedToolsScreen> {
           configurable.configure(endpoint: uri, bearerToken: token),
     );
     if (configuredUri == null || !mounted) return;
-    setState(() {});
+    setState(() => _errorMessage = null);
     await _writeSavedEndpoint(
       _cloudSyncEndpointSettingKey,
       configuredUri.toString(),
@@ -835,7 +1231,7 @@ class _AdvancedToolsScreenState extends ConsumerState<AdvancedToolsScreen> {
     ConfigurableProjectCloudSyncService configurable,
   ) async {
     configurable.clearConfiguration();
-    setState(() {});
+    setState(() => _errorMessage = null);
     await _writeSavedEndpoint(_cloudSyncEndpointSettingKey, null);
   }
 
@@ -859,7 +1255,7 @@ class _AdvancedToolsScreenState extends ConsumerState<AdvancedToolsScreen> {
           configurable.configure(catalogUri: uri, bearerToken: token),
     );
     if (configuredUri == null || !mounted) return;
-    setState(() {});
+    setState(() => _errorMessage = null);
     await _writeSavedEndpoint(
       _pluginCatalogEndpointSettingKey,
       configuredUri.toString(),
@@ -870,7 +1266,10 @@ class _AdvancedToolsScreenState extends ConsumerState<AdvancedToolsScreen> {
     ConfigurablePluginCatalogService configurable,
   ) async {
     configurable.clearConfiguration();
-    setState(() => _plugins = const []);
+    setState(() {
+      _plugins = const [];
+      _errorMessage = null;
+    });
     await _writeSavedEndpoint(_pluginCatalogEndpointSettingKey, null);
   }
 
@@ -878,34 +1277,48 @@ class _AdvancedToolsScreenState extends ConsumerState<AdvancedToolsScreen> {
     final picker = services.importService;
     final service = services.ocrService;
     if (picker == null || service == null) return;
+    final language = _ocrLanguages.contains(_selectedOcrLanguage)
+        ? _selectedOcrLanguage
+        : _ocrLanguages.first;
     await _whileBusy(() async {
       var assets = const <PlatformAsset>[];
       try {
         assets = await picker.pickImages(allowMultiple: false);
         if (assets.isEmpty) return;
-        final result = await service.recognize(assets.first.localPath);
+        final result = await _withCancellationToken(
+          (token) => service.recognize(
+            assets.first.localPath,
+            language: language,
+            cancellationToken: token,
+          ),
+        );
         if (mounted) setState(() => _lastOcr = result);
         if (mounted) {
           await showDialog<void>(
             context: context,
-            builder: (dialogContext) => AlertDialog(
-              title: Text(
-                AppLocalizations.of(dialogContext).advancedToolsOcrResult,
-              ),
-              content: SelectableText(result.text.isEmpty ? '—' : result.text),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(dialogContext),
-                  child: Text(
-                    AppLocalizations.of(dialogContext).advancedToolsOk,
-                  ),
+            builder: (dialogContext) {
+              final dialogStrings = AppLocalizations.of(dialogContext);
+              return AlertDialog(
+                title: Text(dialogStrings.advancedToolsOcrResult),
+                content: SelectableText(
+                  result.text.isEmpty
+                      ? dialogStrings.advancedToolsOcrNoText
+                      : result.text,
                 ),
-              ],
-            ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(dialogContext),
+                    child: Text(dialogStrings.advancedToolsOk),
+                  ),
+                ],
+              );
+            },
           );
         }
       } on PlatformServiceException catch (error) {
         _showError(error);
+      } catch (error) {
+        _showErrorMessage(error.toString());
       } finally {
         await _releaseTemporaryAssets(services, assets);
       }
@@ -921,18 +1334,35 @@ class _AdvancedToolsScreenState extends ConsumerState<AdvancedToolsScreen> {
     if (service == null) return;
     await _whileBusy(() async {
       try {
-        final receipt = upload
-            ? await service.pushProject(
-                projectId: project.id,
-                projectDirectory: project.projectPath,
-              )
-            : await service.pullProject(
-                projectId: project.id,
-                projectDirectory: project.projectPath,
-              );
-        _showMessage(receipt.revision);
+        final projectDirectory =
+            await services.projectStorageService?.projectDirectoryForId(
+              project.id,
+            ) ??
+            project.projectPath;
+        final receipt = await _withCancellationToken(
+          (token) => upload
+              ? service.pushProject(
+                  projectId: project.id,
+                  projectDirectory: projectDirectory,
+                  cancellationToken: token,
+                )
+              : service.pullProject(
+                  projectId: project.id,
+                  projectDirectory: projectDirectory,
+                  cancellationToken: token,
+                ),
+        );
+        if (!mounted) return;
+        final strings = AppLocalizations.of(context);
+        _showMessage(
+          upload
+              ? strings.advancedToolsCloudPushed(receipt.revision)
+              : strings.advancedToolsCloudPulled(receipt.revision),
+        );
       } on PlatformServiceException catch (error) {
         _showError(error);
+      } catch (error) {
+        _showErrorMessage(error.toString());
       }
     });
   }
@@ -942,10 +1372,14 @@ class _AdvancedToolsScreenState extends ConsumerState<AdvancedToolsScreen> {
     if (service == null) return;
     await _whileBusy(() async {
       try {
-        final plugins = await service.discover();
+        final plugins = await _withCancellationToken(
+          (token) => service.discover(cancellationToken: token),
+        );
         if (mounted) setState(() => _plugins = plugins);
       } on PlatformServiceException catch (error) {
         _showError(error);
+      } catch (error) {
+        _showErrorMessage(error.toString());
       }
     });
   }
@@ -959,10 +1393,44 @@ class _AdvancedToolsScreenState extends ConsumerState<AdvancedToolsScreen> {
     if (!mounted || !await _confirmPluginInstall(plugin)) return;
     await _whileBusy(() async {
       try {
-        final installed = await service.install(plugin);
-        _showMessage(installed.localPath);
+        await _withCancellationToken(
+          (token) => service.install(plugin, cancellationToken: token),
+        );
+        await _loadInstalledPlugins(service);
+        if (!mounted) return;
+        _showMessage(
+          AppLocalizations.of(
+            context,
+          ).advancedToolsPluginInstalled(plugin.name),
+        );
       } on PlatformServiceException catch (error) {
         _showError(error);
+      } catch (error) {
+        _showErrorMessage(error.toString());
+      }
+    });
+  }
+
+  Future<void> _uninstallPlugin(
+    PlatformServiceBundle services,
+    InstalledPlugin installed,
+  ) async {
+    final service = services.pluginCatalogService;
+    if (service == null) return;
+    await _whileBusy(() async {
+      try {
+        await service.uninstall(installed.manifest.id);
+        await _loadInstalledPlugins(service);
+        if (!mounted) return;
+        _showMessage(
+          AppLocalizations.of(
+            context,
+          ).advancedToolsPluginUninstalled(installed.manifest.name),
+        );
+      } on PlatformServiceException catch (error) {
+        _showError(error);
+      } catch (error) {
+        _showErrorMessage(error.toString());
       }
     });
   }
@@ -1043,7 +1511,12 @@ class _AdvancedToolsScreenState extends ConsumerState<AdvancedToolsScreen> {
 
   Future<void> _whileBusy(Future<void> Function() action) async {
     if (_busy) return;
-    if (mounted) setState(() => _busy = true);
+    if (mounted) {
+      setState(() {
+        _busy = true;
+        _errorMessage = null;
+      });
+    }
     try {
       await action();
     } finally {
@@ -1059,7 +1532,83 @@ class _AdvancedToolsScreenState extends ConsumerState<AdvancedToolsScreen> {
   }
 
   void _showError(PlatformServiceException error) {
-    _showMessage('${error.code}: ${error.message}');
+    _showErrorMessage(error.message);
+  }
+
+  void _showErrorMessage(String message) {
+    if (!mounted) return;
+    setState(() => _errorMessage = message);
+  }
+}
+
+class _MockupPreviewTile extends ConsumerWidget {
+  final DeviceMockupDefinition definition;
+  final String? projectId;
+  final MockupFitMode fitMode;
+
+  const _MockupPreviewTile({
+    required this.definition,
+    required this.projectId,
+    required this.fitMode,
+  });
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final strings = AppLocalizations.of(context);
+    final semantic = StitcherSemanticColors.of(context);
+    final fallback = MockupThumbnailFrame(
+      presetId: definition.id,
+      frameWidth: definition.frameWidth,
+      frameHeight: definition.frameHeight,
+      screenLeft: definition.screenLeft,
+      screenTop: definition.screenTop,
+      screenWidth: definition.screenWidth,
+      screenHeight: definition.screenHeight,
+      cornerRadius: definition.cornerRadius,
+    );
+
+    if (projectId == null) {
+      return ColoredBox(color: semantic.canvasMat, child: fallback);
+    }
+
+    final preview = ref.watch(
+      mockupPreviewProvider(
+        MockupPreviewRequest(
+          projectId: projectId!,
+          presetId: definition.id,
+          fitMode: fitMode,
+        ),
+      ),
+    );
+    return ColoredBox(
+      color: semantic.canvasMat,
+      child: preview.when(
+        data: (receipt) => Image.file(
+          File(receipt.outputPath),
+          fit: BoxFit.contain,
+          errorBuilder: (_, _, _) => fallback,
+        ),
+        loading: () => Stack(
+          fit: StackFit.expand,
+          children: [
+            Opacity(opacity: 0.45, child: fallback),
+            Center(
+              child: Semantics(
+                label: strings.advancedToolsMockupPreviewLoading,
+                child: const SizedBox.square(
+                  dimension: 20,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              ),
+            ),
+          ],
+        ),
+        error: (_, _) => Tooltip(
+          message: strings.advancedToolsMockupPreviewUnavailable,
+          child: fallback,
+        ),
+      ),
+    );
   }
 }
 
@@ -1078,6 +1627,7 @@ class _ToolCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -1086,18 +1636,26 @@ class _ToolCard extends StatelessWidget {
           children: [
             Row(
               children: [
-                Icon(icon),
+                ExcludeSemantics(child: Icon(icon, color: colors.primary)),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        title,
-                        style: Theme.of(context).textTheme.titleMedium,
+                      Semantics(
+                        header: true,
+                        child: Text(
+                          title,
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
                       ),
                       const SizedBox(height: 2),
-                      Text(message),
+                      Text(
+                        message,
+                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
                     ],
                   ),
                 ),

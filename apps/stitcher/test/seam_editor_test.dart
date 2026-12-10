@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -8,33 +9,31 @@ import 'package:stitcher/l10n/app_localizations.dart';
 import 'package:stitcher_domain/stitcher_domain.dart';
 
 void main() {
-  late _SeamGateway gateway;
-
-  setUp(() {
-    gateway = _SeamGateway();
-  });
-
   testWidgets('selecting a later join requests its pair-local preview', (
     tester,
   ) async {
+    final descriptor = _descriptor();
+    final gateway = _SeamGateway(descriptor);
     await _setExpandedSurface(tester);
-    await _pumpEditor(tester, gateway, _descriptor());
+    await _pumpEditor(tester, gateway, descriptor);
 
     expect(gateway.previewRequests, ['join-a']);
-    await tester.tap(find.textContaining('Join 1 ·'));
+    await tester.tap(find.textContaining('Join 1 ('));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Join 2 · Accepted').last);
+    await tester.tap(find.text('Join 2 (Accepted)').last);
     await tester.pumpAndSettle();
 
     expect(gateway.previewRequests, ['join-a', 'join-b']);
-    expect(find.text('Pair crop 200×80 · source (100, 220)'), findsOneWidget);
+    expect(find.text('Pair crop 200×80, origin (100, 220)'), findsOneWidget);
   });
 
   testWidgets('drawn seam maps to source-local coordinates and spans edges', (
     tester,
   ) async {
+    final descriptor = _descriptor(singleJoin: true);
+    final gateway = _SeamGateway(descriptor);
     await _setExpandedSurface(tester);
-    await _pumpEditor(tester, gateway, _descriptor(singleJoin: true));
+    await _pumpEditor(tester, gateway, descriptor);
     await tester.ensureVisible(find.byKey(const Key('edit-seam-path')));
     await tester.tap(find.byKey(const Key('edit-seam-path')));
     await tester.pump();
@@ -63,12 +62,10 @@ void main() {
   testWidgets('rejected join requires confirmation before manual override', (
     tester,
   ) async {
+    final descriptor = _descriptor(singleJoin: true, rejected: true);
+    final gateway = _SeamGateway(descriptor);
     await _setExpandedSurface(tester);
-    await _pumpEditor(
-      tester,
-      gateway,
-      _descriptor(singleJoin: true, rejected: true),
-    );
+    await _pumpEditor(tester, gateway, descriptor);
 
     await tester.tap(find.byKey(const Key('accept-join')));
     await tester.pumpAndSettle();
@@ -82,11 +79,95 @@ void main() {
     expect(gateway.adjustments.single.enabled, isTrue);
     expect(gateway.adjustments.single.manualOverride, isTrue);
   });
+
+  testWidgets('arrow and Shift+arrow keyboard shortcuts nudge by 1 and 10 px', (
+    tester,
+  ) async {
+    final descriptor = _descriptor(singleJoin: true);
+    final gateway = _SeamGateway(descriptor);
+    await _setExpandedSurface(tester);
+    await _pumpEditor(tester, gateway, descriptor);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    expect(gateway.adjustments.last.offsetX, 1);
+    expect(gateway.adjustments.last.offsetY, 0);
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.pumpAndSettle();
+    expect(gateway.adjustments.last.offsetX, 1);
+    expect(gateway.adjustments.last.offsetY, 10);
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.pumpAndSettle();
+    expect(gateway.adjustments.last.offsetX, -9);
+    expect(gateway.adjustments.last.offsetY, 10);
+
+    final controls = find.descendant(
+      of: find.byKey(const Key('seam-controls-scroll')),
+      matching: find.byType(Scrollable),
+    );
+    final offsetLabel = find.byKey(const Key('seam-offset-label'));
+    await tester.scrollUntilVisible(offsetLabel, 120, scrollable: controls);
+    expect(tester.widget<Text>(offsetLabel).data, 'Offset: -9, +10 px');
+  });
+
+  testWidgets('Ctrl+Z restores a deleted mask on the selected join', (
+    tester,
+  ) async {
+    const initialMask = MaskRegion(
+      x: 110,
+      y: 210,
+      width: 24,
+      height: 18,
+      maskType: MaskType.keep,
+    );
+    final descriptor = _descriptor(
+      singleJoin: true,
+      initialMasks: const [initialMask],
+    );
+    final gateway = _SeamGateway(descriptor);
+    await _setExpandedSurface(tester);
+    await _pumpEditor(tester, gateway, descriptor);
+
+    final controls = find.descendant(
+      of: find.byKey(const Key('seam-controls-scroll')),
+      matching: find.byType(Scrollable),
+    );
+    final deleteMask = find.byTooltip('Delete this mask');
+    await tester.scrollUntilVisible(deleteMask, 160, scrollable: controls);
+    await tester.ensureVisible(deleteMask);
+    await tester.tap(deleteMask);
+    await tester.pumpAndSettle();
+
+    expect(gateway.deletedMasks, [
+      ['join-a', 0],
+    ]);
+    expect(find.byTooltip('Delete this mask'), findsNothing);
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+
+    expect(gateway.adjustments, hasLength(1));
+    expect(gateway.adjustments.single.floatingMasks, hasLength(1));
+    expect(gateway.adjustments.single.floatingMasks!.single.x, 110);
+    expect(gateway.adjustments.single.floatingMasks!.single.y, 210);
+    expect(
+      gateway.adjustments.single.floatingMasks!.single.maskType,
+      MaskType.keep,
+    );
+  });
 }
 
 Future<void> _setExpandedSurface(WidgetTester tester) async {
-  await tester.binding.setSurfaceSize(const Size(1200, 800));
   addTearDown(() => tester.binding.setSurfaceSize(null));
+  await tester.binding.setSurfaceSize(const Size(1200, 800));
 }
 
 Future<void> _pumpEditor(
@@ -123,6 +204,7 @@ final _project = ProjectSummary(
 ProjectDescriptor _descriptor({
   bool singleJoin = false,
   bool rejected = false,
+  List<MaskRegion> initialMasks = const [],
 }) {
   return ProjectDescriptor(
     projectId: _project.id,
@@ -134,7 +216,7 @@ ProjectDescriptor _descriptor({
     canvasWidth: 500,
     documentHeight: 900,
     canvasHeight: 900,
-    schemaVersion: '3',
+    schemaVersion: '5',
     engineVersion: 'test',
     compositionMode: CompositionMode.smartVertical,
     floatingControlMode: FloatingControlMode.removeRepeated,
@@ -150,7 +232,7 @@ ProjectDescriptor _descriptor({
         offsetY: 100,
         manualOffsetX: 0,
         manualOffsetY: 0,
-        floatingMasks: const [],
+        floatingMasks: initialMasks,
       ),
       if (!singleJoin)
         const JoinDescriptor(
@@ -171,10 +253,13 @@ ProjectDescriptor _descriptor({
 }
 
 class _SeamGateway extends UnavailableStitchEngineGateway {
-  _SeamGateway() : super('test');
+  ProjectDescriptor _current;
+
+  _SeamGateway(this._current) : super('test');
 
   final List<String> previewRequests = [];
   final List<SeamAdjustment> adjustments = [];
+  final List<List<Object>> deletedMasks = [];
 
   @override
   EngineAvailability get availability => EngineAvailability.ready;
@@ -183,11 +268,17 @@ class _SeamGateway extends UnavailableStitchEngineGateway {
   String get availabilityMessage => 'Ready';
 
   @override
+  Future<ProjectDescriptor> loadProject(String projectId) async => _current;
+
+  @override
   Future<SeamPreviewDescriptor> requestSelectedSeamPreview(
     String projectId,
     String seamId,
   ) async {
     previewRequests.add(seamId);
+    final join = _current.joins.firstWhere(
+      (candidate) => candidate.joinId == seamId,
+    );
     final later = seamId == 'join-b';
     const x = 100;
     final y = later ? 220 : 200;
@@ -205,24 +296,60 @@ class _SeamGateway extends UnavailableStitchEngineGateway {
         (x.toDouble(), (y + 30).toDouble()),
         ((x + width - 1).toDouble(), (y + 30).toDouble()),
       ],
-      floatingMasks: const [],
+      floatingMasks: join.floatingMasks,
     );
   }
 
   @override
-  Future<SeamUpdateResult> updateSeam(
+  Future<ProjectDescriptor> updateSeam(
     String projectId,
     String seamId,
     SeamAdjustment adjustment,
   ) async {
     adjustments.add(adjustment);
-    return SeamUpdateResult(
-      seamId: seamId,
-      enabled: adjustment.enabled,
-      offsetX: adjustment.offsetX,
-      offsetY: adjustment.offsetY,
-      revision: 'revision-${adjustments.length}',
-      manualOverride: adjustment.manualOverride,
+    _current = _current.copyWith(
+      joins: [
+        for (final join in _current.joins)
+          if (join.joinId == seamId)
+            join.copyWith(
+              enabled: adjustment.enabled,
+              manualOffsetX: adjustment.offsetX,
+              manualOffsetY: adjustment.offsetY,
+              floatingMasks: adjustment.floatingMasks ?? join.floatingMasks,
+              seamOrigin: 'manual',
+              manualOverride: adjustment.manualOverride,
+            )
+          else
+            join,
+      ],
     );
+    return _current;
+  }
+
+  @override
+  Future<ProjectDescriptor> deleteMasksAt(
+    String projectId,
+    String seamId,
+    List<int> maskIndices,
+  ) async {
+    for (final index in maskIndices) {
+      deletedMasks.add([seamId, index]);
+    }
+    final remove = maskIndices.toSet();
+    _current = _current.copyWith(
+      joins: [
+        for (final join in _current.joins)
+          if (join.joinId == seamId)
+            join.copyWith(
+              floatingMasks: [
+                for (var i = 0; i < join.floatingMasks.length; i++)
+                  if (!remove.contains(i)) join.floatingMasks[i],
+              ],
+            )
+          else
+            join,
+      ],
+    );
+    return _current;
   }
 }

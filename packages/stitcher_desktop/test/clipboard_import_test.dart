@@ -97,10 +97,120 @@ void main() {
       expect(temporaryAssets.single.isTemporary, isTrue);
     },
   );
+
+  test(
+    'clipboard import handles WebP, empty clipboard, typed failures, and wraps unexpected errors',
+    () async {
+      final webpService = DesktopClipboardImageImportService(
+        StitchPlatform.linux,
+        source: _FakeClipboardSource(extension: 'webp', mimeType: 'image/webp'),
+        temporaryRoot: () async => managedRoot,
+      );
+      final webpAsset = await webpService.importImage();
+      expect(webpAsset, isNotNull);
+      expect(webpAsset!.mimeType, 'image/webp');
+      expect(webpAsset.displayName, 'Clipboard image.webp');
+      expect(webpAsset.isTemporary, isTrue);
+
+      final emptyService = DesktopClipboardImageImportService(
+        StitchPlatform.linux,
+        source: _FakeClipboardSource(returnNull: true),
+        temporaryRoot: () async => managedRoot,
+      );
+      expect(await emptyService.importImage(), isNull);
+
+      for (final code in const [
+        'clipboard_unavailable',
+        'clipboard_image_too_large',
+        'clipboard_image_timeout',
+      ]) {
+        final typedFailure = DesktopClipboardImageImportService(
+          StitchPlatform.linux,
+          source: _FakeClipboardSource(
+            error: PlatformServiceException(code: code, message: 'failed'),
+          ),
+          temporaryRoot: () async => managedRoot,
+        );
+        await expectLater(
+          typedFailure.importImage(),
+          throwsA(
+            isA<PlatformServiceException>().having((e) => e.code, 'code', code),
+          ),
+        );
+      }
+
+      final unexpectedFailure = DesktopClipboardImageImportService(
+        StitchPlatform.linux,
+        source: _FakeClipboardSource(error: StateError('native crash')),
+        temporaryRoot: () async => managedRoot,
+      );
+      await expectLater(
+        unexpectedFailure.importImage(),
+        throwsA(
+          isA<PlatformServiceException>().having(
+            (e) => e.code,
+            'code',
+            'clipboard_image_import_failed',
+          ),
+        ),
+      );
+    },
+  );
+
+  test(
+    'temporary cleanup prunes empty nested parents while keeping managed root and non-empty siblings',
+    () async {
+      final nestedEmpty = Directory(
+        p.join(managedRoot.path, 'video-import', 'batch-a'),
+      )..createSync(recursive: true);
+      final nestedShared = Directory(
+        p.join(managedRoot.path, 'video-import', 'batch-b'),
+      )..createSync(recursive: true);
+      final fileA = File(p.join(nestedEmpty.path, 'frame-1.png'))
+        ..writeAsBytesSync(const [1]);
+      final fileB1 = File(p.join(nestedShared.path, 'frame-1.png'))
+        ..writeAsBytesSync(const [2]);
+      final fileB2 = File(p.join(nestedShared.path, 'frame-2.png'))
+        ..writeAsBytesSync(const [3]);
+
+      final service = DesktopTemporaryAssetService(
+        temporaryRoot: () async => managedRoot,
+      );
+
+      expect(
+        await service.releaseTemporaryAssets([fileA.path, fileB1.path]),
+        2,
+      );
+      expect(await nestedEmpty.exists(), isFalse);
+      expect(await nestedShared.exists(), isTrue);
+      expect(await fileB2.exists(), isTrue);
+      expect(await managedRoot.exists(), isTrue);
+
+      expect(await service.releaseTemporaryAssets([fileB2.path]), 1);
+      expect(await nestedShared.exists(), isFalse);
+      expect(
+        await Directory(p.join(managedRoot.path, 'video-import')).exists(),
+        isFalse,
+      );
+      // Managed root itself must never be deleted.
+      expect(await managedRoot.exists(), isTrue);
+    },
+  );
 }
 
 class _FakeClipboardSource implements DesktopClipboardImageSource {
+  final String extension;
+  final String mimeType;
+  final bool returnNull;
+  final Object? error;
   int? maximumBytes;
+
+  _FakeClipboardSource({
+    this.extension = 'png',
+    this.mimeType = 'image/png',
+    this.returnNull = false,
+    this.error,
+  });
 
   @override
   Future<DesktopClipboardStagedFile?> stageImage(
@@ -108,12 +218,14 @@ class _FakeClipboardSource implements DesktopClipboardImageSource {
     required int maximumBytes,
   }) async {
     this.maximumBytes = maximumBytes;
-    final file = File(p.join(destination.path, 'clipboard-test.png'));
-    await file.writeAsBytes([1, 2, 3, 4]);
+    if (error != null) throw error!;
+    if (returnNull) return null;
+    final file = File(p.join(destination.path, 'clipboard-test.$extension'));
+    await file.writeAsBytes(const [1, 2, 3, 4]);
     return DesktopClipboardStagedFile(
       path: file.path,
-      displayName: 'Clipboard image.png',
-      mimeType: 'image/png',
+      displayName: 'Clipboard image.$extension',
+      mimeType: mimeType,
       byteLength: 4,
     );
   }

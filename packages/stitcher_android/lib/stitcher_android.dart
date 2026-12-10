@@ -38,6 +38,8 @@ Future<PlatformServiceBundle> createAndroidPlatformServices({
     platformLabel: 'Android',
     capabilities: {
       PlatformCapability.hasConstrainedMemory,
+      PlatformCapability.canUseDeviceMockups,
+      if (nativeContractValid) PlatformCapability.canImportPhotos,
       if (nativeContractValid && nativeCapabilities['canLiveCapture'] == true)
         PlatformCapability.canLiveCapture,
       if (nativeContractValid &&
@@ -95,10 +97,12 @@ Future<PlatformServiceBundle> createAndroidPlatformServices({
         nativeContractValid && nativeCapabilities['canLiveCapture'] == true
         ? AndroidLiveCaptureService(media)
         : null,
+    deviceMockupCatalogService: const BuiltInDeviceMockupCatalogService(),
     platformEventService: nativeContractValid ? media : null,
     applicationIndexStorageService:
         const AndroidApplicationIndexStorageService(),
     projectStorageService: const AndroidProjectStorageService(),
+    onDispose: media.dispose,
   );
 }
 
@@ -115,6 +119,7 @@ enum AndroidMediaErrorCode {
   unsupportedApi('unsupported_api'),
   unsupportedMediaType('unsupported_media_type'),
   unsupportedImageData('unsupported_image_data'),
+  imageDecoderUnavailable('image_decoder_unavailable'),
   mediaTooLarge('media_too_large'),
   mediaOpenFailed('media_open_failed'),
   emptyMedia('empty_media'),
@@ -140,6 +145,12 @@ enum AndroidMediaErrorCode {
   videoFrameEncodeFailed('video_frame_encode_failed'),
   videoImportCancelled('video_import_cancelled'),
   videoStagingQuotaExceeded('video_staging_quota_exceeded'),
+  liveCaptureInProgress('live_capture_in_progress'),
+  liveCaptureNotFound('live_capture_not_found'),
+  liveCaptureAudioUnsupported('live_capture_audio_unsupported'),
+  liveCaptureStartFailed('live_capture_start_failed'),
+  liveCaptureFailed('live_capture_failed'),
+  liveCaptureCancelled('live_capture_cancelled'),
   mediaPermissionDenied('media_permission_denied'),
   androidMediaOperationFailed('android_media_operation_failed');
 
@@ -156,11 +167,13 @@ enum AndroidMediaErrorCode {
 const androidMediaOperationFailed =
     AndroidMediaErrorCode.androidMediaOperationFailed;
 
-class AndroidMediaChannel implements PlatformEventService {
+class AndroidMediaChannel
+    implements PlatformEventService, DisposablePlatformService {
   static const contractVersion = 2;
 
   final MethodChannel _channel;
   final StreamController<PlatformEvent> _events = StreamController.broadcast();
+  bool _disposed = false;
 
   AndroidMediaChannel({
     MethodChannel channel = const MethodChannel(
@@ -172,6 +185,14 @@ class AndroidMediaChannel implements PlatformEventService {
 
   @override
   Stream<PlatformEvent> get events => _events.stream;
+
+  @override
+  Future<void> dispose() async {
+    if (_disposed) return;
+    _disposed = true;
+    _channel.setMethodCallHandler(null);
+    await _events.close();
+  }
 
   Future<T?> invoke<T>(String method, [Map<String, Object?>? arguments]) async {
     try {
@@ -217,7 +238,7 @@ class AndroidMediaChannel implements PlatformEventService {
   }
 
   Future<void> _handleHostCall(MethodCall call) async {
-    if (call.method != 'hostEvent') return;
+    if (_disposed || _events.isClosed || call.method != 'hostEvent') return;
     final arguments = _objectMap(call.arguments);
     if (arguments['contractVersion'] != contractVersion) {
       _events.addError(
@@ -398,6 +419,12 @@ class AndroidLiveCaptureService implements LiveCaptureService {
   Future<LiveCaptureHandle> start({
     LiveCaptureOptions options = const LiveCaptureOptions(),
   }) async {
+    if (!options.isValid) {
+      throw PlatformServiceException(
+        code: AndroidMediaErrorCode.invalidArguments.wireName,
+        message: 'Live capture options exceed bounded Android limits.',
+      );
+    }
     final raw = _objectMap(
       await _media.invoke<Object?>('startScreenCapture', {
         'maxDurationMs': options.maxDuration.inMilliseconds,
@@ -423,7 +450,8 @@ class _AndroidLiveCaptureHandle implements LiveCaptureHandle {
   final String _captureId;
   @override
   final LiveCaptureBackend backend;
-  Future<CapturedMedia>? _stopping;
+  bool _cancelled = false;
+  Future<CapturedMedia?>? _finishing;
 
   _AndroidLiveCaptureHandle(this._media, this._captureId, this.backend);
 
@@ -431,14 +459,33 @@ class _AndroidLiveCaptureHandle implements LiveCaptureHandle {
   String get id => _captureId;
 
   @override
-  Future<CapturedMedia> stop() => _stopping ??= _stop();
+  Future<CapturedMedia> stop() async {
+    final future = _finishing ??= _stop();
+    final media = await future;
+    if (media == null || _cancelled) {
+      throw PlatformServiceException(
+        code: AndroidMediaErrorCode.liveCaptureCancelled.wireName,
+        message: 'Live capture was cancelled.',
+      );
+    }
+    return media;
+  }
 
   @override
   Future<void> cancel() async {
-    await (_stopping ??= _cancel());
+    if (_finishing != null) {
+      try {
+        await _finishing;
+      } catch (_) {}
+      _cancelled = true;
+      return;
+    }
+    _cancelled = true;
+    _finishing = _cancel();
+    await _finishing;
   }
 
-  Future<CapturedMedia> _stop() async {
+  Future<CapturedMedia?> _stop() async {
     final raw = _objectMap(
       await _media.invoke<Object?>('stopScreenCapture', {
         'captureId': _captureId,
@@ -447,14 +494,11 @@ class _AndroidLiveCaptureHandle implements LiveCaptureHandle {
     return _mediaFromCaptureResult(raw);
   }
 
-  Future<CapturedMedia> _cancel() async {
+  Future<CapturedMedia?> _cancel() async {
     await _media.invoke<Object?>('cancelScreenCapture', {
       'captureId': _captureId,
     });
-    throw const PlatformServiceException(
-      code: 'live_capture_cancelled',
-      message: 'Live capture was cancelled.',
-    );
+    return null;
   }
 }
 

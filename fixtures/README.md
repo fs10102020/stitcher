@@ -18,8 +18,10 @@ recordings supplied by users.
 | `repeated-content` | Repeated rows; expected `reviewRecommended` joins |
 | `patterned-backgrounds` | Custom background, out-of-order sources, mixed resolution |
 | `color-reference` | Deterministic color-management references: lcms2 `transicc` ICC grid output, FFmpeg/zimg PQ/HLG EOTF and BT.2087 primaries data (see `color-reference/README.md` and `packaging/generate_color_reference.py`) |
-| `export-formats` | A deterministic 64×5,000 RGBA source used by focused PNG/JPEG/PDF/sliced-PNG real-engine journeys (see `export-formats/README.md` and `packaging/generate_export_format_fixture.py`) |
-| `annotations` | Shared document-pixel annotation contract with every annotation type, non-zero crop, CJK text, effect halos, opaque redaction, and managed image overlay (see `annotations/README.md`) |
+| `codecs` | Deterministic tiny WebP and AVIF codec-boundary fixtures generated from `patterned-backgrounds/03.png` (see `codecs/README.md` and `packaging/generate_codec_fixtures.py`) |
+| `export-formats` | A deterministic 64×5,000 RGBA source used by focused PNG/JPEG/WebP/PDF/sliced-PNG/mockup real-engine journeys (see `export-formats/README.md` and `packaging/generate_export_format_fixture.py`) |
+| `annotations` | Shared document-pixel annotation contract with every annotation type (including `GenerativeRemoval`), non-zero crop, CJK text, effect halos, opaque redaction, and managed image overlay (see `annotations/README.md`) |
+| `opencv-reference` | Optional non-production OpenCV phase-correlation/NCC comparison manifest reusing bounded patterned-scroll pairs (see `opencv-reference/README.md` and `packaging/run_opencv_reference.py`) |
 | `video` | Three small, hashed 4-second recordings (`sdr-scroll.mp4`, `pq-scroll.mp4`, and `hlg-scroll.mp4`) with a forward scroll, pause, reverse scroll, and staged first-frame probes. The manifest pins sampling timestamps, codec/color metadata, cICP, and source offsets (see `packaging/generate_video_fixtures.py`) |
 
 Each grouping benchmark category contains:

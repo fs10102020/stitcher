@@ -134,6 +134,12 @@ abstract class AppLocalizations {
   /// **'Import images'**
   String get importImages;
 
+  /// No description provided for @homeImportShortcutTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Import images (Ctrl+N)'**
+  String get homeImportShortcutTooltip;
+
   /// No description provided for @newProject.
   ///
   /// In en, this message translates to:
@@ -158,6 +164,12 @@ abstract class AppLocalizations {
   /// **'Scanning recent screenshots'**
   String get scanningRecentScreenshots;
 
+  /// No description provided for @discoveryScanningStatus.
+  ///
+  /// In en, this message translates to:
+  /// **'Scanning recent screenshots…'**
+  String get discoveryScanningStatus;
+
   /// No description provided for @noRecentScreenshots.
   ///
   /// In en, this message translates to:
@@ -167,7 +179,7 @@ abstract class AppLocalizations {
   /// No description provided for @discoverySkippedTitle.
   ///
   /// In en, this message translates to:
-  /// **'{count} screenshot could not be read'**
+  /// **'{count, plural, one{1 screenshot could not be read} other{{count} screenshots could not be read}}'**
   String discoverySkippedTitle(int count);
 
   /// No description provided for @discoverySkippedDetail.
@@ -179,7 +191,7 @@ abstract class AppLocalizations {
   /// No description provided for @discoverySkippedSemantics.
   ///
   /// In en, this message translates to:
-  /// **'{count} screenshots could not be read'**
+  /// **'{count, plural, one{1 screenshot could not be read} other{{count} screenshots could not be read}}'**
   String discoverySkippedSemantics(int count);
 
   /// No description provided for @discoverySkippedUnsupportedFormat.
@@ -203,7 +215,7 @@ abstract class AppLocalizations {
   /// No description provided for @recentScreenshotCount.
   ///
   /// In en, this message translates to:
-  /// **'{count, plural, =0{No recent screenshots} =1{1 recent screenshot} other{{count} recent screenshots}}'**
+  /// **'{count, plural, =0{No recent screenshots} one{1 recent screenshot} other{{count} recent screenshots}}'**
   String recentScreenshotCount(int count);
 
   /// No description provided for @loadingSettings.
@@ -221,7 +233,7 @@ abstract class AppLocalizations {
   /// No description provided for @onboardingStitchDescription.
   ///
   /// In en, this message translates to:
-  /// **'Automatically combine scrolling screenshots into one seamless image.'**
+  /// **'Combine scrolling screenshots automatically into a single continuous image.'**
   String get onboardingStitchDescription;
 
   /// No description provided for @onboardingAlignmentTitle.
@@ -233,7 +245,7 @@ abstract class AppLocalizations {
   /// No description provided for @onboardingAlignmentDescription.
   ///
   /// In en, this message translates to:
-  /// **'Phase correlation and local motion detection find the best overlap.'**
+  /// **'Automatic overlap matching aligns scrolling content and keeps fixed bars out of the way.'**
   String get onboardingAlignmentDescription;
 
   /// No description provided for @onboardingExportTitle.
@@ -245,13 +257,13 @@ abstract class AppLocalizations {
   /// No description provided for @onboardingExportSlicedDescription.
   ///
   /// In en, this message translates to:
-  /// **'Adjust seams, add annotations, and export to PNG, JPEG, PDF, or sliced images.'**
+  /// **'Fine-tune seams, add annotations, and export to PNG, JPEG, WebP, PDF, or sliced images.'**
   String get onboardingExportSlicedDescription;
 
   /// No description provided for @onboardingExportDescription.
   ///
   /// In en, this message translates to:
-  /// **'Adjust seams, add annotations, and export to the formats supported by this platform.'**
+  /// **'Fine-tune seams, add annotations, and export to the formats supported on this device.'**
   String get onboardingExportDescription;
 
   /// No description provided for @next.
@@ -278,6 +290,12 @@ abstract class AppLocalizations {
   /// **'Page {page} of {pageCount}'**
   String pageOfPages(int page, int pageCount);
 
+  /// No description provided for @onboardingPageIndicatorLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Go to page {page} of {pageCount}'**
+  String onboardingPageIndicatorLabel(int page, int pageCount);
+
   /// No description provided for @projectBrowserSettingsTooltip.
   ///
   /// In en, this message translates to:
@@ -299,14 +317,20 @@ abstract class AppLocalizations {
   /// No description provided for @projectBrowserCreateFirstDescription.
   ///
   /// In en, this message translates to:
-  /// **'Import screenshots, review their order, then let the shared Rust engine align them.'**
+  /// **'Import screenshots, confirm their order, and Stitcher will align them automatically.'**
   String get projectBrowserCreateFirstDescription;
 
   /// No description provided for @projectBrowserEngineUnavailableTitle.
   ///
   /// In en, this message translates to:
-  /// **'Image engine unavailable'**
+  /// **'Image processing unavailable'**
   String get projectBrowserEngineUnavailableTitle;
+
+  /// No description provided for @projectBrowserEngineUnavailableMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Image processing is unavailable in this build. You can still browse existing projects.'**
+  String get projectBrowserEngineUnavailableMessage;
 
   /// No description provided for @projectBrowserProjectRecoveryFailedTitle.
   ///
@@ -336,12 +360,12 @@ abstract class AppLocalizations {
   ///
   /// In en, this message translates to:
   /// **'Open project {name}'**
-  String projectBrowserOpenProjectLabel(Object name);
+  String projectBrowserOpenProjectLabel(String name);
 
   /// No description provided for @projectBrowserProjectMeta.
   ///
   /// In en, this message translates to:
-  /// **'{count, plural, =1{1 source} other{{count} sources}} · {opened}'**
+  /// **'{count, plural, one{1 source} other{{count} sources}}, {opened}'**
   String projectBrowserProjectMeta(int count, String opened);
 
   /// No description provided for @projectBrowserDeleteTitle.
@@ -380,34 +404,22 @@ abstract class AppLocalizations {
   /// **'The project could not be deleted.'**
   String get projectBrowserDeleteFailedMessage;
 
-  /// No description provided for @settingsSavedTitle.
-  ///
-  /// In en, this message translates to:
-  /// **'Saved on this device'**
-  String get settingsSavedTitle;
-
   /// No description provided for @settingsSessionOnlyTitle.
   ///
   /// In en, this message translates to:
   /// **'Settings are session-only'**
   String get settingsSessionOnlyTitle;
 
-  /// No description provided for @settingsSavedMessage.
-  ///
-  /// In en, this message translates to:
-  /// **'Drift stores app preferences, recent projects, and watched folders. Editable project data remains in project.json.'**
-  String get settingsSavedMessage;
-
   /// No description provided for @settingsSessionOnlyMessage.
   ///
   /// In en, this message translates to:
-  /// **'Persistent storage is unavailable on this platform. Values reset when the application closes.'**
+  /// **'Persistent storage is unavailable on this device. Preferences reset when Stitcher closes.'**
   String get settingsSessionOnlyMessage;
 
   /// No description provided for @settingsPersistenceProblemTitle.
   ///
   /// In en, this message translates to:
-  /// **'Settings persistence problem'**
+  /// **'Settings could not be saved'**
   String get settingsPersistenceProblemTitle;
 
   /// No description provided for @settingsProblemTitle.
@@ -415,6 +427,36 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Settings problem'**
   String get settingsProblemTitle;
+
+  /// No description provided for @settingsAppearanceSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Appearance'**
+  String get settingsAppearanceSection;
+
+  /// No description provided for @settingsThemeTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Theme'**
+  String get settingsThemeTitle;
+
+  /// No description provided for @settingsThemeSystem.
+  ///
+  /// In en, this message translates to:
+  /// **'System'**
+  String get settingsThemeSystem;
+
+  /// No description provided for @settingsThemeLight.
+  ///
+  /// In en, this message translates to:
+  /// **'Light'**
+  String get settingsThemeLight;
+
+  /// No description provided for @settingsThemeDark.
+  ///
+  /// In en, this message translates to:
+  /// **'Dark'**
+  String get settingsThemeDark;
 
   /// No description provided for @settingsStorageSection.
   ///
@@ -431,13 +473,13 @@ abstract class AppLocalizations {
   /// No description provided for @settingsCopySourcesRequired.
   ///
   /// In en, this message translates to:
-  /// **'Required on this platform so the Rust engine receives portable local files.'**
+  /// **'Always enabled on this platform so projects remain editable if original images move.'**
   String get settingsCopySourcesRequired;
 
   /// No description provided for @settingsCopySourcesOptional.
   ///
   /// In en, this message translates to:
-  /// **'Safer and portable. Turn off later to reference desktop files in place.'**
+  /// **'Keeps projects self-contained. Turn off to reference desktop files in place.'**
   String get settingsCopySourcesOptional;
 
   /// No description provided for @settingsWatchedFoldersSection.
@@ -473,7 +515,7 @@ abstract class AppLocalizations {
   /// No description provided for @settingsAddWatchedFolderMessage.
   ///
   /// In en, this message translates to:
-  /// **'Access is requested through the system folder picker.'**
+  /// **'Choose a folder to scan automatically for new screenshots.'**
   String get settingsAddWatchedFolderMessage;
 
   /// No description provided for @settingsProcessingSection.
@@ -491,7 +533,7 @@ abstract class AppLocalizations {
   /// No description provided for @settingsMemoryBudgetMessage.
   ///
   /// In en, this message translates to:
-  /// **'{memory} MiB maximum working set target'**
+  /// **'{memory} MiB maximum working memory target'**
   String settingsMemoryBudgetMessage(int memory);
 
   /// No description provided for @settingsMemoryOption.
@@ -515,7 +557,7 @@ abstract class AppLocalizations {
   /// No description provided for @settingsAutomaticDiscoveryMessage.
   ///
   /// In en, this message translates to:
-  /// **'Check recent screenshots on launch or foreground.'**
+  /// **'Check recent screenshots on launch or when returning to the app.'**
   String get settingsAutomaticDiscoveryMessage;
 
   /// No description provided for @settingsFloatingUiTitle.
@@ -551,7 +593,7 @@ abstract class AppLocalizations {
   /// No description provided for @settingsVersion.
   ///
   /// In en, this message translates to:
-  /// **'Version 0.1.0 foundation build'**
+  /// **'Version 0.1.0'**
   String get settingsVersion;
 
   /// No description provided for @tools.
@@ -569,7 +611,7 @@ abstract class AppLocalizations {
   /// No description provided for @advancedToolsDescription.
   ///
   /// In en, this message translates to:
-  /// **'Use bounded platform services without sending full-resolution pixels through Flutter.'**
+  /// **'Capture screens or web pages, extract text, frame mockups, and manage optional sync or plugins.'**
   String get advancedToolsDescription;
 
   /// No description provided for @advancedToolsCaptureTitle.
@@ -581,7 +623,7 @@ abstract class AppLocalizations {
   /// No description provided for @advancedToolsCaptureMessage.
   ///
   /// In en, this message translates to:
-  /// **'Capture a bounded recording through the platform permission flow.'**
+  /// **'Record a scrolling screen session using the system capture prompt.'**
   String get advancedToolsCaptureMessage;
 
   /// No description provided for @advancedToolsStartCapture.
@@ -600,7 +642,7 @@ abstract class AppLocalizations {
   ///
   /// In en, this message translates to:
   /// **'Recording saved: {name}'**
-  String advancedToolsCaptureSaved(Object name);
+  String advancedToolsCaptureSaved(String name);
 
   /// No description provided for @advancedToolsWebTitle.
   ///
@@ -611,7 +653,7 @@ abstract class AppLocalizations {
   /// No description provided for @advancedToolsWebMessage.
   ///
   /// In en, this message translates to:
-  /// **'Capture an HTTPS page in a bounded browser viewport.'**
+  /// **'Capture a full scrolling HTTPS web page into an image.'**
   String get advancedToolsWebMessage;
 
   /// No description provided for @advancedToolsWebUrlLabel.
@@ -619,6 +661,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'HTTPS URL'**
   String get advancedToolsWebUrlLabel;
+
+  /// No description provided for @advancedToolsWebUrlHint.
+  ///
+  /// In en, this message translates to:
+  /// **'https://example.com'**
+  String get advancedToolsWebUrlHint;
 
   /// No description provided for @advancedToolsCapturePage.
   ///
@@ -629,19 +677,25 @@ abstract class AppLocalizations {
   /// No description provided for @advancedToolsOcrTitle.
   ///
   /// In en, this message translates to:
-  /// **'OCR'**
+  /// **'Text recognition (OCR)'**
   String get advancedToolsOcrTitle;
 
   /// No description provided for @advancedToolsOcrMessage.
   ///
   /// In en, this message translates to:
-  /// **'Read text and word boxes from a selected image.'**
+  /// **'Extract selectable text from any screenshot or image.'**
   String get advancedToolsOcrMessage;
+
+  /// No description provided for @advancedToolsOcrLanguageLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Recognition language'**
+  String get advancedToolsOcrLanguageLabel;
 
   /// No description provided for @advancedToolsRunOcr.
   ///
   /// In en, this message translates to:
-  /// **'Choose an image and read text'**
+  /// **'Choose image and read text'**
   String get advancedToolsRunOcr;
 
   /// No description provided for @advancedToolsOcrResult.
@@ -649,6 +703,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Recognized text'**
   String get advancedToolsOcrResult;
+
+  /// No description provided for @advancedToolsOcrResultLine.
+  ///
+  /// In en, this message translates to:
+  /// **'{label}: {text}'**
+  String advancedToolsOcrResultLine(String label, String text);
+
+  /// No description provided for @advancedToolsOcrNoText.
+  ///
+  /// In en, this message translates to:
+  /// **'No readable text was detected in the selected image.'**
+  String get advancedToolsOcrNoText;
 
   /// No description provided for @advancedToolsCopyText.
   ///
@@ -659,7 +725,7 @@ abstract class AppLocalizations {
   /// No description provided for @advancedToolsCopied.
   ///
   /// In en, this message translates to:
-  /// **'OCR text copied'**
+  /// **'Recognized text copied'**
   String get advancedToolsCopied;
 
   /// No description provided for @advancedToolsMockupsTitle.
@@ -671,14 +737,44 @@ abstract class AppLocalizations {
   /// No description provided for @advancedToolsMockupsMessage.
   ///
   /// In en, this message translates to:
-  /// **'Place bounded content inside checked-in device frames.'**
+  /// **'Frame your current project inside phone, tablet, browser, or laptop mockups.'**
   String get advancedToolsMockupsMessage;
 
   /// No description provided for @advancedToolsMockupBounds.
   ///
   /// In en, this message translates to:
   /// **'Screen area: {width} × {height}'**
-  String advancedToolsMockupBounds(Object height, Object width);
+  String advancedToolsMockupBounds(int width, int height);
+
+  /// No description provided for @advancedToolsMockupPreviewLoading.
+  ///
+  /// In en, this message translates to:
+  /// **'Rendering preview…'**
+  String get advancedToolsMockupPreviewLoading;
+
+  /// No description provided for @advancedToolsMockupPreviewUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Live preview unavailable'**
+  String get advancedToolsMockupPreviewUnavailable;
+
+  /// No description provided for @advancedToolsMockupExporting.
+  ///
+  /// In en, this message translates to:
+  /// **'Exporting device mockup…'**
+  String get advancedToolsMockupExporting;
+
+  /// No description provided for @advancedToolsMockupCancelExport.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel export'**
+  String get advancedToolsMockupCancelExport;
+
+  /// No description provided for @advancedToolsMockupExportCancelled.
+  ///
+  /// In en, this message translates to:
+  /// **'Mockup export cancelled.'**
+  String get advancedToolsMockupExportCancelled;
 
   /// No description provided for @advancedToolsCloudTitle.
   ///
@@ -689,14 +785,26 @@ abstract class AppLocalizations {
   /// No description provided for @advancedToolsPush.
   ///
   /// In en, this message translates to:
-  /// **'Push'**
+  /// **'Upload'**
   String get advancedToolsPush;
 
   /// No description provided for @advancedToolsPull.
   ///
   /// In en, this message translates to:
-  /// **'Pull'**
+  /// **'Download'**
   String get advancedToolsPull;
+
+  /// No description provided for @advancedToolsCloudPushed.
+  ///
+  /// In en, this message translates to:
+  /// **'Project uploaded (revision {revision}).'**
+  String advancedToolsCloudPushed(String revision);
+
+  /// No description provided for @advancedToolsCloudPulled.
+  ///
+  /// In en, this message translates to:
+  /// **'Project downloaded (revision {revision}).'**
+  String advancedToolsCloudPulled(String revision);
 
   /// No description provided for @advancedToolsPluginsTitle.
   ///
@@ -707,8 +815,38 @@ abstract class AppLocalizations {
   /// No description provided for @advancedToolsPluginsAvailable.
   ///
   /// In en, this message translates to:
-  /// **'{count} available'**
+  /// **'{count, plural, =0{No plugins discovered} one{1 plugin available} other{{count} plugins available}}'**
   String advancedToolsPluginsAvailable(int count);
+
+  /// No description provided for @advancedToolsPluginsInstalledTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Installed plugins'**
+  String get advancedToolsPluginsInstalledTitle;
+
+  /// No description provided for @advancedToolsPluginUninstall.
+  ///
+  /// In en, this message translates to:
+  /// **'Uninstall'**
+  String get advancedToolsPluginUninstall;
+
+  /// No description provided for @advancedToolsPluginUninstallTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Uninstall {name}'**
+  String advancedToolsPluginUninstallTooltip(String name);
+
+  /// No description provided for @advancedToolsPluginInstalled.
+  ///
+  /// In en, this message translates to:
+  /// **'Installed {name}.'**
+  String advancedToolsPluginInstalled(String name);
+
+  /// No description provided for @advancedToolsPluginUninstalled.
+  ///
+  /// In en, this message translates to:
+  /// **'Uninstalled {name}.'**
+  String advancedToolsPluginUninstalled(String name);
 
   /// No description provided for @advancedToolsDiscover.
   ///
@@ -731,7 +869,7 @@ abstract class AppLocalizations {
   /// No description provided for @advancedToolsPluginPermissionsMessage.
   ///
   /// In en, this message translates to:
-  /// **'This plugin declares these permissions: {permissions}. The artifact is stored in an isolated version directory and Stitcher will not run it automatically.'**
+  /// **'This plugin declares these permissions: {permissions}. It is stored in an isolated folder and Stitcher will not run it automatically.'**
   String advancedToolsPluginPermissionsMessage(String permissions);
 
   /// No description provided for @advancedToolsPluginNoPermissions.
@@ -758,17 +896,29 @@ abstract class AppLocalizations {
   /// **'OK'**
   String get advancedToolsOk;
 
+  /// No description provided for @advancedToolsShowToken.
+  ///
+  /// In en, this message translates to:
+  /// **'Show token'**
+  String get advancedToolsShowToken;
+
+  /// No description provided for @advancedToolsHideToken.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide token'**
+  String get advancedToolsHideToken;
+
+  /// No description provided for @advancedToolsErrorBannerTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Tool action failed'**
+  String get advancedToolsErrorBannerTitle;
+
   /// No description provided for @advancedToolsUnavailable.
   ///
   /// In en, this message translates to:
-  /// **'{name} is unavailable or not configured on this platform.'**
-  String advancedToolsUnavailable(Object name);
-
-  /// No description provided for @advancedToolsOperationFailed.
-  ///
-  /// In en, this message translates to:
-  /// **'{name} failed: {reason}'**
-  String advancedToolsOperationFailed(Object name, Object reason);
+  /// **'{name} is unavailable or not configured on this device.'**
+  String advancedToolsUnavailable(String name);
 
   /// No description provided for @settingsRestoreFailed.
   ///
@@ -809,7 +959,7 @@ abstract class AppLocalizations {
   /// No description provided for @importChooseDescription.
   ///
   /// In en, this message translates to:
-  /// **'You can reorder the selection before asking the image engine to create a project.'**
+  /// **'Reorder your selection before creating the stitched project.'**
   String get importChooseDescription;
 
   /// No description provided for @importUntitledProject.
@@ -827,7 +977,7 @@ abstract class AppLocalizations {
   /// No description provided for @importProjectNameHelper.
   ///
   /// In en, this message translates to:
-  /// **'Stored in project.json after the Rust bridge is connected.'**
+  /// **'Used as the saved project title and default export filename.'**
   String get importProjectNameHelper;
 
   /// No description provided for @importProjectUnavailableTitle.
@@ -863,7 +1013,7 @@ abstract class AppLocalizations {
   /// No description provided for @importPickerHint.
   ///
   /// In en, this message translates to:
-  /// **'PNG or JPEG from the system picker'**
+  /// **'PNG, JPEG, or WebP from the system picker'**
   String get importPickerHint;
 
   /// No description provided for @importPasteImage.
@@ -902,11 +1052,11 @@ abstract class AppLocalizations {
   /// **'Create project'**
   String get importCreateProject;
 
-  /// No description provided for @importRequiresRustBridge.
+  /// No description provided for @importRequiresEngine.
   ///
   /// In en, this message translates to:
-  /// **'Requires the Rust bridge'**
-  String get importRequiresRustBridge;
+  /// **'Image processing is unavailable'**
+  String get importRequiresEngine;
 
   /// No description provided for @importWorking.
   ///
@@ -935,7 +1085,7 @@ abstract class AppLocalizations {
   /// No description provided for @importUnavailableMessage.
   ///
   /// In en, this message translates to:
-  /// **'Image import is not available on this platform.'**
+  /// **'Image import is not available on this device.'**
   String get importUnavailableMessage;
 
   /// No description provided for @importSelecting.
@@ -971,7 +1121,7 @@ abstract class AppLocalizations {
   /// No description provided for @importClipboardHint.
   ///
   /// In en, this message translates to:
-  /// **'Copy a PNG or JPEG image, then try again.'**
+  /// **'Copy a PNG, JPEG, or WebP image, then try again.'**
   String get importClipboardHint;
 
   /// No description provided for @importClipboardFailed.
@@ -1025,7 +1175,7 @@ abstract class AppLocalizations {
   /// No description provided for @importDropHint.
   ///
   /// In en, this message translates to:
-  /// **'Drop PNG or JPEG image files to import them.'**
+  /// **'Drop PNG, JPEG, or WebP image files to import them.'**
   String get importDropHint;
 
   /// No description provided for @importDimensionsPending.
@@ -1085,19 +1235,19 @@ abstract class AppLocalizations {
   /// No description provided for @importVideoRunsDetected.
   ///
   /// In en, this message translates to:
-  /// **'Detected {count} scroll runs. Added the longest run ({frames} keyframes); direction changes remain separate so unrelated frames are not stitched.'**
+  /// **'{count, plural, one{Detected 1 scroll run} other{Detected {count} scroll runs}}. {frames, plural, one{Added 1 keyframe} other{Added {frames} keyframes}} from the longest run; direction changes remain separate.'**
   String importVideoRunsDetected(int count, int frames);
 
   /// No description provided for @importVideoKeyframesAdded.
   ///
   /// In en, this message translates to:
-  /// **'Added {count} stitchable keyframes from the recording.'**
+  /// **'{count, plural, one{Added 1 stitchable keyframe from the recording.} other{Added {count} stitchable keyframes from the recording.}}'**
   String importVideoKeyframesAdded(int count);
 
   /// No description provided for @importAssetMeta.
   ///
   /// In en, this message translates to:
-  /// **'{dimensions} · {size} MB'**
+  /// **'{dimensions}, {size} MB'**
   String importAssetMeta(String dimensions, String size);
 
   /// No description provided for @importRemoveTooltip.
@@ -1133,7 +1283,7 @@ abstract class AppLocalizations {
   /// No description provided for @discoveryEngineUnavailable.
   ///
   /// In en, this message translates to:
-  /// **'The image engine is unavailable for screenshot grouping.'**
+  /// **'Image processing is unavailable for screenshot grouping.'**
   String get discoveryEngineUnavailable;
 
   /// No description provided for @discoveryGroupingCancelled.
@@ -1151,7 +1301,7 @@ abstract class AppLocalizations {
   /// No description provided for @discoveryEngineErrorWithDetail.
   ///
   /// In en, this message translates to:
-  /// **'The image engine reported: {detail}'**
+  /// **'Image processing reported: {detail}'**
   String discoveryEngineErrorWithDetail(String detail);
 
   /// No description provided for @discoveryRetry.
@@ -1160,16 +1310,10 @@ abstract class AppLocalizations {
   /// **'Retry'**
   String get discoveryRetry;
 
-  /// No description provided for @discoveryRefresh.
-  ///
-  /// In en, this message translates to:
-  /// **'Refresh'**
-  String get discoveryRefresh;
-
   /// No description provided for @discoveryPullToRefresh.
   ///
   /// In en, this message translates to:
-  /// **'Pull to refresh or use New project to choose images manually.'**
+  /// **'Pull to refresh or choose New project to pick images manually.'**
   String get discoveryPullToRefresh;
 
   /// No description provided for @discoveryCreateProject.
@@ -1184,34 +1328,28 @@ abstract class AppLocalizations {
   /// **'Review'**
   String get discoveryReview;
 
-  /// No description provided for @discoveryScreenshotLabel.
-  ///
-  /// In en, this message translates to:
-  /// **'Screenshot {number}: {name}'**
-  String discoveryScreenshotLabel(int number, String name);
-
   /// No description provided for @homePlatformActionFailed.
   ///
   /// In en, this message translates to:
-  /// **'The platform action could not be completed.'**
+  /// **'The action could not be completed.'**
   String get homePlatformActionFailed;
 
   /// No description provided for @sharedImagesPartial.
   ///
   /// In en, this message translates to:
-  /// **'Some shared images could not be imported ({rejected} rejected, {overflow} over the native limit).'**
+  /// **'Some shared images could not be imported ({rejected, plural, one{1 rejected} other{{rejected} rejected}}, {overflow, plural, one{1 over the limit} other{{overflow} over the limit}}).'**
   String sharedImagesPartial(int rejected, int overflow);
 
   /// No description provided for @sharedImagesRejectedOnly.
   ///
   /// In en, this message translates to:
-  /// **'Some shared images could not be imported ({count} rejected).'**
+  /// **'Some shared images could not be imported ({count, plural, one{1 rejected} other{{count} rejected}}).'**
   String sharedImagesRejectedOnly(int count);
 
   /// No description provided for @sharedImagesOverflowOnly.
   ///
   /// In en, this message translates to:
-  /// **'Some shared images could not be imported ({count} over the native limit).'**
+  /// **'Some shared images could not be imported ({count, plural, one{1 over the limit} other{{count} over the limit}}).'**
   String sharedImagesOverflowOnly(int count);
 
   /// No description provided for @sharedImagesReceiveFailed.
@@ -1259,7 +1397,7 @@ abstract class AppLocalizations {
   /// No description provided for @commonPixelsSemantics.
   ///
   /// In en, this message translates to:
-  /// **'{value} pixels'**
+  /// **'{value, plural, one{1 pixel} other{{value} pixels}}'**
   String commonPixelsSemantics(int value);
 
   /// No description provided for @commonPixelValue.
@@ -1325,13 +1463,13 @@ abstract class AppLocalizations {
   /// No description provided for @composerOperationFailedWithDetail.
   ///
   /// In en, this message translates to:
-  /// **'The image engine reported: {detail}'**
+  /// **'Image processing reported: {detail}'**
   String composerOperationFailedWithDetail(String detail);
 
   /// No description provided for @composerPlatformActionFailedWithDetail.
   ///
   /// In en, this message translates to:
-  /// **'The platform service reported: {detail}'**
+  /// **'Action failed: {detail}'**
   String composerPlatformActionFailedWithDetail(String detail);
 
   /// No description provided for @composerFileMenu.
@@ -1339,6 +1477,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'File'**
   String get composerFileMenu;
+
+  /// No description provided for @composerEditMenu.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit'**
+  String get composerEditMenu;
+
+  /// No description provided for @composerViewMenu.
+  ///
+  /// In en, this message translates to:
+  /// **'View'**
+  String get composerViewMenu;
 
   /// No description provided for @composerSaveAsMenu.
   ///
@@ -1357,6 +1507,30 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Close Project'**
   String get composerCloseProjectMenu;
+
+  /// No description provided for @composerZoomIn.
+  ///
+  /// In en, this message translates to:
+  /// **'Zoom in'**
+  String get composerZoomIn;
+
+  /// No description provided for @composerZoomOut.
+  ///
+  /// In en, this message translates to:
+  /// **'Zoom out'**
+  String get composerZoomOut;
+
+  /// No description provided for @composerZoomReset.
+  ///
+  /// In en, this message translates to:
+  /// **'Actual size (100%)'**
+  String get composerZoomReset;
+
+  /// No description provided for @composerZoomFit.
+  ///
+  /// In en, this message translates to:
+  /// **'Fit to view'**
+  String get composerZoomFit;
 
   /// No description provided for @composerCompositionLayoutTooltip.
   ///
@@ -1481,7 +1655,7 @@ abstract class AppLocalizations {
   /// No description provided for @composerSourcesCount.
   ///
   /// In en, this message translates to:
-  /// **'{count, plural, =0{No sources} =1{1 source} other{{count} sources}}'**
+  /// **'{count, plural, =0{No sources} one{1 source} other{{count} sources}}'**
   String composerSourcesCount(int count);
 
   /// No description provided for @composerNoSourcesLoaded.
@@ -1499,7 +1673,7 @@ abstract class AppLocalizations {
   /// No description provided for @composerInspectAndReorderSources.
   ///
   /// In en, this message translates to:
-  /// **'Tap to inspect and reorder the saved project.'**
+  /// **'Tap to inspect and reorder sources.'**
   String get composerInspectAndReorderSources;
 
   /// No description provided for @composerOrderEditableAfterCreation.
@@ -1538,28 +1712,16 @@ abstract class AppLocalizations {
   /// **'Stitched document preview'**
   String get composerPreviewSemantics;
 
-  /// No description provided for @composerCollapsePreviewTooltip.
-  ///
-  /// In en, this message translates to:
-  /// **'Collapse preview'**
-  String get composerCollapsePreviewTooltip;
-
-  /// No description provided for @composerExpandPreviewTooltip.
-  ///
-  /// In en, this message translates to:
-  /// **'Expand preview'**
-  String get composerExpandPreviewTooltip;
-
   /// No description provided for @composerZoom.
   ///
   /// In en, this message translates to:
-  /// **'Zoom {value}%'**
+  /// **'{value}%'**
   String composerZoom(int value);
 
   /// No description provided for @composerCreateForPreview.
   ///
   /// In en, this message translates to:
-  /// **'Create this reviewed selection to render a bounded preview.'**
+  /// **'Create this project to render a stitched preview.'**
   String get composerCreateForPreview;
 
   /// No description provided for @composerPreviewUnavailableTitle.
@@ -1571,13 +1733,13 @@ abstract class AppLocalizations {
   /// No description provided for @composerRenderingPreviewSemantics.
   ///
   /// In en, this message translates to:
-  /// **'Rendering bounded preview'**
+  /// **'Rendering document preview'**
   String get composerRenderingPreviewSemantics;
 
   /// No description provided for @composerPreviewRenderFailed.
   ///
   /// In en, this message translates to:
-  /// **'The bounded preview could not be rendered.'**
+  /// **'The document preview could not be rendered.'**
   String get composerPreviewRenderFailed;
 
   /// No description provided for @composerPreviewFailedTitle.
@@ -1625,19 +1787,19 @@ abstract class AppLocalizations {
   /// No description provided for @composerEngineStatusTitle.
   ///
   /// In en, this message translates to:
-  /// **'Engine status'**
+  /// **'Processing status'**
   String get composerEngineStatusTitle;
 
   /// No description provided for @composerEngineReady.
   ///
   /// In en, this message translates to:
-  /// **'Image engine ready.'**
+  /// **'Image processing ready.'**
   String get composerEngineReady;
 
   /// No description provided for @composerEngineUnavailable.
   ///
   /// In en, this message translates to:
-  /// **'The image engine is unavailable.'**
+  /// **'Image processing is unavailable.'**
   String get composerEngineUnavailable;
 
   /// No description provided for @composerJoinAnalysisTitle.
@@ -1649,19 +1811,19 @@ abstract class AppLocalizations {
   /// No description provided for @composerAcceptedJoins.
   ///
   /// In en, this message translates to:
-  /// **'{count, plural, =0{0 accepted} =1{1 accepted} other{{count} accepted}}'**
+  /// **'{count, plural, =0{0 accepted} one{1 accepted} other{{count} accepted}}'**
   String composerAcceptedJoins(int count);
 
   /// No description provided for @composerReviewJoins.
   ///
   /// In en, this message translates to:
-  /// **'{count, plural, =0{0 to review} =1{1 to review} other{{count} to review}}'**
+  /// **'{count, plural, =0{0 to review} one{1 to review} other{{count} to review}}'**
   String composerReviewJoins(int count);
 
   /// No description provided for @composerRejectedJoins.
   ///
   /// In en, this message translates to:
-  /// **'{count, plural, =0{0 rejected} =1{1 rejected} other{{count} rejected}}'**
+  /// **'{count, plural, =0{0 rejected} one{1 rejected} other{{count} rejected}}'**
   String composerRejectedJoins(int count);
 
   /// No description provided for @composerJoinNumber.
@@ -1730,11 +1892,11 @@ abstract class AppLocalizations {
   /// **'Export'**
   String get composerExport;
 
-  /// No description provided for @composerCropBoundsShortcut.
+  /// No description provided for @composerCropShortcut.
   ///
   /// In en, this message translates to:
-  /// **'Crop bounds'**
-  String get composerCropBoundsShortcut;
+  /// **'Ctrl+3'**
+  String get composerCropShortcut;
 
   /// No description provided for @composerSeamsShortcut.
   ///
@@ -1757,7 +1919,7 @@ abstract class AppLocalizations {
   /// No description provided for @composerToolbarTooltip.
   ///
   /// In en, this message translates to:
-  /// **'{label} · {shortcut}'**
+  /// **'{label} ({shortcut})'**
   String composerToolbarTooltip(String label, String shortcut);
 
   /// No description provided for @exportTitle.
@@ -1805,7 +1967,7 @@ abstract class AppLocalizations {
   /// No description provided for @exportPreviewLoadFailed.
   ///
   /// In en, this message translates to:
-  /// **'The bounded preview could not be loaded.'**
+  /// **'The export preview could not be loaded.'**
   String get exportPreviewLoadFailed;
 
   /// No description provided for @exportCreateProjectBeforeExporting.
@@ -1817,7 +1979,7 @@ abstract class AppLocalizations {
   /// No description provided for @exportReviewedSelectionNotProject.
   ///
   /// In en, this message translates to:
-  /// **'A reviewed selection is not an editable project. Connect the Rust bridge and create the project first.'**
+  /// **'Create the project from this selection before exporting.'**
   String get exportReviewedSelectionNotProject;
 
   /// No description provided for @exportProblemTitle.
@@ -1883,13 +2045,13 @@ abstract class AppLocalizations {
   /// No description provided for @exportMoveOriginalsToTrash.
   ///
   /// In en, this message translates to:
-  /// **'{count, plural, =1{Move original to trash} other{Move {count} originals to trash}}'**
+  /// **'{count, plural, one{Move original to trash} other{Move {count} originals to trash}}'**
   String exportMoveOriginalsToTrash(int count);
 
   /// No description provided for @exportOriginalsMovedToTrash.
   ///
   /// In en, this message translates to:
-  /// **'{count, plural, =1{1 original moved to trash.} other{{count} originals moved to trash.}}'**
+  /// **'{count, plural, one{1 original moved to trash.} other{{count} originals moved to trash.}}'**
   String exportOriginalsMovedToTrash(int count);
 
   /// No description provided for @exportChooseDestinationTooltip.
@@ -1919,14 +2081,14 @@ abstract class AppLocalizations {
   /// No description provided for @exportRenderingPreview.
   ///
   /// In en, this message translates to:
-  /// **'Rendering bounded preview…'**
+  /// **'Rendering preview…'**
   String get exportRenderingPreview;
 
-  /// No description provided for @exportBoundedPreviewUnavailable.
+  /// No description provided for @exportPreviewUnavailable.
   ///
   /// In en, this message translates to:
-  /// **'Bounded preview unavailable'**
-  String get exportBoundedPreviewUnavailable;
+  /// **'Preview unavailable'**
+  String get exportPreviewUnavailable;
 
   /// No description provided for @exportPreviewTitle.
   ///
@@ -1958,6 +2120,12 @@ abstract class AppLocalizations {
   /// **'JPEG'**
   String get exportFormatJpeg;
 
+  /// No description provided for @exportFormatWebp.
+  ///
+  /// In en, this message translates to:
+  /// **'WebP'**
+  String get exportFormatWebp;
+
   /// No description provided for @exportFormatPdf.
   ///
   /// In en, this message translates to:
@@ -1979,14 +2147,38 @@ abstract class AppLocalizations {
   /// No description provided for @exportJpegDimensionLimitTitle.
   ///
   /// In en, this message translates to:
-  /// **'Too wide for JPEG'**
+  /// **'Too large for JPEG'**
   String get exportJpegDimensionLimitTitle;
 
   /// No description provided for @exportJpegDimensionLimitMessage.
   ///
   /// In en, this message translates to:
-  /// **'JPEG supports at most 65,535 pixels per side, and this project is {width} × {height} px. Choose a different format or scale the export down.'**
+  /// **'JPEG supports at most 65,535 pixels per side, and this project is {width} × {height} px. Choose another format or scale the export down.'**
   String exportJpegDimensionLimitMessage(int width, int height);
+
+  /// No description provided for @exportWebpDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Lossless WebP keeps screenshot text crisp with smaller file sizes.'**
+  String get exportWebpDescription;
+
+  /// No description provided for @exportWebpDimensionLimitTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Too large for WebP'**
+  String get exportWebpDimensionLimitTitle;
+
+  /// No description provided for @exportWebpDimensionLimitMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'WebP supports at most 16,383 pixels per side, and this project is {width} × {height} px. Choose another format or scale the export down.'**
+  String exportWebpDimensionLimitMessage(int width, int height);
+
+  /// No description provided for @exportWebpScaledTo.
+  ///
+  /// In en, this message translates to:
+  /// **'Export dimension set to {dimension} px to fit WebP limits.'**
+  String exportWebpScaledTo(int dimension);
 
   /// No description provided for @exportJpegRecommendSlices.
   ///
@@ -2009,7 +2201,7 @@ abstract class AppLocalizations {
   /// No description provided for @exportJpegScaledTo.
   ///
   /// In en, this message translates to:
-  /// **'Export dimension set to {dimension} px so the JPEG limit is satisfied.'**
+  /// **'Export dimension set to {dimension} px to fit JPEG limits.'**
   String exportJpegScaledTo(int dimension);
 
   /// No description provided for @exportPdfDescription.
@@ -2021,7 +2213,7 @@ abstract class AppLocalizations {
   /// No description provided for @exportSlicedPngDescription.
   ///
   /// In en, this message translates to:
-  /// **'Long results will be split into viewer-friendly PNG slices.'**
+  /// **'Long results are split into viewer-friendly PNG slices.'**
   String get exportSlicedPngDescription;
 
   /// No description provided for @exportMaximumDimensionLabel.
@@ -2033,7 +2225,7 @@ abstract class AppLocalizations {
   /// No description provided for @exportMaximumDimensionHelper.
   ///
   /// In en, this message translates to:
-  /// **'Leave at original size unless a bounded export is needed.'**
+  /// **'Leave at original size unless you want to scale the output down.'**
   String get exportMaximumDimensionHelper;
 
   /// No description provided for @exportOriginalDimensions.
@@ -2057,7 +2249,7 @@ abstract class AppLocalizations {
   /// No description provided for @exportEngineDefault.
   ///
   /// In en, this message translates to:
-  /// **'Engine default'**
+  /// **'Automatic'**
   String get exportEngineDefault;
 
   /// No description provided for @exportMemoryBudgetFromSettings.
@@ -2075,7 +2267,7 @@ abstract class AppLocalizations {
   /// No description provided for @exportWhiteBackgroundDescription.
   ///
   /// In en, this message translates to:
-  /// **'White (engine default; no bridge override is available).'**
+  /// **'Solid white canvas fill.'**
   String get exportWhiteBackgroundDescription;
 
   /// No description provided for @exportIncludeBorders.
@@ -2093,7 +2285,7 @@ abstract class AppLocalizations {
   /// No description provided for @exportFlattenAnnotationsDescription.
   ///
   /// In en, this message translates to:
-  /// **'Render annotations into the output pixels.'**
+  /// **'Render annotations directly into the exported image.'**
   String get exportFlattenAnnotationsDescription;
 
   /// No description provided for @exportPhaseIdle.
@@ -2165,19 +2357,19 @@ abstract class AppLocalizations {
   /// No description provided for @exportEngineErrorWithDetail.
   ///
   /// In en, this message translates to:
-  /// **'The image engine reported: {detail}'**
+  /// **'Export error: {detail}'**
   String exportEngineErrorWithDetail(String detail);
 
   /// No description provided for @exportDestinationErrorWithDetail.
   ///
   /// In en, this message translates to:
-  /// **'The export destination reported: {detail}'**
+  /// **'Destination error: {detail}'**
   String exportDestinationErrorWithDetail(String detail);
 
   /// No description provided for @exportDestinationUnavailable.
   ///
   /// In en, this message translates to:
-  /// **'Export destinations are unavailable on this device; choose images or a destination that supports saving.'**
+  /// **'Export destinations are unavailable on this device.'**
   String get exportDestinationUnavailable;
 
   /// No description provided for @commonAccept.
@@ -2255,25 +2447,25 @@ abstract class AppLocalizations {
   /// No description provided for @seamEditorJoinDropdownItem.
   ///
   /// In en, this message translates to:
-  /// **'Join {number} · {status}'**
-  String seamEditorJoinDropdownItem(Object number, Object status);
+  /// **'Join {number} ({status})'**
+  String seamEditorJoinDropdownItem(int number, String status);
 
   /// No description provided for @seamEditorConfidenceEnabled.
   ///
   /// In en, this message translates to:
-  /// **'Confidence {confidence}% · enabled'**
+  /// **'Confidence {confidence}% (enabled)'**
   String seamEditorConfidenceEnabled(String confidence);
 
   /// No description provided for @seamEditorConfidenceDisabled.
   ///
   /// In en, this message translates to:
-  /// **'Confidence {confidence}% · disabled'**
+  /// **'Confidence {confidence}% (disabled)'**
   String seamEditorConfidenceDisabled(String confidence);
 
   /// No description provided for @seamEditorPairCropLabel.
   ///
   /// In en, this message translates to:
-  /// **'Pair crop {width}×{height} · source ({x}, {y})'**
+  /// **'Pair crop {width}×{height}, origin ({x}, {y})'**
   String seamEditorPairCropLabel(int width, int height, int x, int y);
 
   /// No description provided for @seamEditorReRunAlignment.
@@ -2291,19 +2483,19 @@ abstract class AppLocalizations {
   /// No description provided for @seamEditorSeamLoading.
   ///
   /// In en, this message translates to:
-  /// **'Loading source-local seam geometry…'**
+  /// **'Loading seam geometry…'**
   String get seamEditorSeamLoading;
 
   /// No description provided for @seamEditorSeamDrawGuide.
   ///
   /// In en, this message translates to:
-  /// **'Draw from anywhere in the overlap. The editor extends the polyline exactly to both horizontal edges.'**
+  /// **'Draw anywhere across the overlap. The seam extends automatically to both horizontal edges.'**
   String get seamEditorSeamDrawGuide;
 
   /// No description provided for @seamEditorSeamPathDisabled.
   ///
   /// In en, this message translates to:
-  /// **'This overlap is wider than the bounded preview; path editing is disabled for this crop.'**
+  /// **'This overlap is wider than the preview crop; path editing is unavailable for this join.'**
   String get seamEditorSeamPathDisabled;
 
   /// No description provided for @seamEditorStopEditingSeam.
@@ -2321,7 +2513,7 @@ abstract class AppLocalizations {
   /// No description provided for @seamEditorResetToAutomatic.
   ///
   /// In en, this message translates to:
-  /// **'Reset to Automatic'**
+  /// **'Reset to automatic'**
   String get seamEditorResetToAutomatic;
 
   /// No description provided for @seamEditorPixelNudge.
@@ -2329,6 +2521,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Pixel nudge'**
   String get seamEditorPixelNudge;
+
+  /// No description provided for @seamEditorNudgeHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Use arrow keys to nudge by 1 px, or Shift + arrow keys for 10 px.'**
+  String get seamEditorNudgeHint;
 
   /// No description provided for @seamEditorOffsetLabel.
   ///
@@ -2414,6 +2612,12 @@ abstract class AppLocalizations {
   /// **'Masks ({count})'**
   String seamEditorMasksLabel(int count);
 
+  /// No description provided for @seamEditorUndoMaskTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Undo mask edit (Ctrl+Z)'**
+  String get seamEditorUndoMaskTooltip;
+
   /// No description provided for @seamEditorClearAll.
   ///
   /// In en, this message translates to:
@@ -2429,7 +2633,7 @@ abstract class AppLocalizations {
   /// No description provided for @seamEditorMaskPosition.
   ///
   /// In en, this message translates to:
-  /// **'{type} ({x},{y}) {width}x{height}'**
+  /// **'{type} ({x}, {y}) {width}×{height}'**
   String seamEditorMaskPosition(
     String type,
     int x,
@@ -2447,7 +2651,7 @@ abstract class AppLocalizations {
   /// No description provided for @seamEditorNudgeBy.
   ///
   /// In en, this message translates to:
-  /// **'{label} by {amount}'**
+  /// **'{label} by {amount, plural, one{1 pixel} other{{amount} pixels}}'**
   String seamEditorNudgeBy(String label, int amount);
 
   /// No description provided for @seamEditorNudgeUp.
@@ -2477,7 +2681,7 @@ abstract class AppLocalizations {
   /// No description provided for @seamEditorNoticePreviewUpdated.
   ///
   /// In en, this message translates to:
-  /// **'Selected-pair preview updated.'**
+  /// **'Seam preview updated.'**
   String get seamEditorNoticePreviewUpdated;
 
   /// No description provided for @seamEditorNoticeJoinAccepted.
@@ -2549,7 +2753,7 @@ abstract class AppLocalizations {
   /// No description provided for @seamEditorEnableRejectedMessage.
   ///
   /// In en, this message translates to:
-  /// **'The engine rejected this alignment. Enabling it is a manual override and may produce an incorrect stitch.'**
+  /// **'Automatic alignment rejected this pair. Enabling it is a manual override and may produce a misaligned stitch.'**
   String get seamEditorEnableRejectedMessage;
 
   /// No description provided for @seamEditorEnableRejectedButton.
@@ -2606,17 +2810,47 @@ abstract class AppLocalizations {
   /// **'Undo'**
   String get annotationUndo;
 
+  /// No description provided for @annotationUndoShortcut.
+  ///
+  /// In en, this message translates to:
+  /// **'Undo (Ctrl+Z)'**
+  String get annotationUndoShortcut;
+
   /// No description provided for @annotationRedo.
   ///
   /// In en, this message translates to:
   /// **'Redo'**
   String get annotationRedo;
 
+  /// No description provided for @annotationRedoShortcut.
+  ///
+  /// In en, this message translates to:
+  /// **'Redo (Ctrl+Shift+Z)'**
+  String get annotationRedoShortcut;
+
   /// No description provided for @annotationSave.
   ///
   /// In en, this message translates to:
   /// **'Save annotations'**
   String get annotationSave;
+
+  /// No description provided for @annotationSaveShortcut.
+  ///
+  /// In en, this message translates to:
+  /// **'Save annotations (Ctrl+S)'**
+  String get annotationSaveShortcut;
+
+  /// No description provided for @annotationDelete.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete selected annotation'**
+  String get annotationDelete;
+
+  /// No description provided for @annotationZoomResetTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset zoom'**
+  String get annotationZoomResetTooltip;
 
   /// No description provided for @annotationSaveSuccess.
   ///
@@ -2633,7 +2867,7 @@ abstract class AppLocalizations {
   /// No description provided for @annotationImageOverlayUnavailable.
   ///
   /// In en, this message translates to:
-  /// **'Image overlays are unavailable on this platform.'**
+  /// **'Image overlays are unavailable on this device.'**
   String get annotationImageOverlayUnavailable;
 
   /// No description provided for @annotationImageOverlayCopyFailed.
@@ -2663,7 +2897,7 @@ abstract class AppLocalizations {
   /// No description provided for @annotationCanvasCreateFirstHint.
   ///
   /// In en, this message translates to:
-  /// **'Review and create the project before editing bounded annotation geometry.'**
+  /// **'Create the project before adding annotations.'**
   String get annotationCanvasCreateFirstHint;
 
   /// No description provided for @annotationPreviewUnavailable.
@@ -2675,7 +2909,7 @@ abstract class AppLocalizations {
   /// No description provided for @annotationPreviewLoadFailed.
   ///
   /// In en, this message translates to:
-  /// **'The project preview could not be loaded. Annotation geometry remains editable.'**
+  /// **'The project preview could not be loaded. Annotations remain editable.'**
   String get annotationPreviewLoadFailed;
 
   /// No description provided for @annotationPreviewLoadError.
@@ -2885,7 +3119,7 @@ abstract class AppLocalizations {
   /// No description provided for @annotationProjectAsset.
   ///
   /// In en, this message translates to:
-  /// **'Project asset: {path}'**
+  /// **'Overlay asset: {path}'**
   String annotationProjectAsset(String path);
 
   /// No description provided for @annotationChooseImage.
@@ -2927,19 +3161,19 @@ abstract class AppLocalizations {
   /// No description provided for @annotationDragCreateHint.
   ///
   /// In en, this message translates to:
-  /// **'Drag on the bounded preview to create. Select an annotation to drag it or pull its corner handle to resize.'**
+  /// **'Drag on the canvas to create. Choose Select to move, resize, or pan and zoom.'**
   String get annotationDragCreateHint;
 
   /// No description provided for @annotationLoadProjectHint.
   ///
   /// In en, this message translates to:
-  /// **'Load a created project to edit annotation geometry.'**
+  /// **'Open a saved project to edit annotations.'**
   String get annotationLoadProjectHint;
 
   /// No description provided for @annotationGeometryHelp.
   ///
   /// In en, this message translates to:
-  /// **'Geometry is stored in document pixels and rendered authoritatively by Rust.'**
+  /// **'Annotations are saved at full document resolution for export.'**
   String get annotationGeometryHelp;
 
   /// No description provided for @annotationPropertiesToggle.
@@ -2947,36 +3181,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Annotation properties'**
   String get annotationPropertiesToggle;
-
-  /// No description provided for @annotationImageUnsupportedFormat.
-  ///
-  /// In en, this message translates to:
-  /// **'Image overlays support PNG, JPEG, and WebP project assets. AVIF requires an available decoder.'**
-  String get annotationImageUnsupportedFormat;
-
-  /// No description provided for @annotationImageNoLongerAvailable.
-  ///
-  /// In en, this message translates to:
-  /// **'The selected image is no longer available.'**
-  String get annotationImageNoLongerAvailable;
-
-  /// No description provided for @annotationProjectDirectoryUnavailable.
-  ///
-  /// In en, this message translates to:
-  /// **'The project directory is unavailable.'**
-  String get annotationProjectDirectoryUnavailable;
-
-  /// No description provided for @annotationAssetDirectoryEscapes.
-  ///
-  /// In en, this message translates to:
-  /// **'The annotation asset directory escapes the project.'**
-  String get annotationAssetDirectoryEscapes;
-
-  /// No description provided for @annotationCopiedAssetEscapes.
-  ///
-  /// In en, this message translates to:
-  /// **'The copied annotation asset escapes the project.'**
-  String get annotationCopiedAssetEscapes;
 
   /// No description provided for @discoveryNoConfidentSequences.
   ///
@@ -2987,7 +3191,7 @@ abstract class AppLocalizations {
   /// No description provided for @discoveryNoConfidentSequencesMessage.
   ///
   /// In en, this message translates to:
-  /// **'Rust left these screenshots ungrouped so unrelated images are never combined automatically.'**
+  /// **'These screenshots were left ungrouped so unrelated images are never combined automatically.'**
   String get discoveryNoConfidentSequencesMessage;
 
   /// No description provided for @discoverySuggestedSequences.
@@ -2999,13 +3203,13 @@ abstract class AppLocalizations {
   /// No description provided for @discoverySuggestedSequencesHint.
   ///
   /// In en, this message translates to:
-  /// **'Select one visually ordered sequence to create or review.'**
+  /// **'Select a visually ordered sequence to create or review.'**
   String get discoverySuggestedSequencesHint;
 
   /// No description provided for @discoverySequenceCardTitle.
   ///
   /// In en, this message translates to:
-  /// **'Sequence {number} · {count} screenshots'**
+  /// **'Sequence {number} ({count, plural, one{1 screenshot} other{{count} screenshots}})'**
   String discoverySequenceCardTitle(int number, int count);
 
   /// No description provided for @discoveryConfidenceLabel.
@@ -3023,13 +3227,13 @@ abstract class AppLocalizations {
   /// No description provided for @discoveryNeedsManualReview.
   ///
   /// In en, this message translates to:
-  /// **'Needs manual review · {count}'**
+  /// **'Needs manual review ({count})'**
   String discoveryNeedsManualReview(int count);
 
   /// No description provided for @discoveryUngroupedDescription.
   ///
   /// In en, this message translates to:
-  /// **'These images were ambiguous or unrelated. They are excluded from every automatic project.'**
+  /// **'These images were ambiguous or unrelated and were excluded from automatic sequences.'**
   String get discoveryUngroupedDescription;
 
   /// No description provided for @discoveryReviewManually.
@@ -3053,7 +3257,7 @@ abstract class AppLocalizations {
   /// No description provided for @discoverySequenceSemantics.
   ///
   /// In en, this message translates to:
-  /// **'Sequence {number}, {count} screenshots, {confidence} percent confidence'**
+  /// **'Sequence {number}, {count, plural, one{1 screenshot} other{{count} screenshots}}, {confidence} percent confidence'**
   String discoverySequenceSemantics(int number, int count, int confidence);
 
   /// No description provided for @discoveryAssetDimensions.
@@ -3071,7 +3275,7 @@ abstract class AppLocalizations {
   /// No description provided for @projectBrowserIndexStatusFailedMessage.
   ///
   /// In en, this message translates to:
-  /// **'The recent-project index could not be restored.'**
+  /// **'The recent-project list could not be restored.'**
   String get projectBrowserIndexStatusFailedMessage;
 
   /// No description provided for @projectBrowserIndexStatusRebuildingTitle.
@@ -3083,7 +3287,7 @@ abstract class AppLocalizations {
   /// No description provided for @projectBrowserIndexStatusRebuildingMessage.
   ///
   /// In en, this message translates to:
-  /// **'The auxiliary index is being recreated from portable project folders. Project data remains unchanged.'**
+  /// **'Refreshing the recent-project list from saved project folders. Project files remain unchanged.'**
   String get projectBrowserIndexStatusRebuildingMessage;
 
   /// No description provided for @projectBrowserIndexStatusLoadingTitle.
@@ -3095,7 +3299,7 @@ abstract class AppLocalizations {
   /// No description provided for @projectBrowserIndexStatusLoadingMessage.
   ///
   /// In en, this message translates to:
-  /// **'Checking the application index before projects are restored.'**
+  /// **'Checking saved projects…'**
   String get projectBrowserIndexStatusLoadingMessage;
 
   /// No description provided for @dropImagesToImport.
@@ -3119,7 +3323,7 @@ abstract class AppLocalizations {
   /// No description provided for @importVideoStagingUnavailable.
   ///
   /// In en, this message translates to:
-  /// **'Recording staging is unavailable on this platform. Install the media tools or select screenshots manually.'**
+  /// **'Recording import is unavailable on this platform. Install the required media tools or select screenshots manually.'**
   String get importVideoStagingUnavailable;
 
   /// No description provided for @importVideoDirectStagingUnsupported.
@@ -3131,7 +3335,7 @@ abstract class AppLocalizations {
   /// No description provided for @importVideoBackendUnavailable.
   ///
   /// In en, this message translates to:
-  /// **'Desktop video import requires FFmpeg and FFprobe. Install both tools or configure STITCHER_FFMPEG and STITCHER_FFPROBE.'**
+  /// **'Desktop video import requires FFmpeg and FFprobe. Install both tools or set STITCHER_FFMPEG and STITCHER_FFPROBE.'**
   String get importVideoBackendUnavailable;
 
   /// No description provided for @importVideoSourceMissing.
@@ -3167,19 +3371,19 @@ abstract class AppLocalizations {
   /// No description provided for @advancedToolsMockupOpenProjectHint.
   ///
   /// In en, this message translates to:
-  /// **'Open or create a project to export a device mockup.'**
+  /// **'Open or create a project to preview and export a device mockup.'**
   String get advancedToolsMockupOpenProjectHint;
 
   /// No description provided for @advancedToolsMockupRequiresEngine.
   ///
   /// In en, this message translates to:
-  /// **'Connect the Rust image engine to export a device mockup.'**
+  /// **'Image processing is unavailable for mockup export.'**
   String get advancedToolsMockupRequiresEngine;
 
   /// No description provided for @advancedToolsMockupDestinationUnavailable.
   ///
   /// In en, this message translates to:
-  /// **'File export destination selection is unavailable on this platform.'**
+  /// **'File export destination selection is unavailable on this device.'**
   String get advancedToolsMockupDestinationUnavailable;
 
   /// No description provided for @advancedToolsMockupExported.
@@ -3221,7 +3425,7 @@ abstract class AppLocalizations {
   /// No description provided for @advancedToolsCloudNeedsProjectHint.
   ///
   /// In en, this message translates to:
-  /// **'Open or create a project to push or pull sync data.'**
+  /// **'Open or create a project to upload or download sync data.'**
   String get advancedToolsCloudNeedsProjectHint;
 
   /// No description provided for @advancedToolsCloudEndpointLabel.
@@ -3263,7 +3467,7 @@ abstract class AppLocalizations {
   /// No description provided for @advancedToolsPluginsConfigDescription.
   ///
   /// In en, this message translates to:
-  /// **'Enter your plugin catalog JSON URL and a session bearer token.'**
+  /// **'Enter your plugin catalog URL and a session bearer token.'**
   String get advancedToolsPluginsConfigDescription;
 
   /// No description provided for @advancedToolsConfiguredEndpoint.

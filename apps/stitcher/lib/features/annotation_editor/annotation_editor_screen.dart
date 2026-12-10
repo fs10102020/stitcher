@@ -4,7 +4,9 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 import 'package:stitcher/l10n/app_localizations.dart';
@@ -13,6 +15,7 @@ import 'package:stitcher_platform_api/stitcher_platform_api.dart';
 import 'package:stitcher_widgets/stitcher_widgets.dart';
 
 import '../../application/providers.dart';
+import '../../design/tokens.dart';
 import '../../design/widgets/app_scaffold.dart';
 
 final annotationToolProvider = StateProvider.autoDispose<AnnotationTool>((ref) {
@@ -274,9 +277,15 @@ class _AnnotationEditorScreenState
     setState(() => _selectedAnnotation = annotation?.copy());
   }
 
+  bool _isEditingText() {
+    final focused = FocusManager.instance.primaryFocus?.context;
+    return focused?.findAncestorWidgetOfExactType<EditableText>() != null;
+  }
+
   @override
   Widget build(BuildContext context) {
     final engine = ref.watch(stitchEngineProvider);
+    final memoryBudgetMiB = ref.watch(memoryBudgetMiBProvider);
     _engineForCleanup = engine;
     final strings = AppLocalizations.of(context);
     final activeTool = ref.watch(annotationToolProvider);
@@ -297,176 +306,252 @@ class _AnnotationEditorScreenState
     final propertiesPixelateBlockSize =
         selected?.pixelateBlockSize ?? _pixelateBlockSize;
 
-    return AppScaffold(
-      title: strings.annotationEditorTitle,
-      actions: [
-        IconButton(
-          tooltip: strings.annotationUndo,
-          onPressed: enabled ? () => _canvasKey.currentState?.undo() : null,
-          icon: const Icon(Icons.undo),
-        ),
-        IconButton(
-          tooltip: strings.annotationRedo,
-          onPressed: enabled ? () => _canvasKey.currentState?.redo() : null,
-          icon: const Icon(Icons.redo),
-        ),
-        IconButton(
-          key: const Key('annotation-save'),
-          tooltip: strings.annotationSave,
-          onPressed: enabled && !_saving ? () => _save(engine) : null,
-          icon: _saving
-              ? const SizedBox.square(
-                  dimension: 20,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : const Icon(Icons.save_outlined),
-        ),
-      ],
-      body: LayoutBuilder(
-        builder: (context, constraints) {
-          final expanded = constraints.maxWidth >= StitcherBreakpoints.expanded;
-          final canvas = _AnnotationCanvas(
-            key: _canvasKey,
-            engine: engine,
-            project: widget.project,
-            activeTool: activeTool,
-            activeColor: activeColor,
-            strokeWidth: strokeWidth,
-            fillColor: _fillEnabled ? _fillColor : null,
-            fontSize: _fontSize,
-            opacity: _opacity,
-            blurRadius: _blurRadius,
-            pixelateBlockSize: _pixelateBlockSize,
-            annotationText: _toolText[activeTool] ?? '',
-            imageAssetPath: _imageAssetPath,
-            previewImageProvider: widget.previewImageProvider,
-            onSelectionChanged: _onSelectionChanged,
-          );
-          final properties = _AnnotationProperties(
-            activeTool: propertiesTool,
-            enabled: enabled,
-            isSelection: selected != null,
-            selectionId: selected?.id,
-            strokeWidth: propertiesStrokeWidth,
-            opacity: propertiesOpacity,
-            fontSize: propertiesFontSize,
-            blurRadius: propertiesBlurRadius,
-            pixelateBlockSize: propertiesPixelateBlockSize,
-            fillEnabled: propertiesFillEnabled,
-            fillColor: propertiesFillColor,
-            text: propertiesText,
-            imageAssetPath: propertiesTool == AnnotationTool.imageOverlay
-                ? _imagePathFromAnnotationText(propertiesText) ??
-                      _imageAssetPath
-                : null,
-            pickingImage: _pickingImage,
-            onDelete: enabled && selected != null
-                ? () => _canvasKey.currentState?.removeSelected()
-                : null,
-            onStrokeWidthChanged: (value) {
-              if (selected != null) {
-                _canvasKey.currentState?.updateSelectedStrokeWidth(value);
-              } else {
-                ref.read(annotationStrokeWidthProvider.notifier).state = value;
+    return Shortcuts(
+      shortcuts: const {
+        SingleActivator(LogicalKeyboardKey.keyZ, control: true):
+            _AnnotationUndoIntent(),
+        SingleActivator(LogicalKeyboardKey.keyZ, control: true, shift: true):
+            _AnnotationRedoIntent(),
+        SingleActivator(LogicalKeyboardKey.keyY, control: true):
+            _AnnotationRedoIntent(),
+        SingleActivator(LogicalKeyboardKey.keyS, control: true):
+            _AnnotationSaveIntent(),
+        SingleActivator(LogicalKeyboardKey.delete): _AnnotationDeleteIntent(),
+        SingleActivator(LogicalKeyboardKey.backspace):
+            _AnnotationDeleteIntent(),
+        SingleActivator(LogicalKeyboardKey.escape): _AnnotationEscapeIntent(),
+      },
+      child: Actions(
+        actions: {
+          _AnnotationUndoIntent: CallbackAction<_AnnotationUndoIntent>(
+            onInvoke: (_) {
+              if (enabled && !_isEditingText()) {
+                _canvasKey.currentState?.undo();
               }
+              return null;
             },
-            onOpacityChanged: (value) {
-              if (selected != null) {
-                _canvasKey.currentState?.updateSelectedOpacity(value);
-              } else {
-                setState(() => _opacity = value);
+          ),
+          _AnnotationRedoIntent: CallbackAction<_AnnotationRedoIntent>(
+            onInvoke: (_) {
+              if (enabled && !_isEditingText()) {
+                _canvasKey.currentState?.redo();
               }
+              return null;
             },
-            onFontSizeChanged: (value) {
-              if (selected != null) {
-                _canvasKey.currentState?.updateSelectedFontSize(value);
-              } else {
-                setState(() => _fontSize = value);
+          ),
+          _AnnotationSaveIntent: CallbackAction<_AnnotationSaveIntent>(
+            onInvoke: (_) {
+              if (enabled && !_saving) {
+                unawaited(_save(engine));
               }
+              return null;
             },
-            onBlurRadiusChanged: (value) {
-              if (selected != null) {
-                _canvasKey.currentState?.updateSelectedBlurRadius(value);
-              } else {
-                setState(() => _blurRadius = value);
+          ),
+          _AnnotationDeleteIntent: CallbackAction<_AnnotationDeleteIntent>(
+            onInvoke: (_) {
+              if (enabled && !_isEditingText() && _selectedAnnotation != null) {
+                _canvasKey.currentState?.removeSelected();
               }
+              return null;
             },
-            onPixelateBlockSizeChanged: (value) {
-              if (selected != null) {
-                _canvasKey.currentState?.updateSelectedPixelateBlockSize(value);
-              } else {
-                setState(() => _pixelateBlockSize = value);
+          ),
+          _AnnotationEscapeIntent: CallbackAction<_AnnotationEscapeIntent>(
+            onInvoke: (_) {
+              _canvasKey.currentState?.clearSelection();
+              if (ref.read(annotationToolProvider) != AnnotationTool.none) {
+                ref.read(annotationToolProvider.notifier).state =
+                    AnnotationTool.none;
               }
+              return null;
             },
-            onFillEnabledChanged: (value) {
-              if (selected != null) {
-                _canvasKey.currentState?.updateSelectedFillColor(
-                  value ? propertiesFillColor : null,
-                );
-              } else {
-                setState(() => _fillEnabled = value);
-              }
-            },
-            onFillColorChanged: (value) {
-              if (selected != null) {
-                _canvasKey.currentState?.updateSelectedFillColor(value);
-              } else {
-                setState(() {
-                  _fillColor = value;
-                  _fillEnabled = true;
-                });
-              }
-            },
-            onTextChanged: (value) {
-              if (selected != null) {
-                _canvasKey.currentState?.updateSelectedText(value);
-              } else {
-                setState(() => _toolText[propertiesTool] = value);
-              }
-            },
-            onChooseImage: selected?.tool == AnnotationTool.imageOverlay
-                ? _replaceSelectedImage
-                : () async {
-                    final relativePath = await _pickAndCopyAnnotationImage();
-                    if (relativePath != null && mounted) {
-                      setState(() => _imageAssetPath = relativePath);
-                    }
-                  },
-          );
-          return Column(
-            children: [
-              _AnnotationToolbar(
-                activeTool: activeTool,
-                activeColor: selected?.color ?? activeColor,
-                enabled: enabled && !_pickingImage,
-                onToolSelected: _selectTool,
-                onColorSelected: (color) {
-                  ref.read(annotationColorProvider.notifier).state = color;
-                  if (selected != null) {
-                    _canvasKey.currentState?.updateSelectedColor(color);
-                  }
-                },
+          ),
+        },
+        child: Focus(
+          autofocus: true,
+          child: AppScaffold(
+            title: strings.annotationEditorTitle,
+            actions: [
+              IconButton(
+                tooltip: strings.annotationUndoShortcut,
+                onPressed: enabled
+                    ? () => _canvasKey.currentState?.undo()
+                    : null,
+                icon: const Icon(Icons.undo),
               ),
-              const Divider(height: 1),
-              if (!expanded)
-                _CompactAnnotationProperties(
-                  enabled: enabled,
-                  child: properties,
-                ),
-              Expanded(
-                child: expanded
-                    ? Row(
-                        children: [
-                          Expanded(child: canvas),
-                          const VerticalDivider(width: 1),
-                          SizedBox(width: 280, child: properties),
-                        ],
+              IconButton(
+                tooltip: strings.annotationRedoShortcut,
+                onPressed: enabled
+                    ? () => _canvasKey.currentState?.redo()
+                    : null,
+                icon: const Icon(Icons.redo),
+              ),
+              IconButton(
+                key: const Key('annotation-save'),
+                tooltip: strings.annotationSaveShortcut,
+                onPressed: enabled && !_saving ? () => _save(engine) : null,
+                icon: _saving
+                    ? const SizedBox.square(
+                        dimension: 20,
+                        child: CircularProgressIndicator(strokeWidth: 2),
                       )
-                    : canvas,
+                    : const Icon(Icons.save_outlined),
               ),
             ],
-          );
-        },
+            body: LayoutBuilder(
+              builder: (context, constraints) {
+                final expanded =
+                    constraints.maxWidth >= StitcherBreakpoints.expanded;
+                final canvas = _AnnotationCanvas(
+                  key: _canvasKey,
+                  engine: engine,
+                  project: widget.project,
+                  memoryBudgetMiB: memoryBudgetMiB,
+                  activeTool: activeTool,
+                  activeColor: activeColor,
+                  strokeWidth: strokeWidth,
+                  fillColor: _fillEnabled ? _fillColor : null,
+                  fontSize: _fontSize,
+                  opacity: _opacity,
+                  blurRadius: _blurRadius,
+                  pixelateBlockSize: _pixelateBlockSize,
+                  annotationText: _toolText[activeTool] ?? '',
+                  imageAssetPath: _imageAssetPath,
+                  previewImageProvider: widget.previewImageProvider,
+                  onSelectionChanged: _onSelectionChanged,
+                );
+                final properties = _AnnotationProperties(
+                  activeTool: propertiesTool,
+                  enabled: enabled,
+                  isSelection: selected != null,
+                  selectionId: selected?.id,
+                  strokeWidth: propertiesStrokeWidth,
+                  opacity: propertiesOpacity,
+                  fontSize: propertiesFontSize,
+                  blurRadius: propertiesBlurRadius,
+                  pixelateBlockSize: propertiesPixelateBlockSize,
+                  fillEnabled: propertiesFillEnabled,
+                  fillColor: propertiesFillColor,
+                  text: propertiesText,
+                  imageAssetPath: propertiesTool == AnnotationTool.imageOverlay
+                      ? _imagePathFromAnnotationText(propertiesText) ??
+                            _imageAssetPath
+                      : null,
+                  pickingImage: _pickingImage,
+                  onDelete: enabled && selected != null
+                      ? () => _canvasKey.currentState?.removeSelected()
+                      : null,
+                  onStrokeWidthChanged: (value) {
+                    if (selected != null) {
+                      _canvasKey.currentState?.updateSelectedStrokeWidth(value);
+                    } else {
+                      ref.read(annotationStrokeWidthProvider.notifier).state =
+                          value;
+                    }
+                  },
+                  onOpacityChanged: (value) {
+                    if (selected != null) {
+                      _canvasKey.currentState?.updateSelectedOpacity(value);
+                    } else {
+                      setState(() => _opacity = value);
+                    }
+                  },
+                  onFontSizeChanged: (value) {
+                    if (selected != null) {
+                      _canvasKey.currentState?.updateSelectedFontSize(value);
+                    } else {
+                      setState(() => _fontSize = value);
+                    }
+                  },
+                  onBlurRadiusChanged: (value) {
+                    if (selected != null) {
+                      _canvasKey.currentState?.updateSelectedBlurRadius(value);
+                    } else {
+                      setState(() => _blurRadius = value);
+                    }
+                  },
+                  onPixelateBlockSizeChanged: (value) {
+                    if (selected != null) {
+                      _canvasKey.currentState?.updateSelectedPixelateBlockSize(
+                        value,
+                      );
+                    } else {
+                      setState(() => _pixelateBlockSize = value);
+                    }
+                  },
+                  onFillEnabledChanged: (value) {
+                    if (selected != null) {
+                      _canvasKey.currentState?.updateSelectedFillColor(
+                        value ? propertiesFillColor : null,
+                      );
+                    } else {
+                      setState(() => _fillEnabled = value);
+                    }
+                  },
+                  onFillColorChanged: (value) {
+                    if (selected != null) {
+                      _canvasKey.currentState?.updateSelectedFillColor(value);
+                    } else {
+                      setState(() {
+                        _fillColor = value;
+                        _fillEnabled = true;
+                      });
+                    }
+                  },
+                  onTextChanged: (value) {
+                    if (selected != null) {
+                      _canvasKey.currentState?.updateSelectedText(value);
+                    } else {
+                      setState(() => _toolText[propertiesTool] = value);
+                    }
+                  },
+                  onChooseImage: selected?.tool == AnnotationTool.imageOverlay
+                      ? _replaceSelectedImage
+                      : () async {
+                          final relativePath =
+                              await _pickAndCopyAnnotationImage();
+                          if (relativePath != null && mounted) {
+                            setState(() => _imageAssetPath = relativePath);
+                          }
+                        },
+                );
+                return Column(
+                  children: [
+                    _AnnotationToolbar(
+                      activeTool: activeTool,
+                      activeColor: selected?.color ?? activeColor,
+                      enabled: enabled && !_pickingImage,
+                      onToolSelected: _selectTool,
+                      onColorSelected: (color) {
+                        ref.read(annotationColorProvider.notifier).state =
+                            color;
+                        if (selected != null) {
+                          _canvasKey.currentState?.updateSelectedColor(color);
+                        }
+                      },
+                    ),
+                    const Divider(height: 1),
+                    if (!expanded)
+                      _CompactAnnotationProperties(
+                        enabled: enabled,
+                        child: properties,
+                      ),
+                    Expanded(
+                      child: expanded
+                          ? Row(
+                              children: [
+                                Expanded(child: canvas),
+                                const VerticalDivider(width: 1),
+                                SizedBox(width: 280, child: properties),
+                              ],
+                            )
+                          : canvas,
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -549,7 +634,13 @@ class _ToolButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final strings = AppLocalizations.of(context);
+    final colors = Theme.of(context).colorScheme;
     final label = _toolLabel(tool, strings);
+    final foreground = !enabled
+        ? Theme.of(context).disabledColor
+        : selected
+        ? colors.onPrimaryContainer
+        : colors.onSurface;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 2),
       child: Tooltip(
@@ -562,15 +653,17 @@ class _ToolButton extends StatelessWidget {
           child: InkWell(
             key: Key('annotation-tool:${tool.name}'),
             onTap: enabled ? onPressed : null,
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: BorderRadius.circular(StitcherTokens.radiusControl),
             child: ConstrainedBox(
               constraints: const BoxConstraints(minWidth: 52, minHeight: 52),
               child: DecoratedBox(
                 decoration: BoxDecoration(
                   color: selected
-                      ? Theme.of(context).colorScheme.primaryContainer
+                      ? colors.primaryContainer
                       : Colors.transparent,
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: BorderRadius.circular(
+                    StitcherTokens.radiusControl,
+                  ),
                 ),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
@@ -580,15 +673,13 @@ class _ToolButton extends StatelessWidget {
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      Icon(
-                        _toolIcon(tool),
-                        size: 20,
-                        color: enabled ? null : Theme.of(context).disabledColor,
-                      ),
+                      Icon(_toolIcon(tool), size: 20, color: foreground),
                       const SizedBox(height: 2),
                       Text(
                         label,
-                        style: Theme.of(context).textTheme.labelSmall,
+                        style: Theme.of(
+                          context,
+                        ).textTheme.labelSmall?.copyWith(color: foreground),
                       ),
                     ],
                   ),
@@ -621,6 +712,7 @@ class _ColorButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Semantics(
       button: true,
       selected: selected,
@@ -637,14 +729,22 @@ class _ColorButton extends StatelessWidget {
               child: Container(
                 width: selected ? 30 : 24,
                 height: selected ? 30 : 24,
+                padding: selected ? const EdgeInsets.all(2) : EdgeInsets.zero,
                 decoration: BoxDecoration(
-                  color: enabled ? color : color.withAlpha(90),
                   shape: BoxShape.circle,
                   border: Border.all(
-                    color: selected
-                        ? Theme.of(context).colorScheme.onSurface
-                        : Theme.of(context).colorScheme.outlineVariant,
-                    width: selected ? 3 : 1,
+                    color: selected ? colors.primary : colors.outline,
+                    width: selected ? 2.5 : 1.5,
+                  ),
+                  color: selected ? colors.surface : null,
+                ),
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: enabled ? color : color.withAlpha(90),
+                    shape: BoxShape.circle,
+                    border: selected
+                        ? Border.all(color: colors.outline, width: 1)
+                        : null,
                   ),
                 ),
               ),
@@ -659,6 +759,7 @@ class _ColorButton extends StatelessWidget {
 class _AnnotationCanvas extends StatefulWidget {
   final StitchEngineGateway engine;
   final ProjectSummary? project;
+  final int memoryBudgetMiB;
   final AnnotationTool activeTool;
   final Color activeColor;
   final double strokeWidth;
@@ -676,6 +777,7 @@ class _AnnotationCanvas extends StatefulWidget {
     super.key,
     required this.engine,
     required this.project,
+    required this.memoryBudgetMiB,
     required this.activeTool,
     required this.activeColor,
     required this.strokeWidth,
@@ -694,9 +796,11 @@ class _AnnotationCanvas extends StatefulWidget {
   State<_AnnotationCanvas> createState() => _AnnotationCanvasState();
 }
 
-enum _CanvasInteraction { none, drawing, dragging, resizing }
+enum _CanvasInteraction { none, drawing, dragging, resizing, panning }
 
 class _AnnotationCanvasState extends State<_AnnotationCanvas> {
+  final TransformationController _transformController =
+      TransformationController();
   ProjectDescriptor? _descriptor;
   String? _previewPath;
   String? _error;
@@ -705,21 +809,30 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
   List<List<_EditorAnnotation>> _undoStack = [];
   List<List<_EditorAnnotation>> _redoStack = [];
   int _loadGeneration = 0;
+  int _previewGeneration = 0;
   _CanvasInteraction _interaction = _CanvasInteraction.none;
   _EditorAnnotation? _draft;
   String? _selectedId;
   Offset? _gestureStart;
+  Offset? _panLastGlobal;
   List<_EditorAnnotation>? _gestureBefore;
   _EditorAnnotation? _gestureOriginal;
+  double _displayScale = 1;
+  double _zoomScale = 1;
+  Size _viewportSize = Size.zero;
 
   bool get _ready =>
       widget.project != null &&
       widget.engine.availability == EngineAvailability.ready &&
       _descriptor != null;
 
+  double get _effectiveScreenScale =>
+      math.max(0.01, _displayScale * _zoomScale);
+
   @override
   void initState() {
     super.initState();
+    _transformController.addListener(_handleTransform);
     _loadProject();
   }
 
@@ -728,8 +841,54 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.project?.id != widget.project?.id ||
         !identical(oldWidget.engine, widget.engine)) {
+      _transformController.value = Matrix4.identity();
+      _zoomScale = 1;
       _loadProject();
+    } else if (oldWidget.memoryBudgetMiB != widget.memoryBudgetMiB &&
+        _descriptor != null &&
+        widget.project != null &&
+        widget.engine.availability == EngineAvailability.ready) {
+      unawaited(_loadPreview(widget.project!.id, _loadGeneration));
     }
+  }
+
+  @override
+  void dispose() {
+    _transformController.removeListener(_handleTransform);
+    _transformController.dispose();
+    super.dispose();
+  }
+
+  void _handleTransform() {
+    final next = _transformController.value.getMaxScaleOnAxis();
+    if (!next.isFinite || (next - _zoomScale).abs() < 0.001 || !mounted) return;
+    setState(() => _zoomScale = next.clamp(0.5, 4.0).toDouble());
+  }
+
+  void _zoomBy(double factor, {Offset? focalPoint}) {
+    final current = _transformController.value.getMaxScaleOnAxis();
+    if (!current.isFinite || current <= 0) return;
+    final next = (current * factor).clamp(0.5, 4.0).toDouble();
+    if ((next - current).abs() < 0.001) return;
+    final scaleFactor = next / current;
+    final focal =
+        focalPoint ?? Offset(_viewportSize.width / 2, _viewportSize.height / 2);
+    final nextMatrix = _transformController.value.clone();
+    final zoomAroundFocal = Matrix4.identity()
+      ..translateByDouble(focal.dx, focal.dy, 0, 1)
+      ..scaleByDouble(scaleFactor, scaleFactor, 1, 1)
+      ..translateByDouble(-focal.dx, -focal.dy, 0, 1);
+    _transformController.value = zoomAroundFocal * nextMatrix;
+  }
+
+  void _resetZoom() {
+    _transformController.value = Matrix4.identity();
+  }
+
+  void _handlePointerSignal(PointerSignalEvent event) {
+    if (event is! PointerScrollEvent || !event.scrollDelta.dy.isFinite) return;
+    final factor = event.scrollDelta.dy < 0 ? 1.15 : 1 / 1.15;
+    _zoomBy(factor, focalPoint: event.localPosition);
   }
 
   Future<void> _loadProject() async {
@@ -769,40 +928,7 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
           setState(() => _annotations = annotations);
         }
       }
-      try {
-        final preview = await widget.engine.requestPreviewPath(
-          project.id,
-          maxDimension: 4096,
-          includeAnnotations: false,
-        );
-        if (mounted && generation == _loadGeneration) {
-          setState(() => _previewPath = preview);
-        }
-      } on StitchEngineException catch (_) {
-        if (mounted && generation == _loadGeneration) {
-          setState(
-            () => _previewError = AppLocalizations.of(
-              context,
-            ).annotationPreviewLoadFailed,
-          );
-        }
-      } on EngineUnavailableException catch (_) {
-        if (mounted && generation == _loadGeneration) {
-          setState(
-            () => _previewError = AppLocalizations.of(
-              context,
-            ).composerEngineUnavailable,
-          );
-        }
-      } catch (_) {
-        if (mounted && generation == _loadGeneration) {
-          setState(
-            () => _previewError = AppLocalizations.of(
-              context,
-            ).annotationPreviewLoadFailed,
-          );
-        }
-      }
+      await _loadPreview(project.id, generation);
     } on StitchEngineException catch (_) {
       if (mounted && generation == _loadGeneration) {
         setState(
@@ -821,6 +947,56 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
         setState(
           () =>
               _error = AppLocalizations.of(context).annotationPreviewLoadError,
+        );
+      }
+    }
+  }
+
+  Future<void> _loadPreview(String projectId, int loadGeneration) async {
+    final previewGeneration = ++_previewGeneration;
+    try {
+      final preview = await widget.engine.requestPreviewPath(
+        projectId,
+        maxDimension: 4096,
+        includeAnnotations: false,
+        memoryBudgetMiB: widget.memoryBudgetMiB,
+      );
+      if (mounted &&
+          loadGeneration == _loadGeneration &&
+          previewGeneration == _previewGeneration) {
+        setState(() {
+          _previewPath = preview;
+          _previewError = null;
+        });
+      }
+    } on StitchEngineException catch (_) {
+      if (mounted &&
+          loadGeneration == _loadGeneration &&
+          previewGeneration == _previewGeneration) {
+        setState(
+          () => _previewError = AppLocalizations.of(
+            context,
+          ).annotationPreviewLoadFailed,
+        );
+      }
+    } on EngineUnavailableException catch (_) {
+      if (mounted &&
+          loadGeneration == _loadGeneration &&
+          previewGeneration == _previewGeneration) {
+        setState(
+          () => _previewError = AppLocalizations.of(
+            context,
+          ).composerEngineUnavailable,
+        );
+      }
+    } catch (_) {
+      if (mounted &&
+          loadGeneration == _loadGeneration &&
+          previewGeneration == _previewGeneration) {
+        setState(
+          () => _previewError = AppLocalizations.of(
+            context,
+          ).annotationPreviewLoadFailed,
         );
       }
     }
@@ -915,10 +1091,11 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
     widget.onSelectionChanged(null);
   }
 
-  void _onPanStart(Offset local, Size displaySize) {
+  void _onPanStart(Offset local, Offset global, Size displaySize) {
     if (!_ready) return;
     final point = _toDocument(local, displaySize);
     _gestureStart = point;
+    _panLastGlobal = global;
     _gestureBefore = _cloneList(_annotations);
     if (widget.activeTool == AnnotationTool.none) {
       final selected = _selectedId == null ? null : _findById(_selectedId!);
@@ -933,6 +1110,8 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
       if (hit != null) {
         _interaction = _CanvasInteraction.dragging;
         _gestureOriginal = hit.copy();
+      } else if (_zoomScale > 1.001) {
+        _interaction = _CanvasInteraction.panning;
       } else {
         _interaction = _CanvasInteraction.none;
       }
@@ -974,8 +1153,19 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
     setState(() {});
   }
 
-  void _onPanUpdate(Offset local, Size displaySize) {
+  void _onPanUpdate(Offset local, Offset global, Size displaySize) {
     if (!_ready || _gestureStart == null) return;
+    if (_interaction == _CanvasInteraction.panning) {
+      final previous = _panLastGlobal;
+      _panLastGlobal = global;
+      if (previous == null) return;
+      final delta = global - previous;
+      final next = _transformController.value.clone();
+      final translate = Matrix4.identity()
+        ..translateByDouble(delta.dx, delta.dy, 0, 1);
+      _transformController.value = translate * next;
+      return;
+    }
     final point = _toDocument(local, displaySize);
     if (_interaction == _CanvasInteraction.drawing) {
       final draft = _draft;
@@ -1037,6 +1227,7 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
     _interaction = _CanvasInteraction.none;
     _draft = null;
     _gestureStart = null;
+    _panLastGlobal = null;
     _gestureBefore = null;
     _gestureOriginal = null;
     setState(() {});
@@ -1070,13 +1261,19 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
   }
 
   _EditorAnnotation? _hitTest(Offset point) {
+    final hitPadding = math.max(14.0, 24.0 / _effectiveScreenScale);
     for (final annotation in _annotations.reversed) {
-      if (annotation.geometry.inflate(14).contains(point)) return annotation;
+      if (annotation.geometry.inflate(hitPadding).contains(point)) {
+        return annotation;
+      }
     }
     return null;
   }
 
-  bool _near(Offset left, Offset right) => (left - right).distance <= 18;
+  bool _near(Offset left, Offset right) {
+    final handleRadius = math.max(18.0, 24.0 / _effectiveScreenScale);
+    return (left - right).distance <= handleRadius;
+  }
 
   List<_EditorAnnotation> _cloneList(List<_EditorAnnotation> source) => [
     for (final annotation in source) annotation.copy(),
@@ -1097,9 +1294,12 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
   @override
   Widget build(BuildContext context) {
     final strings = AppLocalizations.of(context);
+    final colors = Theme.of(context).colorScheme;
+    final semantic = StitcherSemanticColors.of(context);
+    final textDirection = Directionality.of(context);
     if (!_ready) {
       return ColoredBox(
-        color: Theme.of(context).colorScheme.surfaceContainerLowest,
+        color: semantic.canvasMat,
         child: Center(
           child: _error == null
               ? StatusBanner(
@@ -1114,6 +1314,7 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
                           () => strings.composerEngineUnavailable,
                         ),
                   icon: Icons.edit_off_outlined,
+                  liveRegion: false,
                 )
               : StatusBanner(
                   title: strings.annotationCanvasUnavailable,
@@ -1129,9 +1330,10 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
         ? Offset.zero
         : Offset(descriptor.crop!.x.toDouble(), descriptor.crop!.y.toDouble());
     return ColoredBox(
-      color: Theme.of(context).colorScheme.surfaceContainerLowest,
+      color: semantic.canvasMat,
       child: LayoutBuilder(
         builder: (context, constraints) {
+          _viewportSize = constraints.biggest;
           final renderAnnotations = <_EditorAnnotation>[
             ..._annotations,
             if (_draft case final _EditorAnnotation draft) draft,
@@ -1146,18 +1348,26 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
                 available.height / descriptor.canvasHeight.toDouble().max(1),
               )
               .toDouble();
+          _displayScale = scale;
           final displaySize = Size(
             (descriptor.canvasWidth * scale).toDouble(),
             (descriptor.canvasHeight * scale).toDouble(),
           );
-          return Center(
+          final zoomed = (_zoomScale - 1.0).abs() > 0.01;
+          final canvasChild = Center(
             child: GestureDetector(
               key: const Key('annotation-canvas'),
               behavior: HitTestBehavior.opaque,
-              onPanStart: (details) =>
-                  _onPanStart(details.localPosition, displaySize),
-              onPanUpdate: (details) =>
-                  _onPanUpdate(details.localPosition, displaySize),
+              onPanStart: (details) => _onPanStart(
+                details.localPosition,
+                details.globalPosition,
+                displaySize,
+              ),
+              onPanUpdate: (details) => _onPanUpdate(
+                details.localPosition,
+                details.globalPosition,
+                displaySize,
+              ),
               onPanEnd: (_) => _onPanEnd(),
               child: SizedBox(
                 width: displaySize.width,
@@ -1167,29 +1377,37 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
-                      // Keep the bounded editor surface opaque while a file
-                      // preview is decoding or when a platform image loader
-                      // returns a transparent frame.
-                      const ColoredBox(color: Colors.white),
                       if (_previewPath case final String previewPath)
-                        Image(
-                          image:
-                              widget.previewImageProvider ??
-                              FileImage(File(previewPath)),
-                          fit: BoxFit.fill,
-                          errorBuilder: (context, error, stackTrace) =>
-                              ColoredBox(
-                                color: Colors.black12,
-                                child: Center(
-                                  child: Text(
-                                    strings.annotationPreviewUnavailable,
+                        Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            // Keep the bounded editor surface opaque
+                            // behind a decoded preview image.
+                            const ColoredBox(color: Colors.white),
+                            Image(
+                              image:
+                                  widget.previewImageProvider ??
+                                  FileImage(File(previewPath)),
+                              fit: BoxFit.fill,
+                              errorBuilder: (context, error, stackTrace) =>
+                                  ColoredBox(
+                                    color: colors.surfaceContainerLow,
+                                    child: Center(
+                                      child: Text(
+                                        strings.annotationPreviewUnavailable,
+                                        textAlign: TextAlign.center,
+                                        style: TextStyle(
+                                          color: colors.onSurface,
+                                        ),
+                                      ),
+                                    ),
                                   ),
-                                ),
-                              ),
+                            ),
+                          ],
                         )
                       else
                         ColoredBox(
-                          color: Colors.black12,
+                          color: colors.surfaceContainerLow,
                           child: Center(
                             child: _previewError == null
                                 ? const CircularProgressIndicator()
@@ -1198,6 +1416,7 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
                                     child: Text(
                                       _previewError!,
                                       textAlign: TextAlign.center,
+                                      style: TextStyle(color: colors.onSurface),
                                     ),
                                   ),
                           ),
@@ -1207,6 +1426,7 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
                             annotation.tool == AnnotationTool.blur ||
                             annotation.tool == AnnotationTool.pixelate)
                           _buildAnnotationVisual(
+                            context,
                             annotation,
                             scale,
                             cropOffset,
@@ -1214,10 +1434,11 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
                             _previewPath,
                             strings,
                           ),
-                        // Keep the vector body, effect outline, image border,
-                        // and selection handle at the annotation's z-order.
-                        // A single final CustomPaint would force every vector
-                        // above later image/effect annotations.
+                        // Keep the vector body, effect outline, image
+                        // border, and selection handle at the
+                        // annotation's z-order. A single final
+                        // CustomPaint would force every vector above
+                        // later image/effect annotations.
                         CustomPaint(
                           painter: _AnnotationPainter(
                             annotations: [annotation],
@@ -1228,6 +1449,11 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
                             documentHeight: descriptor.documentHeight
                                 .toDouble(),
                             cropOffset: cropOffset,
+                            textDirection: textDirection,
+                            zoomScale: _zoomScale,
+                            selectionOuterStroke: semantic.overlayOuterStroke,
+                            selectionInnerStroke: colors.primary,
+                            selectionHandleFill: colors.surface,
                           ),
                         ),
                       ],
@@ -1240,38 +1466,92 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
               ),
             ),
           );
+          return Stack(
+            children: [
+              Positioned.fill(
+                child: Listener(
+                  onPointerSignal: _handlePointerSignal,
+                  child: widget.activeTool == AnnotationTool.none
+                      ? InteractiveViewer(
+                          transformationController: _transformController,
+                          panEnabled: false,
+                          scaleEnabled: true,
+                          minScale: 0.5,
+                          maxScale: 4.0,
+                          boundaryMargin: const EdgeInsets.all(240),
+                          child: canvasChild,
+                        )
+                      : ClipRect(
+                          child: Transform(
+                            transform: _transformController.value,
+                            child: canvasChild,
+                          ),
+                        ),
+                ),
+              ),
+              if (zoomed)
+                PositionedDirectional(
+                  end: 12,
+                  bottom: 12,
+                  child: Tooltip(
+                    message: strings.annotationZoomResetTooltip,
+                    child: Material(
+                      color: colors.surface,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(
+                          StitcherTokens.radiusPanel,
+                        ),
+                        side: BorderSide(color: colors.outline),
+                      ),
+                      child: TextButton.icon(
+                        key: const Key('annotation-zoom-reset'),
+                        onPressed: _resetZoom,
+                        icon: const Icon(Icons.center_focus_strong, size: 18),
+                        label: Text(
+                          strings.composerZoom((_zoomScale * 100).round()),
+                          style: StitcherTypography.tabular(
+                            Theme.of(context).textTheme.labelMedium,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          );
         },
       ),
     );
   }
 
   Widget _buildImageOverlay(
+    BuildContext context,
     _EditorAnnotation annotation,
     double scale,
     Offset cropOffset,
+    ProjectDescriptor descriptor,
     AppLocalizations strings,
   ) {
-    final project = widget.project;
     final relativePath = _imagePathFromAnnotationText(annotation.text);
-    if (project == null ||
-        relativePath == null ||
-        !_isManagedAnnotationAssetPath(relativePath)) {
+    if (relativePath == null || !_isManagedAnnotationAssetPath(relativePath)) {
       return const SizedBox.shrink();
     }
+    final colors = Theme.of(context).colorScheme;
     final rect = annotation.geometry;
     final width = math.max(1, (rect.width * scale).round()).toInt();
     final height = math.max(1, (rect.height * scale).round()).toInt();
     final image = Image.file(
-      File(p.join(project.projectPath, relativePath)),
+      File(p.join(descriptor.projectPath, relativePath)),
       fit: BoxFit.fill,
       cacheWidth: width.clamp(1, 4096).toInt(),
       cacheHeight: height.clamp(1, 4096).toInt(),
       errorBuilder: (context, error, stackTrace) => ColoredBox(
-        color: Colors.black12,
+        color: colors.surfaceContainerLow,
         child: Center(
           child: Text(
             strings.annotationPreviewUnavailable,
             textAlign: TextAlign.center,
+            style: TextStyle(color: colors.onSurface),
           ),
         ),
       ),
@@ -1294,6 +1574,7 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
   }
 
   Widget _buildAnnotationVisual(
+    BuildContext context,
     _EditorAnnotation annotation,
     double scale,
     Offset cropOffset,
@@ -1302,7 +1583,14 @@ class _AnnotationCanvasState extends State<_AnnotationCanvas> {
     AppLocalizations strings,
   ) {
     if (annotation.tool == AnnotationTool.imageOverlay) {
-      return _buildImageOverlay(annotation, scale, cropOffset, strings);
+      return _buildImageOverlay(
+        context,
+        annotation,
+        scale,
+        cropOffset,
+        descriptor,
+        strings,
+      );
     }
     if (previewPath == null) return const SizedBox.shrink();
 
@@ -1436,15 +1724,18 @@ class _AnnotationProperties extends StatelessWidget {
         Row(
           children: [
             Expanded(
-              child: Text(
-                strings.annotationPropertiesTitle,
-                style: Theme.of(context).textTheme.titleMedium,
+              child: Semantics(
+                header: true,
+                child: Text(
+                  strings.annotationPropertiesTitle,
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
               ),
             ),
             if (isSelection && onDelete != null)
               IconButton(
                 key: const Key('annotation-delete'),
-                tooltip: strings.seamEditorDeleteMask,
+                tooltip: strings.annotationDelete,
                 onPressed: enabled ? onDelete : null,
                 icon: const Icon(Icons.delete_outline),
                 color: Theme.of(context).colorScheme.error,
@@ -1642,6 +1933,11 @@ class _AnnotationPainter extends CustomPainter {
   /// in document coordinates and are translated by this offset before
   /// painting onto the crop-local canvas.
   final Offset cropOffset;
+  final TextDirection textDirection;
+  final double zoomScale;
+  final Color selectionOuterStroke;
+  final Color selectionInnerStroke;
+  final Color selectionHandleFill;
 
   _AnnotationPainter({
     required this.annotations,
@@ -1651,6 +1947,11 @@ class _AnnotationPainter extends CustomPainter {
     required this.documentWidth,
     required this.documentHeight,
     required this.cropOffset,
+    required this.textDirection,
+    required this.zoomScale,
+    required this.selectionOuterStroke,
+    required this.selectionInnerStroke,
+    required this.selectionHandleFill,
   });
 
   @override
@@ -1688,7 +1989,9 @@ class _AnnotationPainter extends CustomPainter {
       canvas.translate(-center.dx, -center.dy);
     }
     _paintAnnotationBody(canvas, annotation, displayScale);
-    if (annotation.id == selectedId) _paintSelection(canvas, annotation);
+    if (annotation.id == selectedId) {
+      _paintSelection(canvas, annotation, displayScale * zoomScale);
+    }
     canvas.restore();
   }
 
@@ -1791,7 +2094,7 @@ class _AnnotationPainter extends CustomPainter {
           fontFamilyFallback: const ['NotoSansCJK'],
         ),
       ),
-      textDirection: TextDirection.ltr,
+      textDirection: textDirection,
     )..layout(maxWidth: annotation.geometry.width.max(1));
     painter.paint(canvas, annotation.geometry.topLeft);
   }
@@ -1816,11 +2119,13 @@ class _AnnotationPainter extends CustomPainter {
           fontFamilyFallback: const ['NotoSansCJK'],
         ),
       ),
-      textDirection: TextDirection.ltr,
+      textDirection: textDirection,
     )..layout(maxWidth: math.max(annotation.geometry.width, 1.0));
+    final charFactor = _hasWideScript(annotation.text) ? 1.05 : 0.7;
     final horizontalStep =
         (fontSize *
-                (math.max(annotation.text.characters.length, 1) * 0.7 + 2.0))
+                (math.max(annotation.text.characters.length, 1) * charFactor +
+                    2.0))
             .clamp(1, double.infinity)
             .toDouble();
     final verticalStep = (fontSize * 3.0).clamp(1, double.infinity).toDouble();
@@ -1871,21 +2176,35 @@ class _AnnotationPainter extends CustomPainter {
     );
   }
 
-  void _paintSelection(Canvas canvas, _EditorAnnotation annotation) {
-    final border = Paint()
-      ..color = Colors.lightBlueAccent
+  void _paintSelection(
+    Canvas canvas,
+    _EditorAnnotation annotation,
+    double screenScale,
+  ) {
+    final safeScale = math.max(0.01, screenScale);
+    final inflate = 4.0 / safeScale;
+    final strokeWidth = 2.0 / safeScale;
+    final haloWidth = 4.0 / safeScale;
+    final handleRadius = 7.0 / safeScale;
+    final selectionRect = annotation.geometry.inflate(inflate);
+    final outerBorder = Paint()
+      ..color = selectionOuterStroke
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 2;
-    canvas.drawRect(annotation.geometry.inflate(4), border);
-    final handle = Paint()
-      ..color = Colors.white
+      ..strokeWidth = haloWidth;
+    final innerBorder = Paint()
+      ..color = selectionInnerStroke
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = strokeWidth;
+    canvas
+      ..drawRect(selectionRect, outerBorder)
+      ..drawRect(selectionRect, innerBorder);
+    final handleFill = Paint()
+      ..color = selectionHandleFill
       ..style = PaintingStyle.fill;
-    final handleBorder = Paint()
-      ..color = Colors.lightBlueAccent
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2;
-    canvas.drawCircle(annotation.geometry.bottomRight, 7, handle);
-    canvas.drawCircle(annotation.geometry.bottomRight, 7, handleBorder);
+    canvas
+      ..drawCircle(annotation.geometry.bottomRight, handleRadius, outerBorder)
+      ..drawCircle(annotation.geometry.bottomRight, handleRadius, handleFill)
+      ..drawCircle(annotation.geometry.bottomRight, handleRadius, innerBorder);
   }
 
   void _paintEffectOutline(Canvas canvas, Rect rect) {
@@ -2249,6 +2568,33 @@ IconData _toolIcon(AnnotationTool tool) => switch (tool) {
   AnnotationTool.watermark => Icons.branding_watermark_outlined,
   AnnotationTool.generativeRemoval => Icons.auto_fix_high_outlined,
 };
+
+bool _hasWideScript(String text) {
+  for (final rune in text.runes) {
+    if (rune >= 0x2E80) return true;
+  }
+  return false;
+}
+
+class _AnnotationUndoIntent extends Intent {
+  const _AnnotationUndoIntent();
+}
+
+class _AnnotationRedoIntent extends Intent {
+  const _AnnotationRedoIntent();
+}
+
+class _AnnotationSaveIntent extends Intent {
+  const _AnnotationSaveIntent();
+}
+
+class _AnnotationDeleteIntent extends Intent {
+  const _AnnotationDeleteIntent();
+}
+
+class _AnnotationEscapeIntent extends Intent {
+  const _AnnotationEscapeIntent();
+}
 
 extension on double {
   double max(double other) => this > other ? this : other;

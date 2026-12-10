@@ -26,6 +26,7 @@ class IndexedProjectSummary {
 /// annotations, and export configuration remain owned by the Rust engine.
 class AppIndexRepository {
   AppIndexDatabase? _database;
+  AppIndexDatabase? _failedDatabase;
   final ApplicationIndexStorageService? _storage;
   final Map<String, IndexedProjectSummary> _memoryProjects = {};
   final Map<String, Object?> _memorySettings = {};
@@ -55,7 +56,21 @@ class AppIndexRepository {
       return;
     }
     if (_database == null && _storage == null) return;
-    await (_readiness ??= _openAndProbe());
+    await _ensureReadiness();
+  }
+
+  Future<void> _ensureReadiness() {
+    final existing = _readiness;
+    if (existing != null) return existing;
+    late final Future<void> attempt;
+    attempt = _openAndProbe().catchError((Object error, StackTrace stackTrace) {
+      if (identical(_readiness, attempt)) {
+        _readiness = null;
+      }
+      Error.throwWithStackTrace(error, stackTrace);
+    });
+    _readiness = attempt;
+    return attempt;
   }
 
   /// Closes a failed executor, quarantines the exact SQLite file set, and
@@ -100,37 +115,51 @@ class AppIndexRepository {
     try {
       await database.customSelect('SELECT 1').getSingle();
     } catch (_) {
-      // A delayed executor can fail after the Drift database object has been
-      // constructed. Do not leave that failed object attached to the
-      // repository while recovery is moving the SQLite file set. If close
-      // itself fails, retain the object so quarantineAndReopen() can retry the
-      // close before it asks the platform adapter to rename the files.
+      // A delayed executor (such as `LazyDatabase`) can fail during open and
+      // rethrow the same error from `close()`. Always detach `_database` so a
+      // direct `ensureReady()` retry can construct a fresh executor, while
+      // retaining any unclosed handle separately for `quarantineAndReopen()`
+      // and `close()` to retry closing before renaming SQLite files.
       if (openedDatabase != null && identical(_database, openedDatabase)) {
+        _database = null;
         try {
           await openedDatabase.close();
-          _database = null;
         } catch (_) {
-          // Quarantine will make a second, authoritative close attempt.
+          _failedDatabase = openedDatabase;
         }
       }
       rethrow;
+    }
+    final staleFailed = _failedDatabase;
+    if (staleFailed != null) {
+      _failedDatabase = null;
+      try {
+        await staleFailed.close();
+      } catch (_) {
+        // Best-effort cleanup of a previously failed delayed executor.
+      }
     }
   }
 
   Future<ApplicationIndexQuarantine> _quarantineAndReopen(
     ApplicationIndexStorageService storage,
   ) async {
-    final failedDatabase = _database;
+    final activeDatabase = _database;
+    final failedDatabase = _failedDatabase;
     _database = null;
+    _failedDatabase = null;
     _readiness = null;
-    try {
-      await failedDatabase?.close();
-    } catch (_) {
-      // The executor may never have opened. Quarantine is the authoritative
-      // recovery attempt and will report if a live handle still blocks rename.
+    for (final handle in [activeDatabase, failedDatabase]) {
+      if (handle == null) continue;
+      try {
+        await handle.close();
+      } catch (_) {
+        // The executor may never have opened. Quarantine is the authoritative
+        // recovery attempt and will report if a live handle still blocks rename.
+      }
     }
     final quarantine = await storage.quarantineApplicationIndex();
-    await (_readiness ??= _openAndProbe());
+    await _ensureReadiness();
     return quarantine;
   }
 
@@ -291,10 +320,7 @@ class AppIndexRepository {
       await database.batch((batch) {
         batch.insertAll(database.watchedFolders, [
           for (final path in normalized)
-            WatchedFoldersCompanion.insert(
-              path: path,
-              addedAtUtc: now,
-            ),
+            WatchedFoldersCompanion.insert(path: path, addedAtUtc: now),
         ]);
       });
     });
@@ -321,18 +347,20 @@ class AppIndexRepository {
       _memoryExportPresets[preset.id] = preset;
       return;
     }
-    await database.into(database.exportPresets).insertOnConflictUpdate(
-      ExportPresetsCompanion.insert(
-        id: preset.id,
-        name: preset.name,
-        format: preset.format.name,
-        quality: Value(preset.quality),
-        maxDimension: Value(preset.maxDimension),
-        sliceHeight: Value(preset.sliceHeight),
-        includeBorders: preset.includeBorders,
-        flattenAnnotations: preset.flattenAnnotations,
-      ),
-    );
+    await database
+        .into(database.exportPresets)
+        .insertOnConflictUpdate(
+          ExportPresetsCompanion.insert(
+            id: preset.id,
+            name: preset.name,
+            format: preset.format.name,
+            quality: Value(preset.quality),
+            maxDimension: Value(preset.maxDimension),
+            sliceHeight: Value(preset.sliceHeight),
+            includeBorders: preset.includeBorders,
+            flattenAnnotations: preset.flattenAnnotations,
+          ),
+        );
   }
 
   Future<void> deleteExportPreset(String id) async {
@@ -342,21 +370,36 @@ class AppIndexRepository {
       _memoryExportPresets.remove(id);
       return;
     }
-    await (database.delete(database.exportPresets)
-          ..where((table) => table.id.equals(id)))
-        .go();
+    await (database.delete(
+      database.exportPresets,
+    )..where((table) => table.id.equals(id))).go();
   }
 
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
+    _readiness = null;
     try {
       await _recovery;
     } catch (_) {
       // Disposal must still close whatever replacement executor was created.
     }
-    await _database?.close();
+    final activeDatabase = _database;
+    final failedDatabase = _failedDatabase;
     _database = null;
+    _failedDatabase = null;
+    try {
+      await activeDatabase?.close();
+    } catch (_) {
+      // Best-effort close on teardown.
+    }
+    if (failedDatabase != null && !identical(failedDatabase, activeDatabase)) {
+      try {
+        await failedDatabase.close();
+      } catch (_) {
+        // A delayed executor whose open failed will rethrow on close().
+      }
+    }
   }
 
   ExportPreset _mapPreset(ExportPresetRow row) {

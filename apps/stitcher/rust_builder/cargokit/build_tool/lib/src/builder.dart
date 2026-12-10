@@ -125,17 +125,19 @@ class RustBuilder {
   ) {
     final toolchain = _toolchain;
     final offline = Platform.environment['CARGOKIT_OFFLINE'] == '1';
-    if (rustup.installedTargets(toolchain) == null) {
+    var installedTargets = _installedTargetsForToolchain(rustup, toolchain);
+    if (installedTargets == null) {
       if (offline) {
         throw BuildException(
-            'Cargokit offline mode requires the Rust toolchain to be prepared.');
+            'Cargokit offline mode requires the Rust toolchain to be prepared: $toolchain');
       }
       rustup.installToolchain(toolchain);
+      installedTargets = _installedTargetsForToolchain(rustup, toolchain);
     }
     if (toolchain == 'nightly') {
       rustup.installRustSrcForNightly();
     }
-    if (!rustup.installedTargets(toolchain)!.contains(target.rust)) {
+    if (installedTargets == null || !installedTargets.contains(target.rust)) {
       if (offline) {
         throw BuildException(
             'Cargokit offline mode requires the Rust target to be prepared: ${target.rust}');
@@ -154,7 +156,70 @@ class RustBuilder {
   CargoBuildOptions? get _buildOptions =>
       environment.crateOptions.cargo[environment.configuration];
 
-  String get _toolchain => _buildOptions?.toolchain.name ?? 'stable';
+  String get _toolchain =>
+      _buildOptions?.toolchain.name ??
+      _readRustToolchainChannel(environment.manifestDir) ??
+      'stable';
+
+  static List<String>? _installedTargetsForToolchain(
+    Rustup rustup,
+    String toolchain,
+  ) {
+    final cached = rustup.installedTargets(toolchain);
+    if (cached != null) return cached;
+    // Rustup.installedTargets only enumerates stable/beta/nightly channels;
+    // query rustup directly for version-pinned channels from rust-toolchain.toml.
+    final executable = Rustup.executablePath() ?? 'rustup';
+    final result = Process.runSync(
+      executable,
+      ['target', 'list', '--toolchain', toolchain, '--installed'],
+    );
+    if (result.exitCode != 0) return null;
+    return result.stdout
+        .toString()
+        .split('\n')
+        .map((line) => line.trim())
+        .where((line) => line.isNotEmpty)
+        .toList(growable: false);
+  }
+
+  static String? _readRustToolchainChannel(String manifestDir) {
+    var current = Directory(manifestDir).absolute;
+    for (var depth = 0; depth < 8; depth++) {
+      final tomlFile = File(path.join(current.path, 'rust-toolchain.toml'));
+      if (tomlFile.existsSync()) {
+        final channel = _parseRustToolchainToml(tomlFile.readAsStringSync());
+        if (channel != null) return channel;
+      }
+      final legacyFile = File(path.join(current.path, 'rust-toolchain'));
+      if (legacyFile.existsSync()) {
+        final content = legacyFile.readAsStringSync().trim();
+        if (content.isNotEmpty && !content.contains('\n')) {
+          return content;
+        }
+        final channel = _parseRustToolchainToml(content);
+        if (channel != null) return channel;
+      }
+      final parent = current.parent;
+      if (parent.path == current.path) break;
+      current = parent;
+    }
+    return null;
+  }
+
+  static String? _parseRustToolchainToml(String contents) {
+    for (final rawLine in contents.split(RegExp(r'\r?\n'))) {
+      final line = rawLine.split('#').first.trim();
+      final match = RegExp(
+        r'''^channel\s*=\s*["']([^"']+)["']$''',
+      ).firstMatch(line);
+      if (match != null) {
+        final value = match.group(1)?.trim();
+        if (value != null && value.isNotEmpty) return value;
+      }
+    }
+    return null;
+  }
 
   /// Returns the path of directory containing build artifacts.
   Future<String> build() async {

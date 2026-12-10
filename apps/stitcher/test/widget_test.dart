@@ -27,9 +27,9 @@ void main() {
   testWidgets('home shell switches between phone and desktop navigation', (
     tester,
   ) async {
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-
-    await tester.binding.setSurfaceSize(const Size(500, 800));
+    addTearDown(tester.view.reset);
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(500, 800);
     await _pump(
       tester,
       child: const HomeShell(),
@@ -37,66 +37,88 @@ void main() {
     );
     expect(find.byType(NavigationBar), findsOneWidget);
     expect(find.byType(NavigationRail), findsNothing);
+    expect(find.byType(FloatingActionButton), findsOneWidget);
+    expect(find.byKey(const Key('home-new-project-action')), findsNothing);
 
-    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    tester.view.physicalSize = const Size(1280, 800);
     await tester.pumpAndSettle();
     expect(find.byType(NavigationRail), findsOneWidget);
     expect(find.byType(NavigationBar), findsNothing);
+    expect(find.byType(FloatingActionButton), findsNothing);
+    expect(find.byKey(const Key('home-new-project-action')), findsOneWidget);
   });
 
   testWidgets('manual import exposes an accessible image picker target', (
     tester,
   ) async {
     final semantics = tester.ensureSemantics();
+    try {
+      await _pump(
+        tester,
+        child: const ManualImportScreen(),
+        engine: _MockGateway(EngineAvailability.unavailable),
+      );
 
-    await _pump(
-      tester,
-      child: const ManualImportScreen(),
-      engine: _MockGateway(EngineAvailability.unavailable),
-    );
-
-    expect(find.bySemanticsLabel('Select screenshot images'), findsOneWidget);
-    expect(find.text('Project creation unavailable'), findsOneWidget);
-    semantics.dispose();
+      expect(find.bySemanticsLabel('Select screenshot images'), findsOneWidget);
+      expect(find.text('Project creation unavailable'), findsOneWidget);
+    } finally {
+      semantics.dispose();
+    }
   });
 
   testWidgets('Ctrl+N opens manual import with an accessible target', (
     tester,
   ) async {
+    addTearDown(tester.view.reset);
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(390, 844);
     final semantics = tester.ensureSemantics();
-    await tester.binding.setSurfaceSize(const Size(390, 844));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
+    try {
+      await _pump(
+        tester,
+        child: const HomeShell(),
+        engine: _MockGateway(EngineAvailability.unavailable),
+      );
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.control);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyN);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.control);
+      await tester.pumpAndSettle();
 
-    await _pump(
-      tester,
-      child: const HomeShell(),
-      engine: _MockGateway(EngineAvailability.unavailable),
-    );
-    await tester.sendKeyDownEvent(LogicalKeyboardKey.control);
-    await tester.sendKeyEvent(LogicalKeyboardKey.keyN);
-    await tester.sendKeyUpEvent(LogicalKeyboardKey.control);
-    await tester.pumpAndSettle();
-
-    expect(find.text('Choose screenshots in document order'), findsOneWidget);
-    expect(find.bySemanticsLabel('Select screenshot images'), findsOneWidget);
-    semantics.dispose();
+      expect(find.text('Choose screenshots in document order'), findsOneWidget);
+      expect(find.bySemanticsLabel('Select screenshot images'), findsOneWidget);
+    } finally {
+      semantics.dispose();
+    }
   });
 
   testWidgets(
     'settings stays usable with large text at phone and desktop sizes',
     (tester) async {
-      addTearDown(() => tester.binding.setSurfaceSize(null));
+      addTearDown(tester.view.reset);
+      tester.view.devicePixelRatio = 1.0;
       for (final size in const [Size(390, 844), Size(1280, 800)]) {
-        await tester.binding.setSurfaceSize(size);
+        tester.view.physicalSize = size;
         await _pump(
           tester,
-          child: const Material(
-            child: MediaQuery(
-              data: MediaQueryData(textScaler: TextScaler.linear(2)),
-              child: SettingsScreen(embedded: true),
+          child: Material(
+            key: ValueKey('settings-large-text-$size'),
+            child: Builder(
+              builder: (context) => MediaQuery(
+                data: MediaQuery.of(
+                  context,
+                ).copyWith(textScaler: const TextScaler.linear(2)),
+                child: const SettingsScreen(embedded: true),
+              ),
             ),
           ),
           engine: _MockGateway(EngineAvailability.unavailable),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Appearance'), findsOneWidget);
+        await tester.scrollUntilVisible(
+          find.text('Storage'),
+          200,
+          scrollable: find.byType(Scrollable).first,
         );
         expect(find.text('Storage'), findsOneWidget);
         expect(tester.takeException(), isNull);
@@ -458,14 +480,24 @@ class _MockGateway implements StitchEngineGateway {
   }) => exportEvents.stream;
 
   @override
-  Future<MockupExportReceipt> exportProjectMockup(
+  Future<MockupExportReceipt> requestMockupPreview(
+    String projectId, {
+    required String presetId,
+    MockupFitMode fitMode = MockupFitMode.coverTop,
+    bool includeAnnotations = true,
+    int maxDimension = mockupPreviewMaxDimension,
+    int? memoryBudgetMiB,
+  }) => Future<MockupExportReceipt>.error(UnimplementedError());
+
+  @override
+  Stream<MockupOperationUpdate> exportProjectMockup(
     String projectId, {
     required String mockupId,
     required String outputPath,
     MockupFitMode fitMode = MockupFitMode.coverTop,
     bool includeAnnotations = true,
     int? memoryBudgetMiB,
-  }) => Future<MockupExportReceipt>.error(UnimplementedError());
+  }) => const Stream.empty();
 
   @override
   Future<String> requestDiscoveryThumbnail(
@@ -478,6 +510,7 @@ class _MockGateway implements StitchEngineGateway {
     String projectId, {
     int maxDimension = 4096,
     bool includeAnnotations = true,
+    int? memoryBudgetMiB,
   }) async => '/tmp/preview-$projectId.png';
 
   @override
@@ -505,11 +538,11 @@ class _MockGateway implements StitchEngineGateway {
   ) => Future<ProjectDescriptor>.error(UnimplementedError());
 
   @override
-  Future<SeamUpdateResult> updateSeam(
+  Future<ProjectDescriptor> updateSeam(
     String projectId,
     String seamId,
     SeamAdjustment adjustment,
-  ) => Future<SeamUpdateResult>.error(UnimplementedError());
+  ) => Future<ProjectDescriptor>.error(UnimplementedError());
 
   @override
   Future<ProjectDescriptor> reanalyzeJoin(
@@ -542,14 +575,16 @@ class _MockGateway implements StitchEngineGateway {
   ) => Future<ProjectDescriptor>.error(UnimplementedError());
 
   @override
-  Future<void> setCompositionMode(String projectId, CompositionMode mode) =>
-      Future<void>.error(UnimplementedError());
+  Future<ProjectDescriptor> setCompositionMode(
+    String projectId,
+    CompositionMode mode,
+  ) => Future<ProjectDescriptor>.error(UnimplementedError());
 
   @override
-  Future<void> setFloatingControlMode(
+  Future<ProjectDescriptor> setFloatingControlMode(
     String projectId,
     FloatingControlMode mode,
-  ) => Future<void>.error(UnimplementedError());
+  ) => Future<ProjectDescriptor>.error(UnimplementedError());
 
   @override
   Future<ProjectDescriptor> setExportSettings(

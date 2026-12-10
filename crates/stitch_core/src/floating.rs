@@ -25,13 +25,18 @@ pub struct ReconstructedRegion {
     pub pixels: RgbaImage,
 }
 
-/// Reconstructs floating-control masks from the clearest aligned frame that
-/// fully covers the same document region without an ignore/floating mask.
+/// Reconstructs floating-control masks from aligned frames that cover the same
+/// document region without an ignore/floating mask.
 ///
-/// Candidate pixels are requested one region at a time through
-/// `load_region`, so callers can keep full-resolution decoding bounded instead
-/// of retaining whole frames. `Keep` masks always win: removable masks are
-/// subtracted from them at the rectangle level before reconstruction.
+/// Prefers the clearest single candidate that fully covers a target rectangle;
+/// when no single candidate covers 100% of the mask (e.g. a wide bar split
+/// across adjacent scroll overlaps), subdivides the target rectangle cleanly
+/// across multiple non-overlapping candidates.
+///
+/// Candidate pixels are requested one region at a time through `load_region`,
+/// so callers can keep full-resolution decoding bounded instead of retaining
+/// whole frames. `Keep` masks always win: removable masks are subtracted from
+/// them at the rectangle level before reconstruction.
 pub fn reconstruct_obscured_regions<E, F>(
     owner_document_origin: (i64, i64),
     masks: &[MaskRegion],
@@ -77,6 +82,7 @@ where
         })
         .collect();
 
+    let mut output = Vec::with_capacity(regions.len());
     for region in &mut regions {
         for (candidate_index, candidate) in candidates.iter().enumerate() {
             if !candidate_can_reconstruct(
@@ -109,18 +115,267 @@ where
             region.score = Some(score);
             region.pixels = Some(image);
         }
-    }
 
-    Ok(regions
-        .into_iter()
-        .filter_map(|region| {
-            region.pixels.map(|pixels| ReconstructedRegion {
+        if let Some(pixels) = region.pixels.take() {
+            output.push(ReconstructedRegion {
                 document_x: region.document_x,
                 document_y: region.document_y,
                 pixels,
-            })
-        })
-        .collect())
+            });
+        } else {
+            // Fallback: reconstruct from multiple partial candidates without
+            // overlapping emitted sub-rectangles.
+            let partial = reconstruct_partial_region(
+                (
+                    region.document_x,
+                    region.document_y,
+                    region.width,
+                    region.height,
+                ),
+                candidates,
+                &mut load_region,
+            )?;
+            output.extend(partial);
+        }
+    }
+
+    Ok(output)
+}
+
+type RectU32 = (u32, u32, u32, u32);
+
+fn reconstruct_partial_region<E, F>(
+    region: (i64, i64, u32, u32),
+    candidates: &[ReconstructionCandidate<'_>],
+    load_region: &mut F,
+) -> Result<Vec<ReconstructedRegion>, E>
+where
+    F: FnMut(usize, u32, u32, u32, u32) -> Result<RgbaImage, E>,
+{
+    const MAX_PARTIAL_PIECES: usize = 64;
+    let (region_x, region_y, region_w, region_h) = region;
+    if region_w == 0 || region_h == 0 || candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // Precompute each candidate's clean region-local rectangles.
+    let mut candidate_clean: Vec<(usize, Vec<RectU32>)> = Vec::new();
+    for (candidate_index, candidate) in candidates.iter().enumerate() {
+        let Some(local_intersection) = intersect_doc_rect_to_region_local(
+            region,
+            (
+                candidate.document_x,
+                candidate.document_y,
+                candidate.width,
+                candidate.height,
+            ),
+        ) else {
+            continue;
+        };
+
+        let cand_keeps: Vec<RectU32> = candidate
+            .excluded_regions
+            .iter()
+            .filter(|mask| mask.mask_type == MaskType::Keep && mask.width > 0 && mask.height > 0)
+            .map(|mask| (mask.x, mask.y, mask.width, mask.height))
+            .collect();
+        let mut exclusions_in_region: Vec<RectU32> = Vec::new();
+        for mask in candidate.excluded_regions {
+            if !matches!(mask.mask_type, MaskType::FloatingControl | MaskType::Ignore)
+                || mask.width == 0
+                || mask.height == 0
+            {
+                continue;
+            }
+            for (ex, ey, ew, eh) in
+                subtract_rects((mask.x, mask.y, mask.width, mask.height), &cand_keeps)
+            {
+                let mask_doc = (
+                    candidate.document_x.saturating_add(i64::from(ex)),
+                    candidate.document_y.saturating_add(i64::from(ey)),
+                    ew,
+                    eh,
+                );
+                if let Some(clipped) = intersect_doc_rect_to_region_local(region, mask_doc) {
+                    exclusions_in_region.push(clipped);
+                }
+            }
+        }
+        let clean = subtract_rects(local_intersection, &exclusions_in_region);
+        if !clean.is_empty() {
+            candidate_clean.push((candidate_index, clean));
+        }
+    }
+
+    if candidate_clean.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut uncovered = vec![(0u32, 0u32, region_w, region_h)];
+    let mut pieces = Vec::new();
+
+    while let Some(target) = uncovered.first().copied() {
+        if pieces.len() >= MAX_PARTIAL_PIECES {
+            break;
+        }
+        let mut best_area = 0u64;
+        let mut best_matches: Vec<(usize, RectU32)> = Vec::new();
+        for (candidate_index, clean_rects) in &candidate_clean {
+            for &clean in clean_rects {
+                let Some(overlap) = intersect_u32_rects(target, clean) else {
+                    continue;
+                };
+                let area = u64::from(overlap.2) * u64::from(overlap.3);
+                if area > best_area {
+                    best_area = area;
+                    best_matches.clear();
+                    best_matches.push((*candidate_index, overlap));
+                } else if area == best_area && area > 0 {
+                    best_matches.push((*candidate_index, overlap));
+                }
+            }
+        }
+        if best_matches.is_empty() {
+            uncovered.remove(0);
+            continue;
+        }
+
+        let mut chosen: Option<(RectU32, f64, RgbaImage)> = None;
+        for (candidate_index, piece) in best_matches {
+            let candidate = &candidates[candidate_index];
+            let doc_x = region_x.saturating_add(i64::from(piece.0));
+            let doc_y = region_y.saturating_add(i64::from(piece.1));
+            let source_x = (doc_x - candidate.document_x) as u32;
+            let source_y = (doc_y - candidate.document_y) as u32;
+            let image = load_region(candidate_index, source_x, source_y, piece.2, piece.3)?;
+            if image.width() != piece.2 || image.height() != piece.3 {
+                continue;
+            }
+            let score = local_detail_score(&image, 0, 0, piece.2, piece.3);
+            if chosen
+                .as_ref()
+                .is_none_or(|(_, current_score, _)| score > *current_score)
+            {
+                chosen = Some((piece, score, image));
+            }
+        }
+
+        let Some((piece, _, pixels)) = chosen else {
+            uncovered.remove(0);
+            continue;
+        };
+        pieces.push(ReconstructedRegion {
+            document_x: region_x.saturating_add(i64::from(piece.0)),
+            document_y: region_y.saturating_add(i64::from(piece.1)),
+            pixels,
+        });
+        let mut next_uncovered = Vec::new();
+        for rect in uncovered {
+            next_uncovered.extend(subtract_rects(rect, &[piece]));
+        }
+        uncovered = next_uncovered;
+    }
+
+    Ok(pieces)
+}
+
+fn intersect_doc_rect_to_region_local(
+    region: (i64, i64, u32, u32),
+    other: (i64, i64, u32, u32),
+) -> Option<(u32, u32, u32, u32)> {
+    let left = region.0.max(other.0);
+    let top = region.1.max(other.1);
+    let right = region
+        .0
+        .saturating_add(i64::from(region.2))
+        .min(other.0.saturating_add(i64::from(other.2)));
+    let bottom = region
+        .1
+        .saturating_add(i64::from(region.3))
+        .min(other.1.saturating_add(i64::from(other.3)));
+    if right <= left || bottom <= top {
+        return None;
+    }
+    Some((
+        (left - region.0) as u32,
+        (top - region.1) as u32,
+        (right - left) as u32,
+        (bottom - top) as u32,
+    ))
+}
+
+fn intersect_u32_rects(
+    a: (u32, u32, u32, u32),
+    b: (u32, u32, u32, u32),
+) -> Option<(u32, u32, u32, u32)> {
+    let left = a.0.max(b.0);
+    let top = a.1.max(b.1);
+    let right = a.0.saturating_add(a.2).min(b.0.saturating_add(b.2));
+    let bottom = a.1.saturating_add(a.3).min(b.1.saturating_add(b.3));
+    if right <= left || bottom <= top {
+        return None;
+    }
+    Some((left, top, right - left, bottom - top))
+}
+
+/// Composites a reconstructed patch onto `canvas` in linear light with a smooth
+/// cosine feather across the inner `feather_px` border of the patch.
+/// `canvas_origin` is the document-space coordinate of `canvas`'s `(0, 0)` pixel.
+pub fn blend_reconstructed_region_feathered(
+    canvas: &mut RgbaImage,
+    canvas_origin: (i64, i64),
+    region: &ReconstructedRegion,
+    feather_px: u32,
+) {
+    let rw = region.pixels.width();
+    let rh = region.pixels.height();
+    let cw = canvas.width();
+    let ch = canvas.height();
+    if rw == 0 || rh == 0 || cw == 0 || ch == 0 {
+        return;
+    }
+    let feather = feather_px.min(rw / 2).min(rh / 2);
+    for py in 0..rh {
+        let cy = region.document_y.saturating_add(i64::from(py)) - canvas_origin.1;
+        if !(0..i64::from(ch)).contains(&cy) {
+            continue;
+        }
+        let dy_edge = py.min(rh - 1 - py);
+        for px in 0..rw {
+            let cx = region.document_x.saturating_add(i64::from(px)) - canvas_origin.0;
+            if !(0..i64::from(cw)).contains(&cx) {
+                continue;
+            }
+            let src = region.pixels.get_pixel(px, py).0;
+            let dist = dy_edge.min(px).min(rw - 1 - px);
+            if feather == 0 || dist >= feather {
+                canvas.put_pixel(cx as u32, cy as u32, image::Rgba(src));
+                continue;
+            }
+            let t = f64::from(dist + 1) / f64::from(feather + 1);
+            let w = 0.5 - 0.5 * (std::f64::consts::PI * t).cos();
+            let inv = 1.0 - w;
+            let dst = canvas.get_pixel(cx as u32, cy as u32).0;
+            let blended = [
+                stitch_formats::linear_to_srgb(
+                    stitch_formats::srgb_to_linear(src[0]) * w
+                        + stitch_formats::srgb_to_linear(dst[0]) * inv,
+                ),
+                stitch_formats::linear_to_srgb(
+                    stitch_formats::srgb_to_linear(src[1]) * w
+                        + stitch_formats::srgb_to_linear(dst[1]) * inv,
+                ),
+                stitch_formats::linear_to_srgb(
+                    stitch_formats::srgb_to_linear(src[2]) * w
+                        + stitch_formats::srgb_to_linear(dst[2]) * inv,
+                ),
+                (f64::from(src[3]) * w + f64::from(dst[3]) * inv)
+                    .round()
+                    .clamp(0.0, 255.0) as u8,
+            ];
+            canvas.put_pixel(cx as u32, cy as u32, image::Rgba(blended));
+        }
+    }
 }
 
 /// Subtracts every `removals` rectangle from `subject`, returning the
@@ -338,26 +593,81 @@ pub fn classify_tiles(
     let expected_is_motion = offset_y.abs().max(offset_x.abs()) >= 4;
     let mut regions = Vec::new();
 
-    if !expected_is_motion {
+    if !expected_is_motion || field.displacements.is_empty() {
         return regions;
     }
+    let grid_height = field.displacements.len();
+    let grid_width = field.displacements[0].len();
+    if grid_width == 0 {
+        return regions;
+    }
+
+    let mut fixed = vec![false; grid_height * grid_width];
     for (grid_y, row) in field.displacements.iter().enumerate() {
         for (grid_x, &(displacement_y, displacement_x, score)) in row.iter().enumerate() {
             if score >= 0.5 && displacement_y.abs() <= 2.0 && displacement_x.abs() <= 2.0 {
-                let x = grid_x as u32 * tile_size;
-                let y = grid_y as u32 * tile_size;
+                fixed[grid_y * grid_width + grid_x] = true;
+            }
+        }
+    }
+
+    // Group 4-connected fixed tiles into unified control bounding boxes so
+    // multi-tile bars/FABs behave as a single logical control under
+    // `KeepOneRepresentative` and edge expansion.
+    let mut visited = vec![false; grid_height * grid_width];
+    let mut stack = Vec::new();
+    for start_y in 0..grid_height {
+        for start_x in 0..grid_width {
+            let start_idx = start_y * grid_width + start_x;
+            if !fixed[start_idx] || visited[start_idx] {
+                continue;
+            }
+            visited[start_idx] = true;
+            stack.push((start_x, start_y));
+            let (mut min_x, mut max_x) = (start_x, start_x);
+            let (mut min_y, mut max_y) = (start_y, start_y);
+
+            while let Some((gx, gy)) = stack.pop() {
+                min_x = min_x.min(gx);
+                max_x = max_x.max(gx);
+                min_y = min_y.min(gy);
+                max_y = max_y.max(gy);
+
+                let neighbors = [
+                    (gx.checked_sub(1), Some(gy)),
+                    ((gx + 1 < grid_width).then_some(gx + 1), Some(gy)),
+                    (Some(gx), gy.checked_sub(1)),
+                    (Some(gx), (gy + 1 < grid_height).then_some(gy + 1)),
+                ];
+                for (nx, ny) in neighbors {
+                    let (Some(nx), Some(ny)) = (nx, ny) else {
+                        continue;
+                    };
+                    let idx = ny * grid_width + nx;
+                    if fixed[idx] && !visited[idx] {
+                        visited[idx] = true;
+                        stack.push((nx, ny));
+                    }
+                }
+            }
+
+            let x = (min_x as u32).saturating_mul(tile_size).min(above.width());
+            let y = (min_y as u32).saturating_mul(tile_size).min(above.height());
+            let right = ((max_x as u32 + 1).saturating_mul(tile_size)).min(above.width());
+            let bottom = ((max_y as u32 + 1).saturating_mul(tile_size)).min(above.height());
+            if right > x && bottom > y {
                 regions.push(MaskRegion {
                     x,
                     y,
-                    width: tile_size.min(above.width().saturating_sub(x)),
-                    height: tile_size.min(above.height().saturating_sub(y)),
+                    width: right - x,
+                    height: bottom - y,
                     mask_type: MaskType::FloatingControl,
                 });
             }
         }
     }
 
-    debug!("Detected {} floating control tiles", regions.len());
+    debug!("Detected {} floating control regions", regions.len());
     regions
 }
 
@@ -378,24 +688,115 @@ pub fn expand_masks_edge_aware(
             let top = outward_extent(image, mask, Edge::Top, max_expand);
             let bottom = outward_extent(image, mask, Edge::Bottom, max_expand);
 
-            let original_left = mask.x.min(image.width());
-            let original_top = mask.y.min(image.height());
-            let original_right = mask.x.saturating_add(mask.width).min(image.width());
-            let original_bottom = mask.y.saturating_add(mask.height).min(image.height());
-            let expanded_left = original_left.saturating_sub(left);
-            let expanded_top = original_top.saturating_sub(top);
-            let expanded_right = original_right.saturating_add(right).min(image.width());
-            let expanded_bottom = original_bottom.saturating_add(bottom).min(image.height());
-
-            MaskRegion {
-                x: expanded_left,
-                y: expanded_top,
-                width: expanded_right.saturating_sub(expanded_left),
-                height: expanded_bottom.saturating_sub(expanded_top),
-                mask_type: mask.mask_type,
-            }
+            expand_mask_rect(
+                mask,
+                image.width(),
+                image.height(),
+                left,
+                right,
+                top,
+                bottom,
+            )
         })
         .collect()
+}
+
+/// Expands floating-control masks outward using aligned inter-frame residuals
+/// `|above(x, y) - below(x - offset_x, y - offset_y)|`.
+///
+/// Unlike single-frame contrast expansion, inter-frame residuals capture soft
+/// drop shadows and translucent glass blur around floating controls while
+/// stopping cleanly at matching scrolled background content. `Keep` masks are
+/// returned unchanged.
+pub fn expand_masks_residual_aware(
+    masks: &[MaskRegion],
+    above: &GrayImage,
+    below: &GrayImage,
+    offset_y: i32,
+    offset_x: i32,
+    max_expand: u32,
+) -> Vec<MaskRegion> {
+    let max_expand = max_expand.min(32);
+    masks
+        .iter()
+        .map(|mask| {
+            if mask.mask_type == MaskType::Keep {
+                return mask.clone();
+            }
+            let left = outward_residual_extent(
+                above,
+                below,
+                offset_y,
+                offset_x,
+                mask,
+                Edge::Left,
+                max_expand,
+            );
+            let right = outward_residual_extent(
+                above,
+                below,
+                offset_y,
+                offset_x,
+                mask,
+                Edge::Right,
+                max_expand,
+            );
+            let top = outward_residual_extent(
+                above,
+                below,
+                offset_y,
+                offset_x,
+                mask,
+                Edge::Top,
+                max_expand,
+            );
+            let bottom = outward_residual_extent(
+                above,
+                below,
+                offset_y,
+                offset_x,
+                mask,
+                Edge::Bottom,
+                max_expand,
+            );
+            expand_mask_rect(
+                mask,
+                above.width(),
+                above.height(),
+                left,
+                right,
+                top,
+                bottom,
+            )
+        })
+        .collect()
+}
+
+fn expand_mask_rect(
+    mask: &MaskRegion,
+    image_width: u32,
+    image_height: u32,
+    left: u32,
+    right: u32,
+    top: u32,
+    bottom: u32,
+) -> MaskRegion {
+    let original_left = mask.x.min(image_width);
+    let original_top = mask.y.min(image_height);
+    let original_right = mask.x.saturating_add(mask.width).min(image_width);
+    let original_bottom = mask.y.saturating_add(mask.height).min(image_height);
+    let expanded_left = original_left.saturating_sub(left);
+    let expanded_top = original_top.saturating_sub(top);
+    let expanded_right = original_right.saturating_add(right).min(image_width);
+    let expanded_bottom = original_bottom.saturating_add(bottom).min(image_height);
+
+    MaskRegion {
+        x: expanded_left,
+        y: expanded_top,
+        width: expanded_right.saturating_sub(expanded_left),
+        height: expanded_bottom.saturating_sub(expanded_top),
+        mask_type: mask.mask_type,
+    }
 }
 
 /// Render-time view of a document's floating-control policy.
@@ -493,13 +894,145 @@ fn outward_extent(image: &GrayImage, mask: &MaskRegion, edge: Edge, maximum: u32
     };
     let limit = maximum.min(available);
     let mut extent = limit.min(2);
+    let mut low_contrast_streak = 0u32;
     for distance in 2..=limit {
         let contrast = ring_contrast(image, mask, edge, distance);
         if contrast >= 3.0 {
             extent = distance;
+            low_contrast_streak = 0;
+        } else {
+            low_contrast_streak += 1;
+            if low_contrast_streak >= 3 {
+                break;
+            }
         }
     }
     extent.min(limit)
+}
+
+fn outward_residual_extent(
+    above: &GrayImage,
+    below: &GrayImage,
+    offset_y: i32,
+    offset_x: i32,
+    mask: &MaskRegion,
+    edge: Edge,
+    maximum: u32,
+) -> u32 {
+    let available = match edge {
+        Edge::Left => mask.x.min(above.width()),
+        Edge::Right => above
+            .width()
+            .saturating_sub(mask.x.saturating_add(mask.width).min(above.width())),
+        Edge::Top => mask.y.min(above.height()),
+        Edge::Bottom => above
+            .height()
+            .saturating_sub(mask.y.saturating_add(mask.height).min(above.height())),
+    };
+    let limit = maximum.min(available);
+    if limit == 0 {
+        return 0;
+    }
+
+    let mut extent = limit.min(2);
+    let mut low_residual_streak = 0u32;
+    let mut saw_overlap = false;
+    for distance in 1..=limit {
+        let Some((mean_residual, changed_fraction)) =
+            ring_interframe_residual(above, below, offset_y, offset_x, mask, edge, distance)
+        else {
+            continue;
+        };
+        saw_overlap = true;
+        if mean_residual >= 6.0 || changed_fraction >= 0.20 {
+            extent = extent.max(distance);
+            low_residual_streak = 0;
+        } else {
+            low_residual_streak += 1;
+            if low_residual_streak >= 3 {
+                break;
+            }
+        }
+    }
+    if !saw_overlap {
+        return outward_extent(above, mask, edge, maximum);
+    }
+    extent.min(limit)
+}
+
+fn ring_interframe_residual(
+    above: &GrayImage,
+    below: &GrayImage,
+    offset_y: i32,
+    offset_x: i32,
+    mask: &MaskRegion,
+    edge: Edge,
+    distance: u32,
+) -> Option<(f64, f64)> {
+    if above.width() == 0 || above.height() == 0 || below.width() == 0 || below.height() == 0 {
+        return None;
+    }
+    let left = mask.x.min(above.width());
+    let right = mask.x.saturating_add(mask.width).min(above.width());
+    let top = mask.y.min(above.height());
+    let bottom = mask.y.saturating_add(mask.height).min(above.height());
+    let mut total_diff = 0u64;
+    let mut changed = 0u64;
+    let mut samples = 0u64;
+
+    let mut sample = |ax: u32, ay: u32| {
+        let bx = i64::from(ax) - i64::from(offset_x);
+        let by = i64::from(ay) - i64::from(offset_y);
+        if !(0..i64::from(below.width())).contains(&bx)
+            || !(0..i64::from(below.height())).contains(&by)
+        {
+            return;
+        }
+        let diff =
+            above.get_pixel(ax, ay).0[0].abs_diff(below.get_pixel(bx as u32, by as u32).0[0]);
+        total_diff += u64::from(diff);
+        if diff >= 8 {
+            changed += 1;
+        }
+        samples += 1;
+    };
+
+    match edge {
+        Edge::Left if left >= distance => {
+            let x = left - distance;
+            for y in top..bottom {
+                sample(x, y);
+            }
+        }
+        Edge::Right if right.saturating_add(distance) <= above.width() => {
+            let x = right + distance - 1;
+            for y in top..bottom {
+                sample(x, y);
+            }
+        }
+        Edge::Top if top >= distance => {
+            let y = top - distance;
+            for x in left..right {
+                sample(x, y);
+            }
+        }
+        Edge::Bottom if bottom.saturating_add(distance) <= above.height() => {
+            let y = bottom + distance - 1;
+            for x in left..right {
+                sample(x, y);
+            }
+        }
+        _ => {}
+    }
+
+    if samples == 0 {
+        None
+    } else {
+        Some((
+            total_diff as f64 / samples as f64,
+            changed as f64 / samples as f64,
+        ))
+    }
 }
 
 fn ring_contrast(image: &GrayImage, mask: &MaskRegion, edge: Edge, distance: u32) -> f64 {
@@ -989,5 +1522,156 @@ mod tests {
         let stitch = &document.stitches[0];
 
         assert!(policy.removes_floating_control(stitch.id, 0));
+    }
+
+    #[test]
+    fn classify_tiles_merges_adjacent_fixed_tiles_into_one_control_region() {
+        let background = GrayImage::from_fn(128, 224, |x, y| {
+            let mut v = x
+                .wrapping_mul(747_796_405)
+                .wrapping_add(y.wrapping_mul(2_891_336_453));
+            v ^= v >> 16;
+            v = v.wrapping_mul(2_246_822_519);
+            image::Luma([(v ^ (v >> 13)) as u8])
+        });
+        let mut above = image::imageops::crop_imm(&background, 0, 0, 128, 176).to_image();
+        let mut below = image::imageops::crop_imm(&background, 0, 40, 128, 176).to_image();
+        // 64x32 floating bar spanning two adjacent 32x32 tiles at (32..96, 64..96).
+        for y in 64..96 {
+            for x in 32..96 {
+                let value = if (x + y) & 1 == 0 { 245 } else { 15 };
+                above.put_pixel(x, y, image::Luma([value]));
+                below.put_pixel(x, y, image::Luma([value]));
+            }
+        }
+
+        let masks = classify_tiles(&above, &below, 40, 0, 32);
+        assert_eq!(masks.len(), 1, "adjacent fixed tiles must merge: {masks:?}");
+        assert_eq!((masks[0].x, masks[0].y), (32, 64));
+        assert_eq!((masks[0].width, masks[0].height), (64, 32));
+    }
+
+    #[test]
+    fn edge_aware_expansion_stops_at_flat_background_instead_of_leaping_to_distant_text() {
+        let mut image = GrayImage::from_pixel(128, 128, image::Luma([240]));
+        // Draw distant high-contrast UI content 20px outside the mask across flat white.
+        for y in 0..128 {
+            for x in 0..24 {
+                image.put_pixel(x, y, image::Luma([if (x + y) & 1 == 0 { 10 } else { 230 }]));
+            }
+        }
+        let mask = MaskRegion {
+            x: 48,
+            y: 48,
+            width: 32,
+            height: 32,
+            mask_type: MaskType::FloatingControl,
+        };
+
+        let expanded = expand_masks_edge_aware(&[mask], &image, 32);
+        // Should keep only the 2px safety margin instead of jumping 24px across white space.
+        assert_eq!((expanded[0].x, expanded[0].y), (46, 46));
+        assert_eq!((expanded[0].width, expanded[0].height), (36, 36));
+    }
+
+    #[test]
+    fn residual_aware_expansion_tracks_soft_shadow_without_eating_matching_texture() {
+        let doc = GrayImage::from_fn(96, 160, |x, y| {
+            image::Luma([((x * 29 + y * 53 + (x ^ y) * 11) % 220 + 20) as u8])
+        });
+        let mut above = image::imageops::crop_imm(&doc, 0, 0, 96, 120).to_image();
+        let below = image::imageops::crop_imm(&doc, 0, 20, 96, 120).to_image();
+
+        // Add a soft 5px shadow halo around (32..64, 40..72) in `above` only.
+        for y in 35..77 {
+            for x in 27..69 {
+                let inside = (32..64).contains(&x) && (40..72).contains(&y);
+                let px = above.get_pixel(x, y).0[0];
+                let darkened = if inside { 240 } else { px.saturating_sub(24) };
+                above.put_pixel(x, y, image::Luma([darkened]));
+            }
+        }
+
+        let mask = MaskRegion {
+            x: 32,
+            y: 40,
+            width: 32,
+            height: 32,
+            mask_type: MaskType::FloatingControl,
+        };
+        let expanded = expand_masks_residual_aware(&[mask], &above, &below, 20, 0, 24);
+        assert_eq!((expanded[0].x, expanded[0].y), (27, 35));
+        assert_eq!((expanded[0].width, expanded[0].height), (42, 42));
+    }
+
+    #[test]
+    fn partial_multi_frame_reconstruction_covers_mask_split_across_two_candidates() {
+        let mask = MaskRegion {
+            x: 0,
+            y: 0,
+            width: 8,
+            height: 8,
+            mask_type: MaskType::FloatingControl,
+        };
+        let top_img = RgbaImage::from_pixel(8, 4, Rgba([10, 200, 30, 255]));
+        let bot_img = RgbaImage::from_pixel(8, 4, Rgba([200, 30, 10, 255]));
+        let candidates = [
+            ReconstructionCandidate {
+                document_x: 0,
+                document_y: 0,
+                width: 8,
+                height: 4,
+                excluded_regions: &[],
+            },
+            ReconstructionCandidate {
+                document_x: 0,
+                document_y: 4,
+                width: 8,
+                height: 4,
+                excluded_regions: &[],
+            },
+        ];
+
+        let regions = reconstruct_obscured_regions(
+            (0, 0),
+            &[mask],
+            &candidates,
+            |index, x, y, w, h| -> Result<RgbaImage, ()> {
+                Ok(if index == 0 {
+                    crop(&top_img, x, y, w, h)
+                } else {
+                    crop(&bot_img, x, y, w, h)
+                })
+            },
+        )
+        .expect("partial reconstruction");
+
+        assert_eq!(regions.len(), 2);
+        let mut canvas = RgbaImage::from_pixel(8, 8, Rgba([0, 0, 0, 255]));
+        for region in &regions {
+            blend_reconstructed_region_feathered(&mut canvas, (0, 0), region, 0);
+        }
+        assert_eq!(canvas.get_pixel(2, 1).0, [10, 200, 30, 255]);
+        assert_eq!(canvas.get_pixel(2, 6).0, [200, 30, 10, 255]);
+    }
+
+    #[test]
+    fn feathered_blend_smoothly_transitions_border_in_linear_light() {
+        let mut canvas = RgbaImage::from_pixel(10, 10, Rgba([0, 0, 0, 255]));
+        let region = ReconstructedRegion {
+            document_x: 1,
+            document_y: 1,
+            pixels: RgbaImage::from_pixel(8, 8, Rgba([255, 255, 255, 255])),
+        };
+        blend_reconstructed_region_feathered(&mut canvas, (0, 0), &region, 2);
+
+        // Outside stays black, interior is pure white, 1px border is smoothly blended.
+        assert_eq!(canvas.get_pixel(0, 0).0, [0, 0, 0, 255]);
+        assert_eq!(canvas.get_pixel(4, 4).0, [255, 255, 255, 255]);
+        let border = canvas.get_pixel(1, 4).0[0];
+        assert!(
+            (100..220).contains(&border),
+            "feathered border pixel should smoothly ramp in linear light, got {border}"
+        );
     }
 }

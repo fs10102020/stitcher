@@ -15,8 +15,11 @@
         {"source": "apps/stitcher/lib/application/project_index_bootstrap.dart", "line": 90, "branch": 75},
         {"source": "apps/stitcher/lib/application/persistence/app_index_repository.dart", "line": 80, "branch": 65},
         {"source": "apps/stitcher/lib/application/operation_consumer.dart", "line": 75, "branch": 60},
+        {"source": "apps/stitcher/lib/bridge/stitch_engine_gateway.dart", "line": 28, "branch": 28},
         {"source": "apps/stitcher/lib/features/annotation_editor/annotation_editor_screen.dart", "line": 75, "branch": 55},
         {"source": "apps/stitcher/lib/features/export/export_screen.dart", "line": 75, "branch": 55},
+        {"source": "apps/stitcher/lib/features/tools/advanced_tools_screen.dart", "line": 85, "branch": 60},
+        {"source": "apps/stitcher/lib/features/tools/tools_runtime_config_dialog.dart", "line": 90, "branch": 85},
         {"source": "apps/stitcher/lib/application/shared_image_intake.dart", "line": 55, "branch": 45},
         {"source": "apps/stitcher/lib/application/watched_folders.dart", "line": 70, "branch": 55}
       ]
@@ -36,7 +39,18 @@
       "targets": [
         {"source": "packages/stitcher_desktop/lib/video_import.dart", "line": 80, "branch": 60},
         {"source": "packages/stitcher_desktop/lib/media_discovery.dart", "line": 70, "branch": 50},
-        {"source": "packages/stitcher_desktop/lib/portal_file_dialogs.dart", "line": 70, "branch": 50}
+        {"source": "packages/stitcher_desktop/lib/portal_file_dialogs.dart", "line": 70, "branch": 50},
+        {"source": "packages/stitcher_desktop/lib/advanced_services.dart", "line": 80, "branch": 58},
+        {"source": "packages/stitcher_desktop/lib/wayland_screen_cast.dart", "line": 80, "branch": 68},
+        {"source": "packages/stitcher_desktop/lib/web_capture_bidi.dart", "line": 75, "branch": 48}
+      ]
+    },
+    {
+      "name": "dart-ios-adapter",
+      "path": "apps/stitcher/coverage/ios.lcov.info",
+      "sourceRoot": "apps/stitcher",
+      "targets": [
+        {"source": "packages/stitcher_ios/lib/stitcher_ios.dart", "line": 85, "branch": 75}
       ]
     },
     {
@@ -44,7 +58,16 @@
       "path": "apps/stitcher/coverage/platform_api.lcov.info",
       "sourceRoot": "apps/stitcher",
       "targets": [
-        {"source": "packages/stitcher_platform_api/lib/platform_storage_helpers.dart", "line": 70, "branch": 55}
+        {"source": "packages/stitcher_platform_api/lib/platform_storage_helpers.dart", "line": 70, "branch": 55},
+        {"source": "packages/stitcher_platform_api/lib/advanced_services.dart", "line": 65, "branch": 42}
+      ]
+    },
+    {
+      "name": "dart-widgets",
+      "path": "apps/stitcher/coverage/widgets.lcov.info",
+      "sourceRoot": "apps/stitcher",
+      "targets": [
+        {"source": "packages/stitcher_widgets/lib/stitcher_widgets.dart", "line": 88, "branch": 85}
       ]
     },
     {
@@ -53,7 +76,12 @@
       "targets": [
         {"source": "crates/stitch_core/src/project.rs", "line": 80},
         {"source": "crates/stitch_core/src/video.rs", "line": 70},
+        {"source": "crates/stitch_formats/src/color.rs", "line": 78},
+        {"source": "crates/stitch_formats/src/decode.rs", "line": 70},
+        {"source": "crates/stitch_formats/src/pdf.rs", "line": 78},
         {"source": "crates/stitch_render/src/annotations.rs", "line": 85},
+        {"source": "crates/stitch_render/src/inpaint.rs", "line": 82},
+        {"source": "crates/stitch_render/src/mockup.rs", "line": 85},
         {"source": "crates/stitch_render/src/preview.rs", "line": 60},
         {"source": "crates/stitch_render/src/tiled_canvas.rs", "line": 75}
       ]
@@ -67,11 +95,21 @@
         {"source": "crates/stitch_bridge/src/project_access.rs", "line": 70},
         {"source": "crates/stitch_bridge/src/watch.rs", "line": 75}
       ]
+    },
+    {
+      "name": "rust-cli",
+      "path": "target/coverage/rust_cli.lcov",
+      "targets": [
+        {"source": "crates/stitch_cli/src/main.rs", "line": 58}
+      ]
     }
   ],
   "nonLcovGates": [
     "python3 -m unittest discover -s packaging/tests -p 'test_*.py'",
+    "python3 -m unittest discover -s fixtures -p 'test_*.py'",
     "python3 packaging/verify_release_version.py --self-consistent",
-    "python3 packaging/validate_distribution.py 0.1.0"
+    "python3 packaging/validate_feature_contract.py",
+    "python3 packaging/validate_distribution.py",
+    "apps/stitcher/android/run_host_gate.sh test"
   ]
 }

@@ -21,17 +21,23 @@ The app handles content you select or make available to it, including:
 - opaque platform references needed for a platform action such as sharing or
   offering original-media cleanup; and
 - user-initiated desktop Tools inputs when an optional backend is available or
-  explicitly configured (HTTP/HTTPS URLs for local Chromium web-page capture,
-  images passed to user-installed `tesseract` for local OCR, and project/plugin
-  transfers if an authenticated HTTPS endpoint is configured).
+  explicitly configured (HTTP/HTTPS URLs for local Chromium CDP or Firefox
+  WebDriver BiDi web-page capture, images passed to user-installed `tesseract`
+  for local OCR, and project/plugin transfers if an authenticated HTTPS
+  endpoint is configured); and
+- on iOS, images you explicitly select through `PHPickerViewController`
+  (`NSPhotoLibraryUsageDescription`), copied serially (with EXIF-aware PNG
+  transcoding for HEIC/HEIF where needed) into app-owned cache before local
+  Rust ingestion.
 
 Full-resolution image processing happens locally in the Rust engine. Flutter
 receives paths to bounded previews and portable metadata, not full-resolution
-pixel buffers. Android content URIs are resolved by the Android adapter before
-Rust processing; Rust never dereferences them. Desktop video import, live
-capture, web capture, and OCR invoke user-installed external tools (`ffmpeg`,
-`ffprobe`, `gst-launch-1.0` with `pipewiresrc` via `xdg-desktop-portal` on
-Wayland, Chromium, `tesseract`) only when available and explicitly invoked;
+pixel buffers. Android content URIs and iOS Photos picker providers are
+resolved by their platform adapters before Rust processing; Rust never
+dereferences them. Desktop video import, live capture, web capture, and OCR
+invoke user-installed external tools (`ffmpeg`, `ffprobe`, `gst-launch-1.0`
+with `pipewiresrc` via `xdg-desktop-portal` on Wayland, Chromium-family
+browsers or Firefox, `tesseract`) only when available and explicitly invoked;
 none of those third-party binaries are bundled with the app.
 
 Android screenshot discovery is foreground-only and uses MediaStore after the
@@ -57,21 +63,25 @@ connection. The production Android package does not request the broad
 Optional desktop Tools capabilities can perform user-initiated network requests
 only when explicitly invoked or configured:
 
-- **Web-page capture (desktop):** launches a user-installed Chromium binary in
-  an isolated temporary profile to render the specific HTTP/HTTPS URL entered by
-  the user.
+- **Web-page capture (desktop):** launches a user-installed Chromium-family
+  browser (CDP) or Firefox (W3C WebDriver BiDi) in an isolated temporary
+  profile to render the specific HTTP/HTTPS URL entered by the user.
 - **Project cloud sync (desktop, opt-in):** disabled by default (not wired to
   any default endpoint). When explicitly configured at runtime in Tools with a
-  user-supplied HTTPS endpoint and bearer token, streams project files with
-  SHA-256 verification to and from that configured server. Only the non-secret
-  HTTPS endpoint URL may be remembered in local settings; bearer tokens stay
-  strictly in memory for the active session and are never persisted to disk,
-  `project.json`, or logs.
+  user-supplied HTTPS endpoint and bearer token, streams project files
+  (excluding disposable `previews/`, `exports/`, and temporary files) with
+  SHA-256 verification, redirect blocking, and private/loopback/link-local SSRF
+  checks to and from that configured server. Only the non-secret HTTPS endpoint
+  URL may be remembered in local settings; bearer tokens stay strictly in memory
+  for the active session and are never persisted to disk, `project.json`, or
+  logs.
 - **Plugin catalog (desktop, opt-in):** disabled by default (not wired to any
   default catalog). When explicitly configured at runtime in Tools with an
   HTTPS catalog index URL and session-only bearer token, downloads
-  digest-verified artifacts only after explicit user permission review into an
-  isolated plugin directory.
+  digest-verified artifacts (with redirect blocking and SSRF checks) only after
+  explicit user permission review into an isolated plugin directory; locally
+  installed plugins can be listed and uninstalled offline without configuring a
+  remote catalog.
 
 Operating-system package managers, app stores, HTTPS timestamp services used
 during a Windows release build, and external applications you choose for sharing
@@ -85,9 +95,10 @@ services.
 | Managed project sources, `project.json`, recovery copy, analysis, previews, and project exports | App-managed project storage until you delete the project or remove the files yourself. Managed source copies are not automatically deleted after export. |
 | Referenced desktop sources | The user-selected original path. Deleting a project does not delete the referenced original file. |
 | Recent projects, settings, watched folders, and export presets | The disposable local Drift application index until removed or reset. An index recovery rebuild can quarantine this index; it does not delete portable project directories. |
-| Desktop clipboard, recording frames, and Tools capture/OCR staging | An app-owned operating-system temporary directory. Selected temporary inputs are copied into a durable project before cleanup; Tools temporary capture/web-capture/OCR files and isolated Chromium profiles are cleaned up on replace, route disposal, or failure on a best-effort basis. The current desktop adapter has no periodic 24-hour janitor. |
-| Android normalized imports and staged recording frames | Android app cache. Successful handoff or explicit removal requests cleanup; on app attach, the adapter attempts to delete files older than 24 hours while protecting pending shared-image entries. Process death can leave files until that cleanup runs. |
+| Desktop clipboard, recording frames, and Tools capture/OCR staging | An app-owned operating-system temporary directory. Selected temporary inputs are copied into a durable project before cleanup; Tools temporary capture/web-capture/OCR files and isolated browser profiles are cleaned up on replace, route disposal, or failure on a best-effort basis. The current desktop adapter has no periodic 24-hour janitor. |
+| Android normalized imports and staged recording frames | Android app cache (`cache/normalized/`, `cache/live-captures/`, `cache/stitcher_exports/`, `cache/file_picker/`). Successful handoff or explicit removal requests cleanup; on app attach, the adapter attempts to delete files older than 24 hours while protecting pending shared-image entries. Process death can leave files until that cleanup runs. |
 | Android outbound share files and sliced-export staging | Android app cache. The adapter attempts to remove entries older than 24 hours and removes completed staging when the platform handoff succeeds. Cleanup is best effort and the operating system may clear cache earlier. |
+| iOS Photos picker copies and managed projects | Temporary `PHPickerViewController` copies live under app cache (`Caches/stitcher/photos/`) and are deleted on release (bounded to app cache, skipping symlinks). Managed iOS projects (`project.json`, sources, previews) and the disposable Drift index live in app-managed local storage (always managed copies, never external Photos URIs). |
 | Desktop exports | The user-selected destination. The app does not claim ownership of that file and does not periodically delete it. |
 | Android exports | A durable MediaStore or user-selected SAF destination after finalization. The temporary engine output is deleted on a best-effort basis after the durable handoff. |
 
@@ -128,11 +139,15 @@ that copy is subject to the outbound cache cleanup described above.
 
 ## Store-Facing Wording
 
-Accurate distribution wording is: "Processes selected screenshots and
-recording frames locally; no account, ads, analytics, telemetry, or cloud
-processing." It is also accurate to say that Android uses its system media
-decoder and desktop recording import requires user-installed `ffmpeg` and
-`ffprobe` when that optional control is available.
+Accurate distribution wording is: "Core stitching, editing, and export process
+selected screenshots and recording frames locally on your device; no account,
+ads, analytics, telemetry, or mandatory cloud processing." It is also accurate
+to state that Android live screen capture uses a foreground-only
+`MediaProjection` session without audio when explicitly initiated by the user,
+Android uses its system media decoder, and desktop recording import and
+optional Tools features require user-installed external tools (`ffmpeg`/
+`ffprobe`, PipeWire/GStreamer, Chromium or Firefox, `tesseract`) or explicit
+user-configured HTTPS endpoints when invoked.
 
 Store and release notes must not claim that FFmpeg is bundled, that temporary
 files disappear synchronously after every process death, that original media

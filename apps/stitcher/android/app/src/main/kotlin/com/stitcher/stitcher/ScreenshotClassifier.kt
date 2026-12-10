@@ -148,10 +148,32 @@ internal object ScreenshotClassifier {
         if (header.size >= 12 &&
             header.copyOfRange(4, 8).contentEquals("ftyp".encodeToByteArray())
         ) {
-            return when (header.copyOfRange(8, 12).decodeToString()) {
-                "avif" -> SupportedInputImageFormat.AVIF
-                "heic", "heix", "hevc", "hevx", "mif1", "msf1" ->
-                    SupportedInputImageFormat.HEIF
+            val majorBrand = header.copyOfRange(8, 12).decodeToString()
+            if (majorBrand == "avif" || majorBrand == "avis") {
+                return SupportedInputImageFormat.AVIF
+            }
+            val boxSize =
+                ((header[0].toInt() and 0xff) shl 24) or
+                    ((header[1].toInt() and 0xff) shl 16) or
+                    ((header[2].toInt() and 0xff) shl 8) or
+                    (header[3].toInt() and 0xff)
+            val scanLimit =
+                if (boxSize >= 16) minOf(boxSize, header.size) else header.size
+            var hasHeifCompatibleBrand = false
+            var offset = 16
+            while (offset + 4 <= scanLimit) {
+                val brand = header.copyOfRange(offset, offset + 4).decodeToString()
+                if (brand == "avif" || brand == "avis") {
+                    return SupportedInputImageFormat.AVIF
+                }
+                if (brand in setOf("heic", "heix", "hevc", "hevx")) {
+                    hasHeifCompatibleBrand = true
+                }
+                offset += 4
+            }
+            return when {
+                majorBrand in setOf("heic", "heix", "hevc", "hevx", "mif1", "msf1") ||
+                    hasHeifCompatibleBrand -> SupportedInputImageFormat.HEIF
                 else -> null
             }
         }
@@ -165,6 +187,7 @@ internal object ScreenshotClassifier {
         when (normalizedMimeType(mimeType)) {
             "image/png" -> "image/png"
             "image/jpeg", "image/jpg" -> "image/jpeg"
+            "image/webp" -> "image/webp"
             "application/pdf" -> "application/pdf"
             else -> null
         }
@@ -174,6 +197,7 @@ internal object ScreenshotClassifier {
             when (canonicalExportMimeType(mimeType)) {
                 "image/png" -> "png"
                 "image/jpeg" -> "jpg"
+                "image/webp" -> "webp"
                 "application/pdf" -> "pdf"
                 else -> return displayName
             }

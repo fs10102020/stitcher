@@ -22,17 +22,18 @@
       }
     },
     "image.webp": {
-      "owner": "stitch_formats plus platform MIME adapters",
+      "owner": "stitch_formats, stitch_render lossless WebP export, and platform MIME adapters",
       "evidence": [
         "crates/stitch_formats/src/decode.rs",
         "crates/stitch_formats/tests/codec_fixtures.rs",
+        "crates/stitch_render/src/tiled_canvas.rs",
         "packages/stitcher_platform_api/lib/platform_storage_helpers.dart"
       ],
       "platforms": {
-        "linux": {"status": "implemented", "receipt": "real-webp-rgba8-fixture"},
-        "windows": {"status": "implemented", "receipt": "real-webp-rgba8-fixture"},
-        "android": {"status": "backend-optional", "receipt": "native-bitmap-decoder-contract"},
-        "ios": {"status": "backend-optional", "receipt": "photos-provider-file-contract"}
+        "linux": {"status": "implemented", "receipt": "real-webp-rgba8-decode-and-lossless-export"},
+        "windows": {"status": "implemented", "receipt": "real-webp-rgba8-decode-and-lossless-export"},
+        "android": {"status": "implemented", "receipt": "native-bitmap-decode-and-shared-rust-lossless-export"},
+        "ios": {"status": "backend-optional", "receipt": "photos-provider-file-contract-and-shared-rust-lossless-export"}
       }
     },
     "image.avif": {
@@ -79,15 +80,16 @@
       }
     },
     "web-capture": {
-      "owner": "bounded Chromium CDP adapter",
+      "owner": "bounded Chromium CDP and Firefox WebDriver BiDi adapters",
       "evidence": [
         "packages/stitcher_desktop/lib/advanced_services.dart",
+        "packages/stitcher_desktop/lib/web_capture_bidi.dart",
         "packages/stitcher_desktop/test/advanced_services_test.dart",
         "apps/stitcher/test/advanced_tools_test.dart"
       ],
       "platforms": {
-        "linux": {"status": "backend-optional", "receipt": "cdp-scroll-stitch-loopback-timeout-open"},
-        "windows": {"status": "external-receipt-required", "receipt": "windows-native-runner-missing"},
+        "linux": {"status": "backend-optional", "receipt": "firefox-bidi-loopback-and-cdp-ws-verified"},
+        "windows": {"status": "external-receipt-required", "receipt": "windows-native-runner-pending"},
         "android": {"status": "not-applicable", "receipt": "desktop-only-adapter"},
         "ios": {"status": "not-applicable", "receipt": "desktop-only-adapter"}
       }
@@ -100,25 +102,26 @@
         "apps/stitcher/test/advanced_tools_test.dart"
       ],
       "platforms": {
-        "linux": {"status": "backend-optional", "receipt": "fake-tsv-parser-and-tool-journey"},
-        "windows": {"status": "external-receipt-required", "receipt": "windows-native-runner-missing"},
+        "linux": {"status": "backend-optional", "receipt": "real-tesseract-ocr-and-tsv-parser-verified"},
+        "windows": {"status": "external-receipt-required", "receipt": "windows-native-runner-pending"},
         "android": {"status": "not-applicable", "receipt": "desktop-only-adapter"},
         "ios": {"status": "not-applicable", "receipt": "desktop-only-adapter"}
       }
     },
     "device-mockups": {
-      "owner": "stitch_render mockup compositor and checked-in desktop mockup catalog",
+      "owner": "stitch_render procedural vector mockup compositor and shared built-in catalog",
       "evidence": [
         "crates/stitch_render/src/mockup.rs",
         "crates/stitch_bridge/src/api.rs",
+        "packages/stitcher_platform_api/lib/mockup_catalog.dart",
         "packages/stitcher_desktop/lib/advanced_services.dart",
         "apps/stitcher/test/advanced_tools_test.dart"
       ],
       "platforms": {
-        "linux": {"status": "implemented", "receipt": "rust-mockup-compositor-frb-cli-and-tools-export-tests"},
-        "windows": {"status": "implemented", "receipt": "shared-rust-mockup-compositor-and-tools-export"},
-        "android": {"status": "not-applicable", "receipt": "desktop-tools-target"},
-        "ios": {"status": "not-applicable", "receipt": "desktop-tools-target"}
+        "linux": {"status": "implemented", "receipt": "rust-procedural-mockup-compositor-frb-cli-and-tools-export-tests"},
+        "windows": {"status": "implemented", "receipt": "shared-rust-procedural-mockup-compositor-and-tools-export"},
+        "android": {"status": "implemented", "receipt": "shared-rust-procedural-mockup-compositor-and-builtin-catalog"},
+        "ios": {"status": "implemented", "receipt": "shared-rust-procedural-mockup-compositor-and-builtin-catalog"}
       }
     },
     "cloud-sync": {
@@ -176,8 +179,8 @@
         "packaging/tests/test_ios_target.py"
       ],
       "platforms": {
-        "linux": {"status": "external-receipt-required", "receipt": "ios-host-not-available"},
-        "windows": {"status": "external-receipt-required", "receipt": "ios-host-not-available"},
+        "linux": {"status": "not-applicable", "receipt": "ios-adapter-target"},
+        "windows": {"status": "not-applicable", "receipt": "ios-adapter-target"},
         "android": {"status": "not-applicable", "receipt": "ios-adapter-target"},
         "ios": {"status": "external-receipt-required", "receipt": "ios-runner-target-wired-macos-xcode-run-pending"}
       }
@@ -190,8 +193,8 @@
         "RELEASE_EVIDENCE.md"
       ],
       "platforms": {
-        "linux": {"status": "implemented", "receipt": "schema-1-ncc-1-reference"},
-        "windows": {"status": "implemented", "receipt": "portable-python-harness"},
+        "linux": {"status": "backend-optional", "receipt": "optional-python-opencv-ncc-reference"},
+        "windows": {"status": "backend-optional", "receipt": "optional-portable-python-opencv-harness"},
         "android": {"status": "not-applicable", "receipt": "research-harness-not-shipped"},
         "ios": {"status": "not-applicable", "receipt": "research-harness-not-shipped"}
       }

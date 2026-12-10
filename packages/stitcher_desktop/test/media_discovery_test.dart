@@ -39,6 +39,28 @@ XDG_PICTURES_DIR="$HOME/Media"
     ]);
   });
 
+  test(
+    'Linux adapter derives HOME and XDG_CONFIG_HOME from injected environment without overrides',
+    () async {
+      final home = Directory(p.join(temporary.path, 'env-home'))..createSync();
+      final config = Directory(p.join(temporary.path, 'env-config'))
+        ..createSync();
+      File(p.join(config.path, 'user-dirs.dirs')).writeAsStringSync(r'''
+XDG_PICTURES_DIR="$HOME/CustomPics"
+''');
+
+      final adapter = LinuxScreenshotPathAdapter(
+        environment: {'HOME': home.path, 'XDG_CONFIG_HOME': config.path},
+      );
+
+      expect(await adapter.screenshotDirectories(), [
+        p.join(home.path, 'CustomPics', 'Screenshots'),
+        p.join(home.path, 'Pictures', 'Screenshots'),
+        p.join(home.path, 'Screenshots'),
+      ]);
+    },
+  );
+
   test('Windows adapter uses injected USERPROFILE', () async {
     final profile = p.join(temporary.path, 'profile');
     final adapter = WindowsScreenshotPathAdapter(
@@ -49,6 +71,23 @@ XDG_PICTURES_DIR="$HOME/Media"
       p.join(profile, 'Pictures', 'Screenshots'),
     ]);
   });
+
+  test(
+    'Windows adapter derives home from injected environment without homeDirectory override',
+    () async {
+      final profile = p.join(temporary.path, 'env-profile');
+      final oneDrive = p.join(temporary.path, 'env-onedrive');
+      final adapter = WindowsScreenshotPathAdapter(
+        environment: {'USERPROFILE': profile, 'OneDrive': oneDrive},
+        knownFolders: const _FixedWindowsKnownFolders({}),
+      );
+
+      expect(await adapter.screenshotDirectories(), [
+        p.join(oneDrive, 'Pictures', 'Screenshots'),
+        p.join(profile, 'Pictures', 'Screenshots'),
+      ]);
+    },
+  );
 
   test(
     'Windows adapter prefers redirected Known Folders and OneDrive',

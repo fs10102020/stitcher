@@ -56,9 +56,16 @@ class DbusScreenCastPortalTransport implements ScreenCastPortalTransport {
 
   @override
   Future<void> connect() async {
-    // Resolving the portal's unique bus name both opens the session bus
-    // connection before AddMatch is registered and avoids package:dbus's
+    // Ping first so D-Bus-activatable xdg-desktop-portal instances start
+    // before resolving their unique bus name. Pinning the unique name both
+    // opens the session bus before AddMatch and avoids package:dbus's
     // unawaited well-known-name lookup race on incoming Request.Response signals.
+    await _bus.callMethod(
+      destination: DbusWaylandScreenCastPortal.portalName,
+      path: DBusObjectPath(DbusWaylandScreenCastPortal.portalPath),
+      interface: 'org.freedesktop.DBus.Peer',
+      name: 'Ping',
+    );
     final owner = await _bus.getNameOwner(DbusWaylandScreenCastPortal.portalName);
     if (owner == null || owner.isEmpty) {
       throw const PlatformServiceException(
@@ -157,6 +164,9 @@ class DbusWaylandScreenCastPortal implements WaylandScreenCastPortal {
               if (waiter != null && !waiter.isCompleted) {
                 waiter.complete(signal);
               } else {
+                if (bufferedSignals.length >= 64) {
+                  bufferedSignals.removeAt(0);
+                }
                 bufferedSignals.add(signal);
               }
             },
@@ -407,6 +417,44 @@ String? findDesktopGstLaunchExecutable({
   final exeDir =
       executableDirectoryPath ?? File(Platform.resolvedExecutable).parent.path;
   final candidates = <String>[
+    p.join(exeDir, executableName),
+    p.join(exeDir, 'resources', 'bin', executableName),
+    if (ffmpegExecutable != null && ffmpegExecutable.isNotEmpty)
+      p.join(File(ffmpegExecutable).parent.path, executableName),
+  ];
+  for (final candidate in candidates) {
+    if (_isRunnableExecutable(candidate)) return candidate;
+  }
+
+  final path = env['PATH'];
+  if (path == null || path.isEmpty) return null;
+  for (final directory in path.split(':')) {
+    if (directory.isEmpty) continue;
+    final candidate = p.join(directory, executableName);
+    if (_isRunnableExecutable(candidate)) return candidate;
+  }
+  return null;
+}
+
+/// Discovers `gst-inspect-1.0` without invoking a shell.
+String? findDesktopGstInspectExecutable({
+  String? gstLaunchExecutable,
+  String? ffmpegExecutable,
+  Map<String, String>? environment,
+  String? executableDirectoryPath,
+}) {
+  final env = environment ?? Platform.environment;
+  final override = env['STITCHER_GST_INSPECT'];
+  if (override != null && _isRunnableExecutable(override)) {
+    return override;
+  }
+
+  const executableName = 'gst-inspect-1.0';
+  final exeDir =
+      executableDirectoryPath ?? File(Platform.resolvedExecutable).parent.path;
+  final candidates = <String>[
+    if (gstLaunchExecutable != null && gstLaunchExecutable.isNotEmpty)
+      p.join(File(gstLaunchExecutable).parent.path, executableName),
     p.join(exeDir, executableName),
     p.join(exeDir, 'resources', 'bin', executableName),
     if (ffmpegExecutable != null && ffmpegExecutable.isNotEmpty)
